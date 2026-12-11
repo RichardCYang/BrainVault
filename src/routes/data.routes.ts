@@ -1,7 +1,7 @@
 import path from "node:path";
-import { rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { Router, type NextFunction, type Request, type Response } from "express";
-import multer from "multer";
+import multer, { MulterError } from "multer";
 import { env } from "../config/env.js";
 import { registerActiveBackupExport } from "../lib/active-backup-exports.js";
 import { abortOnIdleStream } from "../lib/stream-idle-timeout.js";
@@ -26,6 +26,8 @@ import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
 import { transaction } from "../lib/db.js";
 import { createId } from "../lib/id.js";
 import { ApiError } from "../lib/http.js";
+import { notionZipMaxBytes } from "../lib/notion-archive.js";
+import { importNotionZip, requireNotionOperationId } from "../lib/notion-import.js";
 import { toPublicUser } from "../lib/mappers.js";
 import { requireRecentAuthentication, requireAuth, requireRequestAuthScope, requireSameOriginCookieRequest } from "../middleware/auth.js";
 import {
@@ -88,6 +90,43 @@ const backupUpload = multer({
   preservePath: false,
   defParamCharset: "utf8"
 });
+
+const notionUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => {
+      ensureDataTransferDirectories()
+        .then(() => callback(null, dataTransferTempDir))
+        .catch((error) => callback(error, dataTransferTempDir));
+    },
+    filename: (_req, _file, callback) => callback(null, createId("notion-upload"))
+  }),
+  limits: { ...backupUploadLimits, fileSize: notionZipMaxBytes },
+  preservePath: false,
+  defParamCharset: "utf8"
+}).single("archive");
+
+function acceptNotionUpload(req: Request, res: Response, next: NextFunction) {
+  try {
+    requireNotionOperationId(req.header("X-Notion-Import-Id"));
+    const length = req.header("Content-Length");
+    if (length !== undefined && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)))) {
+      throw new ApiError(400, "INVALID_CONTENT_LENGTH", "Content-Length is invalid");
+    }
+    if (Number(length) > notionZipMaxBytes + maxMultipartOverheadBytes) {
+      throw new ApiError(413, "NOTION_ZIP_TOO_LARGE", "The Notion ZIP exceeds the upload limit.");
+    }
+    notionUpload(req, res, (error) => {
+      if (error instanceof MulterError) {
+        return next(error.code === "LIMIT_FILE_SIZE"
+          ? new ApiError(413, "NOTION_ZIP_TOO_LARGE", "The Notion ZIP exceeds the upload limit.")
+          : new ApiError(400, "INVALID_NOTION_ZIP", "Upload one Notion ZIP archive."));
+      }
+      next(error);
+    });
+  } catch (error) {
+    next(error);
+  }
+}
 
 const restoreAdmissions = new WeakMap<Request, DataRestoreAdmission>();
 async function admitBackupRestore(req: Request, _res: Response, next: NextFunction) {
@@ -174,6 +213,39 @@ dataRouter.get(
       next(error);
     } finally {
       finishDataExportProcessing(res);
+    }
+  }
+);
+
+dataRouter.post(
+  "/notion-import",
+  requireSameOriginCookieRequest,
+  dataImportRateLimit,
+  dataImportConcurrencyLimit,
+  acceptNotionUpload,
+  async (req, res, next) => {
+    const file = req.file;
+    let stagingDirectory: string | undefined;
+    let release: (() => void) | undefined;
+    try {
+      release = beginDataImportProcessing(res);
+      const user = requireUser(req.user);
+      const scope = requireRequestAuthScope(req);
+      const operationId = requireNotionOperationId(req.header("X-Notion-Import-Id"));
+      if (!file || path.extname(file.originalname).toLowerCase() !== ".zip") {
+        throw new ApiError(400, "INVALID_NOTION_ZIP", "Select a ZIP file exported from Notion.");
+      }
+      stagingDirectory = await mkdtemp(path.join(dataTransferTempDir, "notion-stage-"));
+      const result = await importNotionZip(user, scope, operationId, file.path, stagingDirectory);
+      res.status(201).json(result);
+    } catch (error) {
+      next(error);
+    } finally {
+      if (file) await rm(file.path, { force: true }).catch(() => undefined);
+      if (stagingDirectory && path.dirname(stagingDirectory) === dataTransferTempDir) {
+        await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
+      }
+      release?.();
     }
   }
 );

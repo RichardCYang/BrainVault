@@ -94,6 +94,8 @@ Existing collections can make an encrypted copy of their active Markdown pages. 
 
 ## Storage
 
+To add documents from Notion, export them as **Markdown & CSV** or **HTML**, then choose **Tools → Import Notion ZIP** in the sidebar. Include subpages in the Notion export to bring them into the default collection. Exported databases display as tables in their imported pages. [Notion export guide](https://www.notion.com/help/export-your-content)
+
 Attachments are stored outside the public web root. The default attachment directory is `uploads/`; keep it on persistent storage in production.
 
 Custom icon files use the app's `/upload/icons/...` storage path and are tracked in MariaDB by generated references. Keep the corresponding upload data together with the database when moving or restoring an installation.

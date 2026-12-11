@@ -14,6 +14,11 @@ const supportedLanguageCodes = new Set(supportedLanguages.map(({ code }) => code
 
 export const translationCatalogs = {
   en: {
+    notionImport: {
+      open: "Import Notion ZIP", formats: "Notion Markdown & CSV or HTML ZIP",
+      importing: "Importing {name}…", imported: "Imported {pages} pages and {attachments} attachments.",
+      openFirst: "Open first page", retry: "Retry import"
+    },
     encryptedCollections: {
       title: "Encrypted collections", close: "Close", empty: "No encrypted collections yet.",
       create: "New encrypted collection", restore: "Restore encrypted backup", back: "Back to collections",
@@ -1144,6 +1149,11 @@ export const translationCatalogs = {
   },
 
   ja: {
+    notionImport: {
+      open: "Notion ZIPをインポート", formats: "NotionのMarkdown & CSVまたはHTML形式のZIP",
+      importing: "{name}をインポート中…", imported: "{pages}ページと{attachments}件の添付ファイルをインポートしました。",
+      openFirst: "最初のページを開く", retry: "インポートを再試行"
+    },
     encryptedCollections: {
       title: "暗号化コレクション", close: "閉じる", empty: "暗号化コレクションがありません。",
       create: "暗号化コレクションを作成", restore: "暗号化バックアップを復元", back: "コレクション一覧に戻る",
@@ -1609,6 +1619,11 @@ export const translationCatalogs = {
   },
 
   ko: {
+    notionImport: {
+      open: "노션 ZIP 가져오기", formats: "노션에서 Markdown 및 CSV 또는 HTML로 내보낸 ZIP",
+      importing: "{name} 가져오는 중…", imported: "문서 {pages}개와 첨부파일 {attachments}개를 가져왔습니다.",
+      openFirst: "첫 문서 열기", retry: "가져오기 재시도"
+    },
     encryptedCollections: {
       title: "암호화 컬렉션", close: "닫기", empty: "암호화 컬렉션이 없습니다.",
       create: "새 암호화 컬렉션", restore: "암호화 백업 복원", back: "컬렉션 목록으로",

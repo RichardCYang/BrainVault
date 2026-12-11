@@ -1,9 +1,10 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
-import { crc32 as nativeCrc32 } from "node:zlib";
+import { createInflateRaw, crc32 as nativeCrc32 } from "node:zlib";
 import { open, stat } from "node:fs/promises";
 import { once } from "node:events";
-import type { Writable } from "node:stream";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 const LOCAL_FILE_HEADER = 0x04034b50;
 const CENTRAL_DIRECTORY_HEADER = 0x02014b50;
@@ -12,7 +13,9 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
 const ZIP64_EXTRA_FIELD = 0x0001;
 const UTF8_FLAG = 0x0800;
+const DATA_DESCRIPTOR_FLAG = 0x0008;
 const STORE_METHOD = 0;
+const DEFLATE_METHOD = 8;
 const UINT16_MAX = 0xffff;
 const UINT32_MAX = 0xffffffff;
 const MAX_EOCD_SEARCH = 22 + 0xffff + 20;
@@ -353,6 +356,7 @@ async function readAt(file: Awaited<ReturnType<typeof open>>, length: number, po
 export type ZipDirectoryReadLimits = Readonly<{
   maxCentralDirectoryBytes?: number;
   maxEntries?: number;
+  allowStandardZip?: boolean;
 }>;
 
 export async function readZipDirectory(filePath: string, limits: ZipDirectoryReadLimits = {}) {
@@ -455,9 +459,15 @@ export async function readZipDirectory(filePath: string, limits: ZipDirectoryRea
         throw new Error("ZIP64 entry is missing required sizes");
       }
       if (diskStart !== 0) throw new Error("Multi-disk ZIP entries are not supported");
-      if (flags !== UTF8_FLAG) throw new Error("Only BrainVault UTF-8 ZIP entries are supported");
-      if (method !== STORE_METHOD) throw new Error("Only BrainVault store-mode ZIP entries are supported");
-      if (compressedSize !== uncompressedSize) throw new Error("Stored ZIP entry size mismatch");
+      if (limits.allowStandardZip) {
+        if (method !== STORE_METHOD && method !== DEFLATE_METHOD) throw new Error("Unsupported ZIP compression method");
+        const allowedFlags = UTF8_FLAG | DATA_DESCRIPTOR_FLAG | (method === DEFLATE_METHOD ? 0x0006 : 0);
+        if ((flags & ~allowedFlags) !== 0) throw new Error("Unsupported ZIP entry flags");
+      } else {
+        if (flags !== UTF8_FLAG) throw new Error("Only BrainVault UTF-8 ZIP entries are supported");
+        if (method !== STORE_METHOD) throw new Error("Only BrainVault store-mode ZIP entries are supported");
+      }
+      if (method === STORE_METHOD && compressedSize !== uncompressedSize) throw new Error("Stored ZIP entry size mismatch");
       const name = nameBuffer.toString("utf8");
       if (!Buffer.from(name, "utf8").equals(nameBuffer)) throw new Error("ZIP entry name is not valid UTF-8");
 
@@ -466,7 +476,9 @@ export async function readZipDirectory(filePath: string, limits: ZipDirectoryRea
       if (local.readUInt16LE(6) !== flags || local.readUInt16LE(8) !== method) {
         throw new Error("ZIP local and central headers do not match");
       }
-      if (local.readUInt32LE(14) !== entryCrc32) throw new Error("ZIP local checksum does not match its directory");
+      if (!(flags & DATA_DESCRIPTOR_FLAG) && local.readUInt32LE(14) !== entryCrc32) {
+        throw new Error("ZIP local checksum does not match its directory");
+      }
       const localNameLength = local.readUInt16LE(26);
       const localExtraLength = local.readUInt16LE(28);
       if (localNameLength !== nameLength) throw new Error("ZIP local entry name length does not match its directory");
@@ -474,6 +486,9 @@ export async function readZipDirectory(filePath: string, limits: ZipDirectoryRea
       if (!localName.equals(nameBuffer)) throw new Error("ZIP local entry name does not match its directory");
       const dataOffset = localHeaderOffset + 30n + BigInt(localNameLength + localExtraLength);
       if (dataOffset + compressedSize > fileSize) throw new Error("ZIP entry data is outside the file");
+      if (limits.allowStandardZip && dataOffset + compressedSize > centralOffset) {
+        throw new Error("ZIP entry overlaps its central directory");
+      }
 
       entries.push({
         name,
@@ -500,6 +515,17 @@ export async function readZipEntryBuffer(filePath: string, entry: ZipReadEntry, 
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new TypeError("ZIP entry size limit is invalid");
     if (entry.uncompressedSize > BigInt(maxBytes)) throw new Error("ZIP entry exceeds the allowed size");
   }
+  if (entry.method === DEFLATE_METHOD) {
+    if (maxBytes === null) throw new TypeError("Deflated ZIP entries require an output limit");
+    const chunks: Buffer[] = [];
+    await inflateZipEntry(filePath, entry, new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        chunks.push(chunk);
+        callback();
+      }
+    }));
+    return Buffer.concat(chunks);
+  }
   if (entry.uncompressedSize === 0n) return Buffer.alloc(0);
   const file = await open(filePath, "r");
   try {
@@ -513,6 +539,10 @@ export async function readZipEntryBuffer(filePath: string, entry: ZipReadEntry, 
 
 export async function copyZipEntryToFile(filePath: string, entry: ZipReadEntry, outputPath: string, maxBytes: number) {
   if (entry.uncompressedSize > BigInt(maxBytes)) throw new Error("ZIP entry exceeds the allowed size");
+  if (entry.method === DEFLATE_METHOD) {
+    await inflateZipEntry(filePath, entry, createWriteStream(outputPath, { flags: "wx", mode: 0o600 }));
+    return;
+  }
   const start = toSafeNumber(entry.dataOffset, "ZIP entry offset");
   const size = toSafeNumber(entry.uncompressedSize, "ZIP entry size");
   const end = size === 0 ? start - 1 : start + size - 1;
@@ -539,4 +569,32 @@ export async function copyZipEntryToFile(filePath: string, entry: ZipReadEntry, 
   if (written !== size || checksum !== entry.crc32) {
     throw new Error(`ZIP entry checksum failed: ${entry.name}`);
   }
+}
+
+async function inflateZipEntry(filePath: string, entry: ZipReadEntry, output: Writable) {
+  const start = toSafeNumber(entry.dataOffset, "ZIP entry offset");
+  const compressedSize = toSafeNumber(entry.compressedSize, "ZIP compressed entry size");
+  const expectedSize = toSafeNumber(entry.uncompressedSize, "ZIP entry size");
+  if (compressedSize === 0) {
+    output.destroy();
+    throw new Error("Deflated ZIP entry is empty");
+  }
+  let written = 0;
+  let checksum = 0;
+  const inflater = createInflateRaw();
+  const verify = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      written += chunk.length;
+      if (written > expectedSize) return callback(new Error("ZIP entry expanded past its declared size"));
+      checksum = updateCrc32(checksum, chunk);
+      callback(null, chunk);
+    },
+    flush(callback) {
+      if (written !== expectedSize || checksum !== entry.crc32 || inflater.bytesWritten !== compressedSize) {
+        return callback(new Error(`ZIP entry checksum or size failed: ${entry.name}`));
+      }
+      callback();
+    }
+  });
+  await pipeline(createReadStream(filePath, { start, end: start + compressedSize - 1 }), inflater, verify, output);
 }

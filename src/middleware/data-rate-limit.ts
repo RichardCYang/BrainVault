@@ -135,7 +135,7 @@ export function beginDataImportProcessing(res: Response) {
 
 export function dataImportConcurrencyLimit(req: Request, res: Response, next: NextFunction) {
   const principal = dataKey("import", req);
-  const needsUpload = req.route?.path === "/import";
+  const needsUpload = req.route?.path === "/import" || req.route?.path === "/notion-import";
   const admission = dataImportAdmissionGate.tryAcquire(principal, needsUpload);
   if (!admission.accepted) {
     if (admission.reason === "server-capacity") {

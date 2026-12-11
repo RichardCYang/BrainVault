@@ -83,6 +83,7 @@ function normalizeRenderedImageSource(value) {
   try {
     const parsed = new URL(source, `${renderedImageSyntheticOrigin}/`);
     if (parsed.origin !== renderedImageSyntheticOrigin) return "";
+    if (/^\/api\/blocks\/[a-zA-Z0-9_-]{1,64}\/attachment\?preview=image$/.test(rawSource)) return rawSource;
     const policyPath = decodedRenderedPathForPolicy(parsed.pathname);
     if (!policyPath || policyPath === "/api" || policyPath.startsWith("/api/")) return "";
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;

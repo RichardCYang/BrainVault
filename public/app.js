@@ -1455,6 +1455,8 @@ const elements = {
   name: $("#name"),
   userLabel: $("#user-label"),
   addCollectionButton: $("#add-collection-button"),
+  notionImportButton: $("#notion-import-button"),
+  notionImportFile: $("#notion-import-file"),
   logoutButton: $("#logout-button"),
   searchLayer: $("#search-layer"),
   searchBackdrop: $("#search-backdrop"),
@@ -24636,6 +24638,75 @@ elements.addCollectionButton.addEventListener("click", async () => {
   } catch (error) {
     setStatus(error.message, true);
   }
+});
+
+let pendingNotionImport = null;
+
+async function importNotionArchive(file) {
+  if (elements.notionImportButton.disabled) return;
+  const scope = captureAuthenticatedSessionScope();
+  if (!isCurrentAuthenticatedSessionScope(scope)) return;
+  const fileKey = JSON.stringify([file.name, file.size, file.lastModified]);
+  if (!isCurrentAuthenticatedSessionScope(pendingNotionImport?.scope) || pendingNotionImport.fileKey !== fileKey) {
+    pendingNotionImport = { scope, fileKey, operationId: createClientId("notion") };
+  }
+  const task = pendingNotionImport;
+  const progress = t("notionImport.importing", { name: file.name });
+  elements.notionImportButton.disabled = true;
+  elements.notionImportButton.setAttribute("aria-busy", "true");
+  setStatus(progress, false, { dismissAfter: 0 });
+  try {
+    await assertWorkspacePersistenceUnlocked();
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
+    const body = new FormData();
+    body.append("archive", file, file.name);
+    const result = await api("/api/data/notion-import", {
+      method: "POST",
+      headers: { "X-Notion-Import-Id": task.operationId },
+      body
+    });
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
+    if (!result?.firstPageId || !Number.isInteger(result.pageCount) || !Number.isInteger(result.attachmentCount)) {
+      throw createApiRequestError(t("errors.invalidResponse"), { ambiguous: true });
+    }
+    pendingNotionImport = null;
+    await loadPages().catch(() => false);
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
+    setStatus(t("notionImport.imported", {
+      pages: formatNumber(result.pageCount),
+      attachments: formatNumber(result.attachmentCount)
+    }), false, {
+      action: {
+        label: t("notionImport.openFirst"),
+        onSelect: () => {
+          if (isCurrentAuthenticatedSessionScope(scope)) {
+            void openPage(result.firstPageId).catch((error) => setStatus(error.message, true));
+          }
+        }
+      }
+    });
+  } catch (error) {
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
+    const retry = isAmbiguousApiError(error) || error.code === "DATA_IMPORT_IN_PROGRESS" || error.code === "DATA_IMPORT_RATE_LIMITED";
+    if (!retry) pendingNotionImport = null;
+    setStatus(error.message, true, retry ? {
+      action: {
+        label: t("notionImport.retry"),
+        onSelect: () => isCurrentAuthenticatedSessionScope(scope) && importNotionArchive(file)
+      }
+    } : undefined);
+  } finally {
+    elements.notionImportButton.disabled = false;
+    elements.notionImportButton.removeAttribute("aria-busy");
+    clearStatusIfShowing(progress);
+  }
+}
+
+elements.notionImportButton.addEventListener("click", () => elements.notionImportFile.click());
+elements.notionImportFile.addEventListener("change", () => {
+  const file = elements.notionImportFile.files?.[0];
+  elements.notionImportFile.value = "";
+  if (file) void importNotionArchive(file);
 });
 
 let logoutConfirming = false;

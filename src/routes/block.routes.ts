@@ -1266,6 +1266,8 @@ blockRouter.post(
   }
 );
 
+const inlineAttachmentImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
+
 blockRouter.get("/blocks/:blockId/attachment", validate({ params: idParamSchema }), async (req, res, next) => {
   try {
     const user = requireUser(req.user);
@@ -1316,8 +1318,11 @@ blockRouter.get("/blocks/:blockId/attachment", validate({ params: idParamSchema 
     });
 
     try {
+      const preview = req.query.preview === "image";
+      if (preview && !inlineAttachmentImageTypes.has(claimedAttachment.info.mimeType)) throw notFound("Attachment preview");
       if (req.method === "GET") await reserveMediaDownload(user.id, claimedAttachment.size, res);
-      res.attachment(sanitizeAttachmentDownloadFilename(claimedAttachment.info.originalName));
+      if (preview) res.setHeader("Content-Disposition", "inline");
+      else res.attachment(sanitizeAttachmentDownloadFilename(claimedAttachment.info.originalName));
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", claimedAttachment.info.mimeType);
       res.setHeader("Content-Length", String(claimedAttachment.size));
