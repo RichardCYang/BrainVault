@@ -432,7 +432,12 @@ export function mergeTableModel(base, live, local) {
  * to another cell or card is kept instead of being overwritten by the
  * editor's older copy. Concurrent edits of the same text merge like typing.
  */
-export function mergeConcurrentValue(base, live, local, depth = 0) {
+// Enum/identifier fields must resolve atomically (last-writer-wins) rather
+// than merging character-by-character via Y.Text/rebaseTextEdit, which turns
+// concurrent edits into invalid values like "HEADING_1TODO" or "pythonrust".
+const atomicCollaborationStringKeys = new Set(["type", "textAlign", "calloutType", "codeLanguage"]);
+
+export function mergeConcurrentValue(base, live, local, depth = 0, key = null) {
   if (plainValuesEqual(local, base)) return live;
   if (plainValuesEqual(live, base) || plainValuesEqual(live, local)) return local;
   if (live === undefined) return local;
@@ -441,17 +446,18 @@ export function mergeConcurrentValue(base, live, local, depth = 0) {
     return live;
   }
   if (typeof base === "string" && typeof live === "string" && typeof local === "string") {
+    if (key && atomicCollaborationStringKeys.has(key)) return local;
     return rebaseTextEdit(base, live, local);
   }
   if (isPlainObject(base) && isPlainObject(live) && isPlainObject(local)) {
     const result = {};
     const keys = new Set([...Object.keys(local), ...Object.keys(live), ...Object.keys(base)]);
-    for (const key of keys) {
+    for (const childKey of keys) {
       // metadata.table: rows merge by their ids, not by position.
-      const merged = depth === 0 && key === "table" && [base, live, local].every((side) => isTableModel(side[key]))
-        ? mergeTableModel(base[key], live[key], local[key])
-        : mergeConcurrentValue(base[key], live[key], local[key], depth + 1);
-      if (merged !== undefined) result[key] = merged;
+      const merged = depth === 0 && childKey === "table" && [base, live, local].every((side) => isTableModel(side[childKey]))
+        ? mergeTableModel(base[childKey], live[childKey], local[childKey])
+        : mergeConcurrentValue(base[childKey], live[childKey], local[childKey], depth + 1, childKey);
+      if (merged !== undefined) result[childKey] = merged;
     }
     return result;
   }
@@ -477,15 +483,19 @@ function isYType(Y, value) {
   return value instanceof Y.Text || value instanceof Y.Array || value instanceof Y.Map;
 }
 
-function isCompatibleYValue(Y, current, value) {
-  if (typeof value === "string") return current instanceof Y.Text;
+function isCompatibleYValue(Y, current, value, key = null) {
+  if (typeof value === "string") {
+    if (key && atomicCollaborationStringKeys.has(key)) return typeof current === "string";
+    return current instanceof Y.Text;
+  }
   if (Array.isArray(value)) return current instanceof Y.Array;
   if (isPlainObject(value)) return current instanceof Y.Map;
   return !isYType(Y, current);
 }
 
-function createYValue(Y, value) {
+function createYValue(Y, value, key = null) {
   if (typeof value === "string") {
+    if (key && atomicCollaborationStringKeys.has(key)) return value;
     const text = new Y.Text();
     if (value) text.insert(0, value);
     return text;
@@ -497,7 +507,7 @@ function createYValue(Y, value) {
   }
   if (isPlainObject(value)) {
     const map = new Y.Map();
-    for (const [key, item] of Object.entries(value)) map.set(key, createYValue(Y, item));
+    for (const [childKey, item] of Object.entries(value)) map.set(childKey, createYValue(Y, item, childKey));
     return map;
   }
   return value === undefined ? null : value;
@@ -656,15 +666,15 @@ export function reconcileYMap(Y, map, value) {
     if (written.rows && (key === "rows" || key === "rowIds")) continue;
     if (written.columns && key === "columnIds") continue;
     const current = map.get(key);
-    if (current === undefined || !isCompatibleYValue(Y, current, item)) {
-      map.set(key, createYValue(Y, item));
+    if (current === undefined || !isCompatibleYValue(Y, current, item, key)) {
+      map.set(key, createYValue(Y, item, key));
       continue;
     }
-    reconcileYValue(Y, current, item, (replacement) => map.set(key, replacement));
+    reconcileYValue(Y, current, item, (replacement) => map.set(key, replacement), key);
   }
 }
 
-function reconcileYValue(Y, current, value, replace) {
+function reconcileYValue(Y, current, value, replace, key = null) {
   if (current instanceof Y.Text) {
     replaceYText(current, value);
   } else if (current instanceof Y.Array) {
@@ -672,7 +682,7 @@ function reconcileYValue(Y, current, value, replace) {
   } else if (current instanceof Y.Map) {
     reconcileYMap(Y, current, value);
   } else if (!Object.is(current, value)) {
-    replace(createYValue(Y, value));
+    replace(createYValue(Y, value, key));
   }
 }
 
@@ -988,6 +998,9 @@ class PageCollaborationSession {
     this.Y = Y;
     this.page = options.page;
     this.bootstrapPage = options.page;
+    this.bootstrapMaterializedUpdateId = 0;
+    this.knownDeletedAttachmentIds = new Set();
+    this.pendingTitleBase = null;
     this.accountId = typeof options.accountId === "string" ? options.accountId : "";
     this.canEdit = options.canEdit !== false && options.page?.access?.canEdit !== false;
     this.recoverySourceId = typeof options.recoverySourceId === "string" ? options.recoverySourceId : "";
@@ -1043,6 +1056,7 @@ class PageCollaborationSession {
     this.snapshotScheduledByUpdate = false;
 
     this.handleDocumentUpdate = (update, origin) => {
+      for (const id of this.deletedAttachments.keys()) this.knownDeletedAttachmentIds.add(id);
       const source = origin === REMOTE_ORIGIN ? "remote" : origin === BOOTSTRAP_ORIGIN ? "bootstrap" : "local";
       this.emitSnapshot(source);
       if (origin !== REMOTE_ORIGIN && origin !== BOOTSTRAP_ORIGIN && origin !== RECOVERY_ORIGIN) {
@@ -1423,11 +1437,25 @@ class PageCollaborationSession {
     };
   }
 
+  setPendingTitleBase(baseTitle) {
+    this.pendingTitleBase = typeof baseTitle === "string" ? baseTitle : null;
+  }
+
   setTitle(value) {
     const normalized = requirePageTitleWithinLimit(value);
+    const options = arguments.length > 1 ? arguments[1] : null;
+    const baseTitle = typeof options?.baseTitle === "string"
+      ? options.baseTitle
+      : this.pendingTitleBase;
+    this.pendingTitleBase = null;
+    let committed = normalized;
     return this.commitLocalMutation(({ title }) => {
-      replaceYText(title, normalized);
-    });
+      const next = baseTitle !== null
+        ? requirePageTitleWithinLimit(rebaseTextEdit(baseTitle, title.toString(), normalized))
+        : normalized;
+      committed = next;
+      replaceYText(title, next);
+    }).then(() => committed);
   }
 
   // `baseMarkdown` is the text the editor showed when this edit was made. The
@@ -1478,9 +1506,30 @@ class PageCollaborationSession {
   }
 
   upsertBlocks(blocks, { allowDisconnected = false, beforeCommit = null } = {}) {
+    const orderOnly = Boolean(arguments.length > 1 && arguments[1]?.orderOnly);
     const normalized = blocks.map(normalizeBlock);
     return this.commitLocalMutation(({ blocks: stagedBlocks, deletedAttachments }) => {
       for (const block of normalized) {
+        if (orderOnly) {
+          // Order-only updates must never recreate concurrently deleted blocks
+          // or overwrite concurrent content/metadata edits on sibling blocks.
+          if (deletedAttachments.has(block.id)) continue;
+          const map = stagedBlocks.get(block.id);
+          if (!(map instanceof this.Y.Map)) continue;
+          const currentParent = map.get("parentBlockId");
+          const nextParent = block.parentBlockId;
+          if (nextParent === null) {
+            if (currentParent !== null) map.set("parentBlockId", null);
+          } else if (currentParent instanceof this.Y.Text) {
+            replaceYText(currentParent, nextParent);
+          } else if (currentParent !== nextParent) {
+            map.set("parentBlockId", createYValue(this.Y, nextParent));
+          }
+          if (!Object.is(map.get("sortOrder"), block.sortOrder)) {
+            map.set("sortOrder", block.sortOrder);
+          }
+          continue;
+        }
         let map = stagedBlocks.get(block.id);
         if (!(map instanceof this.Y.Map)) {
           map = new this.Y.Map();
@@ -1783,24 +1832,26 @@ class PageCollaborationSession {
 
   /**
    * @param {unknown[]} blocks
-   * @param {{ origin?: unknown }} [options]
+   * @param {{ origin?: unknown, existingOnly?: boolean }} [options]
    */
-  reconcileServerAttachments(blocks, { origin = LOCAL_ORIGIN } = {}) {
+  reconcileServerAttachments(blocks, { origin = LOCAL_ORIGIN, existingOnly = false } = {}) {
     if (this.destroyed) return 0;
     const candidates = flattenBlocks(blocks ?? [])
       .map(normalizeBlock)
       .filter((block) => block.type === "ATTACHMENT");
     const availableIds = new Set([
-      ...[...this.blocks.keys()].filter((id) => !this.deletedAttachments.has(id)),
+      ...[...this.blocks.keys()].filter((id) => !this.deletedAttachments.has(id) && !this.knownDeletedAttachmentIds.has(id)),
       ...candidates
-        .filter((block) => !this.deletedAttachments.has(block.id))
+        .filter((block) => !this.deletedAttachments.has(block.id) && !this.knownDeletedAttachmentIds.has(block.id))
+        .filter((block) => !existingOnly || this.blocks.has(block.id))
         .map((block) => block.id)
     ]);
     let reconciled = 0;
     this.doc.transact(() => {
       for (const candidate of candidates) {
-        if (this.deletedAttachments.has(candidate.id)) continue;
+        if (this.deletedAttachments.has(candidate.id) || this.knownDeletedAttachmentIds.has(candidate.id)) continue;
         let map = this.blocks.get(candidate.id);
+        if (existingOnly && !(map instanceof this.Y.Map)) continue;
         const current = map instanceof this.Y.Map
           ? normalizeBlock({ id: candidate.id, ...readYValue(this.Y, map) })
           : null;
@@ -1828,6 +1879,7 @@ class PageCollaborationSession {
     let cleared = 0;
     this.doc.transact(() => {
       for (const id of ids) {
+        this.knownDeletedAttachmentIds.add(id);
         // A concurrent map assignment can coexist with the tombstone at the
         // CRDT level. Once SQL confirms deletion, remove both representations
         // in one Yjs transaction so a later materialization cannot resurrect it.
@@ -1899,7 +1951,13 @@ class PageCollaborationSession {
 
           const submitted = await submitSnapshot();
           result = submitted?.result ?? null;
-          this.reconcileServerAttachments(result?.blocks ?? []);
+          const resultMaterializedUpdateId = Number(result?.materializedUpdateId ?? 0);
+          // Only adopt server attachments from a snapshot that is at least as
+          // fresh as our Yjs cursor; a stale materialization response could
+          // otherwise resurrect an attachment deleted after that update id.
+          if (Number.isSafeInteger(resultMaterializedUpdateId) && resultMaterializedUpdateId >= this.lastUpdateId) {
+            this.reconcileServerAttachments(result?.blocks ?? []);
+          }
           this.clearMaterializedAttachmentTombstones(submitted?.snapshot.deletedAttachmentIds ?? []);
           this.onMaterialized(result);
 
@@ -1975,7 +2033,8 @@ class PageCollaborationSession {
   /** @param {unknown} origin */
   mergeCanonicalAttachments(origin = LOCAL_ORIGIN) {
     const page = this.bootstrapPage ?? this.page;
-    return this.reconcileServerAttachments(page.blocks ?? [], { origin }) > 0;
+    const existingOnly = this.lastUpdateId > this.bootstrapMaterializedUpdateId;
+    return this.reconcileServerAttachments(page.blocks ?? [], { origin, existingOnly }) > 0;
   }
 
   async connect() {
@@ -2008,6 +2067,10 @@ class PageCollaborationSession {
         this.recoveryLoadedEpoch = documentEpoch;
       }
       if (session?.document && typeof session.document === "object") {
+        const docMaterializedUpdateId = Number(session.document.materializedUpdateId ?? 0);
+        this.bootstrapMaterializedUpdateId = Number.isSafeInteger(docMaterializedUpdateId) && docMaterializedUpdateId >= 0
+          ? docMaterializedUpdateId
+          : 0;
         this.bootstrapPage = {
           ...this.page,
           title: requirePageTitleWithinLimit(session.document.title ?? this.page.title),
@@ -2106,6 +2169,7 @@ class PageCollaborationSession {
       return;
     }
     if (message.type === "bootstrap-wait") {
+      this.synced = false;
       this.onStatus("syncing");
       return;
     }
@@ -2179,7 +2243,21 @@ class PageCollaborationSession {
       this.emitPresence();
       return;
     }
-    if (message.type === "error") this.onError(new Error(message.message || "Collaboration error"));
+    if (message.type === "error") {
+      if (message.code === "COLLABORATION_NOT_SYNCED") {
+        // The server dropped an in-flight binary update (e.g. right after
+        // demoting this client from bootstrap leader) without closing or
+        // sending update-ack. Reclaim the leaked pending counter and flag
+        // recovery so sync-complete resends any unacknowledged local edits.
+        this.pendingLocalUpdates = Math.max(0, this.pendingLocalUpdates - 1);
+        this.startupUpdatePending = false;
+        if (this.canEdit) this.needsRecovery = true;
+        if (this.pendingLocalUpdates === 0) this.resolvePendingWaiters();
+        this.onStatus("syncing");
+        return;
+      }
+      this.onError(new Error(message.message || "Collaboration error"));
+    }
   }
 
   handleSocketClose(socket, event) {
@@ -2267,9 +2345,10 @@ class PageCollaborationSession {
   markReady() {
     if (!this.synced || this.destroyed) return;
     this.ready = true;
+    const existingOnly = this.lastUpdateId > this.bootstrapMaterializedUpdateId;
     this.reconcileServerAttachments(
       this.bootstrapPage?.blocks ?? this.page.blocks ?? [],
-      { origin: this.canEdit ? LOCAL_ORIGIN : BOOTSTRAP_ORIGIN }
+      { origin: this.canEdit ? LOCAL_ORIGIN : BOOTSTRAP_ORIGIN, existingOnly }
     );
     this.onStatus("synced");
     this.emitSnapshot("ready");
@@ -2425,4 +2504,4 @@ export async function createPageCollaboration(options) {
   return session.start();
 }
 
-export { YJS_MODULE_URL };
+export { PageCollaborationSession, YJS_MODULE_URL };

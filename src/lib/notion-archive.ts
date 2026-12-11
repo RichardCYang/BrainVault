@@ -181,15 +181,33 @@ function notionDocumentId(name: string) {
   return findNotionId(path.basename(name, path.extname(name)).replace(/_all$/i, ""));
 }
 
-function resolveArchivePath(source: string, reference: string) {
+function decodeArchivePathSegment(value: string) {
   try {
-    const relative = decodeURIComponent(reference.split(/[?#]/, 1)[0]).normalize("NFC");
-    if (!relative || relative.startsWith("/") || /[\\\u0000-\u001f\u007f]/.test(relative)) return undefined;
-    const target = path.normalize(path.join(path.dirname(source), relative));
-    return target.startsWith("../") ? undefined : target;
+    return decodeURIComponent(value);
   } catch {
-    return undefined;
+    return value;
   }
+}
+
+function resolveRelativeArchivePath(source: string, rawRelative: string) {
+  const relative = decodeArchivePathSegment(rawRelative).normalize("NFC");
+  if (!relative || relative.startsWith("/") || /[\\\u0000-\u001f\u007f]/.test(relative)) return undefined;
+  const target = path.normalize(path.join(path.dirname(source), relative));
+  return target.startsWith("../") ? undefined : target;
+}
+
+function resolveArchivePath(source: string, reference: string, knownPaths?: ReadonlySet<string>) {
+  // Notion export filenames can contain literal '#', '?', or unencoded '%'
+  // characters (e.g. "Report #2.pdf", "100% chart.png"). Prefer an exact
+  // archive match before stripping URL query/fragment suffixes.
+  const exact = resolveRelativeArchivePath(source, reference);
+  if (exact && (!knownPaths || knownPaths.has(exact))) return exact;
+  const stripped = reference.split(/[?#]/, 1)[0];
+  if (stripped !== reference) {
+    const fallback = resolveRelativeArchivePath(source, stripped);
+    if (fallback) return fallback;
+  }
+  return exact;
 }
 
 function nearestPage(directory: string, byStem: Map<string, Document>) {
@@ -223,6 +241,23 @@ function rewriteHtml(nodes: HtmlNode[], resolve: ResolveReference) {
   let changed = false;
   for (const node of nodes) {
     if (node.type !== "tag") continue;
+    if (node.name === "video" || node.name === "audio") {
+      const sourceChild = node.children.find(
+        (child) => child.type === "tag" && child.name === "source" && Boolean(child.attribs.src)
+      );
+      const rawSource = node.attribs.src || (sourceChild?.type === "tag" ? sourceChild.attribs.src : "");
+      const next = rawSource ? resolve(rawSource, false) : undefined;
+      if (next) {
+        const label = DomUtils.textContent(node).trim()
+          || path.basename(decodeArchivePathSegment(rawSource.split(/[?#]/, 1)[0]))
+          || (node.name === "video" ? "Video" : "Audio");
+        node.name = "a";
+        node.attribs = { href: next };
+        node.children = parseDocument(markdown.utils.escapeHtml(label)).children;
+        changed = true;
+        continue;
+      }
+    }
     const key = node.name === "a" ? "href" : node.name === "img" ? "src" : null;
     if (key && node.attribs[key]) {
       const original = node.attribs[key];
@@ -261,6 +296,37 @@ function addHtmlBlock(page: NotionPage, html: string) {
   if (safe) addBlock(page, `<div>${safe.replaceAll("\n", "&#10;")}</div>`);
 }
 
+const notionSafeInlineHtmlTags = new Set([
+  "a", "abbr", "aside", "audio", "b", "br", "code", "del", "details", "em",
+  "i", "img", "input", "ins", "kbd", "mark", "s", "small", "source", "span",
+  "strong", "sub", "summary", "sup", "u", "video"
+]);
+
+function isSafeNotionInlineHtmlToken(content: string) {
+  const match = /^<\/?\s*([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/.exec(content.trim());
+  if (!match) return false;
+  return notionSafeInlineHtmlTags.has(match[1].toLowerCase());
+}
+
+function escapeNonHtmlInlineTokens(group: ReturnType<typeof markdown.parse>) {
+  // Markdown prose often contains angle brackets such as Array<string>,
+  // <your-api-key>, or mentions of <textarea>. Escaping unrecognized or
+  // non-inline HTML tokens before rendering prevents sanitize-html from
+  // discarding those tokens or swallowing trailing text after <textarea>.
+  for (const item of group) {
+    if (!item.children?.length) continue;
+    for (const child of item.children) {
+      if (child.type === "html_inline" && !isSafeNotionInlineHtmlToken(child.content)) {
+        child.type = "text";
+      }
+    }
+  }
+}
+
+function hasActiveRawHtml(content: string) {
+  return /<\s*(?:script|style|iframe|object|embed|form|meta|link|base)\b|on[a-z]+\s*=|javascript:/i.test(content);
+}
+
 function importMarkdown(page: NotionPage, source: string, resolve: ResolveReference, hasNotionId: boolean) {
   const environment: { references?: object } = {};
   const tokens = markdown.parse(source, environment);
@@ -284,12 +350,17 @@ function importMarkdown(page: NotionPage, source: string, resolve: ResolveRefere
     }
     start = end;
     const raw = token.map ? lines.slice(token.map[0], token.map[1]).join("\n") : "";
+    const containsActiveHtml = group.some((item) =>
+      (item.type === "html_block" && hasActiveRawHtml(item.content))
+      || item.children?.some((child) => child.type === "html_inline" && hasActiveRawHtml(child.content))
+    );
+    if (!containsActiveHtml) escapeNonHtmlInlineTokens(group);
     const html = markdown.renderer.render(group, markdown.options, environment);
     const nodes = parseHtml(html).children;
     const rewritten = rewriteHtml(nodes, resolve);
     const rendered = rewritten || !raw || /<input type="checkbox"/.test(html)
       || (environment.references && /<(?:a|img)\b/.test(html))
-      || group.some((item) => item.type === "html_block" || item.children?.some((child) => child.type === "html_inline"));
+      || containsActiveHtml;
     if (rendered) addHtmlBlock(page, DomUtils.getOuterHTML(nodes));
     else addBlock(page, raw);
   }
@@ -363,7 +434,7 @@ async function applySitemap(
         let subpageParent = parent;
         if (node.name === "li") {
           const link = node.children.find((child) => child.type === "tag" && child.name === "a");
-          const target = link?.type === "tag" && resolveArchivePath(file.name, link.attribs.href ?? "");
+          const target = link?.type === "tag" && resolveArchivePath(file.name, link.attribs.href ?? "", new Set(files.keys()));
           const page = target ? byName.get(target)?.page : undefined;
           if (page && parent && !page.parentId) {
             let ancestor: NotionPage | undefined = parent;
@@ -382,7 +453,18 @@ async function applySitemap(
 export async function planNotionImport(zipPath: string, temporaryFile: () => string) {
   const files = await readArchive(zipPath, temporaryFile);
   const documents = findDocuments(files);
+  const knownPaths = new Set(files.keys());
   const byStem = new Map(documents.map((doc) => [doc.stem, doc]));
+  const byStemWithoutId = new Map<string, Document | null>();
+  for (const doc of documents) {
+    const base = path.basename(doc.stem).replace(notionIdPattern, "").trim();
+    if (!base) continue;
+    const dir = path.dirname(doc.stem);
+    const strippedStem = dir === "." ? base : `${dir}/${base}`;
+    if (!byStem.has(strippedStem)) {
+      byStemWithoutId.set(strippedStem, byStemWithoutId.has(strippedStem) ? null : doc);
+    }
+  }
   const byName = new Map(documents.flatMap((doc) => doc.aliases.map((name) => [name, doc] as const)));
   const byId = new Map<string, Document | null>();
   for (const doc of documents) {
@@ -449,7 +531,7 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
           return undefined;
         }
       }
-      const target = resolveArchivePath(file.name, trimmed);
+      const target = resolveArchivePath(file.name, trimmed, knownPaths);
       if (!target) return undefined;
       const direct = byName.get(target);
       const id = notionDocumentId(target);
@@ -468,9 +550,16 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
     else if (extension === ".md") importMarkdown(page, source, resolve, Boolean(notionDocumentId(file.name)));
     else importHtml(page, source, resolve);
   }
+  const uniqueStrippedStems = new Map<string, Document>();
+  for (const [stem, doc] of byStemWithoutId) {
+    if (doc) uniqueStrippedStems.set(stem, doc);
+  }
   for (const file of files.values()) {
     if (byName.has(file.name) || claimedFiles.has(file.name) || isSitemap(file.name)) continue;
-    const owner = nearestPage(path.dirname(file.name), byStem);
+    const directory = path.dirname(file.name);
+    const owner = nearestPage(directory, byStem)
+      ?? nearestPage(directory, uniqueStrippedStems)
+      ?? documents[0];
     if (owner) addAsset(owner.page, file);
   }
   return { pages: documents.map((doc) => doc.page), attachmentCount, totalAssetBytes };

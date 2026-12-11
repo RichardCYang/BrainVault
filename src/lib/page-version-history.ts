@@ -838,7 +838,7 @@ export async function recordPageVersion(
   }
   const coalesced = await coalescePageVersion(client, input, page, currentRevision);
   if (coalesced) {
-    await checkPageStorageGrowth(client, input.pageId);
+    await checkPageStorageGrowth(client, input.pageId, input.source === "COLLABORATION");
     return coalesced;
   }
   const revision = currentRevision + 1;

@@ -6,12 +6,14 @@ import { env } from "../config/env.js";
 import { registerActiveBackupExport } from "../lib/active-backup-exports.js";
 import { abortOnIdleStream } from "../lib/stream-idle-timeout.js";
 import {
+  activeDataTransferTempNames,
   admitDataRestore,
   backupTransferBudgetBytes,
   dataTransferTempDir,
   ensureDataTransferDirectories,
   importUserDataBackup,
   prepareUserDataBackup,
+  releaseDataTransferTempName,
   writeUserDataBackup
 } from "../lib/data-transfer.js";
 import { requireRestoreOperationId, type DataRestoreAdmission } from "../lib/data-restore-operation.js";
@@ -84,7 +86,14 @@ const backupUpload = multer({
         .then(() => callback(null, dataTransferTempDir))
         .catch((error) => callback(error, dataTransferTempDir));
     },
-    filename: (_req, _file, callback) => callback(null, createId("backup-upload"))
+    filename: (req, _file, callback) => {
+      const name = createId("backup-upload");
+      activeDataTransferTempNames.add(name);
+      req.once("close", () => {
+        if (!req.file) activeDataTransferTempNames.delete(name);
+      });
+      callback(null, name);
+    }
   }),
   limits: backupUploadLimits,
   preservePath: false,
@@ -98,7 +107,14 @@ const notionUpload = multer({
         .then(() => callback(null, dataTransferTempDir))
         .catch((error) => callback(error, dataTransferTempDir));
     },
-    filename: (_req, _file, callback) => callback(null, createId("notion-upload"))
+    filename: (req, _file, callback) => {
+      const name = createId("notion-upload");
+      activeDataTransferTempNames.add(name);
+      req.once("close", () => {
+        if (!req.file) activeDataTransferTempNames.delete(name);
+      });
+      callback(null, name);
+    }
   }),
   limits: { ...backupUploadLimits, fileSize: notionZipMaxBytes },
   preservePath: false,
@@ -171,6 +187,7 @@ dataRouter.get(
       const plan = await prepareUserDataBackup(user.id);
       if (res.destroyed) {
         await rm(plan.operationRoot, { recursive: true, force: true });
+        releaseDataTransferTempName(plan.operationRoot);
         return;
       }
       const date = new Date().toISOString().slice(0, 10);
@@ -236,14 +253,19 @@ dataRouter.post(
         throw new ApiError(400, "INVALID_NOTION_ZIP", "Select a ZIP file exported from Notion.");
       }
       stagingDirectory = await mkdtemp(path.join(dataTransferTempDir, "notion-stage-"));
+      activeDataTransferTempNames.add(path.basename(stagingDirectory));
       const result = await importNotionZip(user, scope, operationId, file.path, stagingDirectory);
       res.status(201).json(result);
     } catch (error) {
       next(error);
     } finally {
-      if (file) await rm(file.path, { force: true }).catch(() => undefined);
+      if (file) {
+        await rm(file.path, { force: true }).catch(() => undefined);
+        releaseDataTransferTempName(file.path);
+      }
       if (stagingDirectory && path.dirname(stagingDirectory) === dataTransferTempDir) {
         await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
+        releaseDataTransferTempName(stagingDirectory);
       }
       release?.();
     }
@@ -289,7 +311,10 @@ dataRouter.post(
     } catch (error) {
       next(error);
     } finally {
-      if (uploadPath) await rm(uploadPath, { force: true }).catch(() => undefined);
+      if (uploadPath) {
+        await rm(uploadPath, { force: true }).catch(() => undefined);
+        releaseDataTransferTempName(uploadPath);
+      }
       releaseDataImport?.();
     }
   }

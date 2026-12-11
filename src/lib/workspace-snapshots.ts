@@ -11,6 +11,7 @@ import {
   importUserDataBackup,
   prepareUserDataBackup,
   readUserDataBackupManifest,
+  releaseDataTransferTempName,
   replayCompletedDataRestore,
   writeUserDataBackup,
   type DataRestoreAuthScope
@@ -220,6 +221,7 @@ async function writeSnapshotArchive(userId: string, snapshotId: string, remainin
     if (output) await finished(output).catch(() => undefined);
     if (!backupWriterInvoked) {
       await rm(plan.operationRoot, { recursive: true, force: true }).catch(() => undefined);
+      releaseDataTransferTempName(plan.operationRoot);
     }
     await rm(temporaryPath, { force: true }).catch(() => undefined);
     // No metadata insertion has begun yet. A directory-sync failure after the
@@ -695,5 +697,6 @@ export async function diffWorkspaceSnapshot(userId: string, snapshotId: string) 
     return diffWorkspaceManifests(manifest, currentPlan.manifest);
   } finally {
     await rm(currentPlan.operationRoot, { recursive: true, force: true }).catch(() => undefined);
+    releaseDataTransferTempName(currentPlan.operationRoot);
   }
 }

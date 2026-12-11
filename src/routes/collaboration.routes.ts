@@ -1623,7 +1623,8 @@ collaborationRouter.post(
         collaboration: toCollaborationPayload(session.access),
         document: {
           title: session.access.page.title,
-          blocks: await toBlocksWithinPageBudget(session.documentBlocks)
+          blocks: await toBlocksWithinPageBudget(session.documentBlocks),
+          materializedUpdateId: Number(session.collaborationState.materialized_update_id ?? 0)
         }
       });
     } catch (error) {

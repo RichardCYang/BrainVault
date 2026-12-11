@@ -115,6 +115,12 @@ import { rebuildOwnerPageCollectionMemberships } from "./collection-membership.j
 import { hasPageDeletionMembershipOutsideSubtree } from "./page-delete-snapshot.js";
 
 export const dataTransferTempDir = path.join(attachmentUploadRoot, ".data-transfer");
+export const activeDataTransferTempNames = new Set<string>();
+
+export function releaseDataTransferTempName(entryPathOrName: string | null | undefined) {
+  if (!entryPathOrName) return;
+  activeDataTransferTempNames.delete(path.basename(entryPathOrName));
+}
 const manifestName = "brainvault-backup.json";
 const backupFormat = "brainvault-backup";
 const legacyBackupVersion = 1;
@@ -2046,15 +2052,22 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
   // with it stay within the data budget.
   const maxManifestBytes = options.maxManifestBytes ?? env.DATA_TRANSFER_MAX_MANIFEST_SIZE_MB * 1024 * 1024;
   const maxDataBytes = Math.max(maxManifestBytes, backupDataBudgetBytes());
-  const operationRoot = path.join(dataTransferTempDir, createId("export"));
+  const operationId = createId("export");
+  const operationRoot = path.join(dataTransferTempDir, operationId);
+  activeDataTransferTempNames.add(operationId);
   const stagedAttachmentDir = path.join(operationRoot, "attachments");
   const stagedPageCoverDir = path.join(operationRoot, "page-covers");
   const stagedCustomIconDir = path.join(operationRoot, "custom-icons");
-  await Promise.all([
-    mkdir(stagedAttachmentDir, { recursive: true }),
-    mkdir(stagedPageCoverDir, { recursive: true }),
-    mkdir(stagedCustomIconDir, { recursive: true })
-  ]);
+  try {
+    await Promise.all([
+      mkdir(stagedAttachmentDir, { recursive: true }),
+      mkdir(stagedPageCoverDir, { recursive: true }),
+      mkdir(stagedCustomIconDir, { recursive: true })
+    ]);
+  } catch (error) {
+    activeDataTransferTempNames.delete(operationId);
+    throw error;
+  }
 
   try {
     const { snapshot, attachmentFiles, retainedAttachmentFiles, pageCoverFiles, customIconFiles } = await withUserAttachmentLock(userId, async (client) => {
@@ -2623,6 +2636,7 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
     };
   } catch (error) {
     await rm(operationRoot, { recursive: true, force: true }).catch(() => undefined);
+    activeDataTransferTempNames.delete(operationId);
     throw error;
   }
 }
@@ -2702,6 +2716,7 @@ export async function writeUserDataBackup(
     };
   } finally {
     await rm(plan.operationRoot, { recursive: true, force: true }).catch(() => undefined);
+    releaseDataTransferTempName(plan.operationRoot);
   }
 }
 
@@ -3987,7 +4002,7 @@ async function recoverRestoreJournal(journal: RestoreJournal) {
   }
 }
 
-export async function recoverInterruptedDataRestores() {
+export async function recoverInterruptedDataRestores(targetUserId?: string) {
   await ensureDataTransferDirectories();
   const entries = await readdir(dataTransferTempDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -4000,6 +4015,7 @@ export async function recoverInterruptedDataRestores() {
       console.error("Ignoring unauthenticated data restore journal", { journalPath, error });
       continue;
     }
+    if (targetUserId !== undefined && journal.userId !== targetUserId) continue;
 
     try {
       if (getRestorePaths(journal).journalPath !== journalPath) {
@@ -4028,7 +4044,7 @@ export async function cleanupStaleDataTransferTempFiles(nowMs = Date.now()) {
   const cutoff = nowMs - env.ATTACHMENT_TEMP_MAX_AGE_MS;
   for (const entry of entries) {
     if (entry.name.startsWith(restoreJournalPrefix) && entry.name.endsWith(".json")) continue;
-    if (protectedOperationIds.has(entry.name)) continue;
+    if (protectedOperationIds.has(entry.name) || activeDataTransferTempNames.has(entry.name)) continue;
 
     const entryPath = path.join(dataTransferTempDir, entry.name);
     let metadata;
@@ -4039,6 +4055,7 @@ export async function cleanupStaleDataTransferTempFiles(nowMs = Date.now()) {
       throw error;
     }
     if (metadata.mtimeMs > cutoff) continue;
+    if (activeDataTransferTempNames.has(entry.name)) continue;
 
     if (entry.isDirectory()) {
       await rm(entryPath, { recursive: true, force: true });
@@ -4218,6 +4235,10 @@ export async function importUserDataBackup(
   await assertNoForeignIdConflicts(userId, manifest);
   const initialWorkspaceSnapshot = { fingerprint: admission.fingerprint };
   await ensureDataTransferDirectories();
+  // Settle any pending restore journal for this workspace before staging a new
+  // restore so an older committed journal cannot remain stranded past a newer
+  // generation swap and fail the next server startup.
+  await recoverInterruptedDataRestores(userId);
   const operationId = createId("restore");
   const restoredAttachmentIds = [
     ...manifest.attachments.map((attachment) => attachment.blockId),
@@ -4260,13 +4281,13 @@ export async function importUserDataBackup(
   let restorePageComments: RestoredPageComment[] = [];
   let restoreCollaboratorNavigation: RestoreCollaboratorNavigationPlan = { collapsed: [], order: [] };
   let summary: DataRestoreSummary | null = null;
-  await Promise.all([
-    mkdir(stagedAttachmentDir, { recursive: true }),
-    mkdir(stagedPageCoverDir, { recursive: true }),
-    ...(restoresCustomIcons ? [mkdir(stagedCustomIconDir, { recursive: true })] : [])
-  ]);
-
+  activeDataTransferTempNames.add(operationId);
   try {
+    await Promise.all([
+      mkdir(stagedAttachmentDir, { recursive: true }),
+      mkdir(stagedPageCoverDir, { recursive: true }),
+      ...(restoresCustomIcons ? [mkdir(stagedCustomIconDir, { recursive: true })] : [])
+    ]);
     for (const attachment of manifest.attachments) {
       const entry = entryByName.get(attachment.path);
       if (!entry) invalidBackup(`Attachment entry is missing: ${attachment.path}`);
@@ -4617,7 +4638,19 @@ export async function importUserDataBackup(
     }
 
     if (journalWritten && restoreJournal) {
-      await recoverRestoreJournal(restoreJournal);
+      await recoverRestoreJournal(restoreJournal).catch((recoveryError) => {
+        console.error("Post-commit restore journal cleanup requires retry or startup recovery", {
+          userId,
+          operationId,
+          journalPath,
+          recoveryError
+        });
+        throw new ApiError(
+          500,
+          "DATA_RESTORE_RECOVERY_FAILED",
+          "The restore committed, but post-commit cleanup could not finish. Retry or restart recovery before restoring again."
+        );
+      });
       journalWritten = false;
     }
     const user = await db.queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]);
@@ -4628,6 +4661,7 @@ export async function importUserDataBackup(
     if (!journalWritten) {
       await rm(operationRoot, { recursive: true, force: true }).catch(() => undefined);
     }
+    activeDataTransferTempNames.delete(operationId);
   }
 }
 

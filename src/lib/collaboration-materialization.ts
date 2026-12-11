@@ -16,6 +16,8 @@ import {
   normalizeStructuredBlockMetadata,
   StructuredMetadataCanonicalityError
 } from "./structured-metadata-canonical.js";
+import { calloutTypes as validCalloutTypes } from "./callout.js";
+import { codeLanguageDefinitions, normalizeCodeLanguage } from "./code-highlighting.js";
 import { createId } from "./id.js";
 import { maxBlockHierarchyDepth } from "../utils/hierarchy.js";
 import type { BlockType } from "../types/domain.js";
@@ -265,27 +267,33 @@ const collaborationBlockMarkdownLimit = 20_000;
 const collaborationTitleLimit = 160;
 const untitledCollaborationTitle = "Untitled";
 
-function createRepairValue(value: unknown): unknown {
+const atomicRepairStringKeys = new Set(["type", "textAlign", "calloutType", "codeLanguage"]);
+
+function createRepairValue(value: unknown, key: string | null = null): unknown {
   if (typeof value === "string") {
+    if (key && atomicRepairStringKeys.has(key)) return value;
     const text = new Y.Text();
     if (value) text.insert(0, value);
     return text;
   }
   if (Array.isArray(value)) {
     const array = new Y.Array<unknown>();
-    if (value.length) array.insert(0, value.map(createRepairValue));
+    if (value.length) array.insert(0, value.map((item) => createRepairValue(item)));
     return array;
   }
   if (isDecodedObject(value)) {
     const map = new Y.Map<unknown>();
-    for (const [key, item] of Object.entries(value)) map.set(key, createRepairValue(item));
+    for (const [childKey, item] of Object.entries(value)) map.set(childKey, createRepairValue(item, childKey));
     return map;
   }
   return value === undefined ? null : value;
 }
 
-function isCompatibleRepairValue(current: unknown, value: unknown) {
-  if (typeof value === "string") return current instanceof Y.Text;
+function isCompatibleRepairValue(current: unknown, value: unknown, key: string | null = null) {
+  if (typeof value === "string") {
+    if (key && atomicRepairStringKeys.has(key)) return typeof current === "string";
+    return current instanceof Y.Text;
+  }
   if (Array.isArray(value)) return current instanceof Y.Array;
   if (isDecodedObject(value)) return current instanceof Y.Map;
   return !(current instanceof Y.Text || current instanceof Y.Array || current instanceof Y.Map);
@@ -311,9 +319,14 @@ function replaceRepairText(text: Y.Text, value: string) {
 // Same in-place reconciliation as the browser (public/collaboration.js), so a
 // repair touches only what it fixes and an in-flight text edit inside an
 // unchanged cell still lands.
-function reconcileRepairValue(current: unknown, value: unknown, replace: (next: unknown) => void) {
-  if (!isCompatibleRepairValue(current, value)) {
-    replace(createRepairValue(value));
+function reconcileRepairValue(
+  current: unknown,
+  value: unknown,
+  replace: (next: unknown) => void,
+  key: string | null = null
+) {
+  if (!isCompatibleRepairValue(current, value, key)) {
+    replace(createRepairValue(value, key));
   } else if (current instanceof Y.Text) {
     replaceRepairText(current, value as string);
   } else if (current instanceof Y.Array) {
@@ -331,16 +344,16 @@ function reconcileRepairValue(current: unknown, value: unknown, replace: (next: 
     }
   } else if (current instanceof Y.Map) {
     const source = value as Record<string, unknown>;
-    for (const key of [...current.keys()]) {
-      if (!Object.prototype.hasOwnProperty.call(source, key)) current.delete(key);
+    for (const childKey of [...current.keys()]) {
+      if (!Object.prototype.hasOwnProperty.call(source, childKey)) current.delete(childKey);
     }
-    for (const [key, item] of Object.entries(source)) {
-      const existing = current.get(key);
-      if (existing === undefined) current.set(key, createRepairValue(item));
-      else reconcileRepairValue(existing, item, (replacement) => current.set(key, replacement));
+    for (const [childKey, item] of Object.entries(source)) {
+      const existing = current.get(childKey);
+      if (existing === undefined) current.set(childKey, createRepairValue(item, childKey));
+      else reconcileRepairValue(existing, item, (replacement) => current.set(childKey, replacement), childKey);
     }
   } else if (!Object.is(current, value)) {
-    replace(createRepairValue(value));
+    replace(createRepairValue(value, key));
   }
 }
 
@@ -371,21 +384,40 @@ function textCutIndex(text: string, limit: number) {
 }
 
 // Values that name or style things rather than hold what someone wrote. A
-// repair renames duplicate ids, so counting them would report a loss.
-const structuralRepairKeys = new Set(["id", "rowIds", "columnIds", "color", "icon", "type", "kind"]);
+// repair renames duplicate ids or restores enum fields, so counting them would report a loss.
+const structuralRepairKeys = new Set([
+  "id", "rowIds", "columnIds", "color", "icon", "type", "kind",
+  "textAlign", "calloutType", "codeLanguage"
+]);
+const userScalarRepairKeys = new Set(["progress", "completed"]);
 
-function countRepairStrings(value: unknown, key: string, counts: Map<string, number>) {
+function countRepairStrings(
+  value: unknown,
+  key: string,
+  counts: Map<string, number>,
+  insideValuesRecord = false
+) {
   if (typeof value === "string") {
     if (value.trim() && !structuralRepairKeys.has(key)) counts.set(value, (counts.get(value) ?? 0) + 1);
     return;
   }
+  if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean") {
+    if (insideValuesRecord || userScalarRepairKeys.has(key)) {
+      const token = String(value);
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+    return;
+  }
   if (Array.isArray(value)) {
     if (structuralRepairKeys.has(key)) return;
-    for (const item of value) countRepairStrings(item, key, counts);
+    for (const item of value) countRepairStrings(item, key, counts, insideValuesRecord);
     return;
   }
   if (isDecodedObject(value)) {
-    for (const [childKey, item] of Object.entries(value)) countRepairStrings(item, childKey, counts);
+    const nextInsideValues = insideValuesRecord || key === "values";
+    for (const [childKey, item] of Object.entries(value)) {
+      countRepairStrings(item, childKey, counts, nextInsideValues);
+    }
   }
 }
 
@@ -526,6 +558,103 @@ export type CollaborationRepairReport = {
   relocatedBlocks: number;
 };
 
+const validBlockTypesByLengthDesc = [...blockTypeSchema.options].sort((a, b) => b.length - a.length);
+const validTextAlignments = ["left", "center", "right"] as const;
+const validCalloutTypeList = [...validCalloutTypes];
+const validCodeLanguagesByLengthDesc = codeLanguageDefinitions
+  .map((definition) => definition.id)
+  .sort((a, b) => b.length - a.length);
+const sharedRepairMetadataKeys = new Set(["textAlign", "toggleOpen", "calloutType", "codeLanguage"]);
+const repairStructuredKeyByType: Partial<Record<BlockType, string>> = {
+  TABLE: "table",
+  KANBAN: "kanban",
+  DATABASE: "database",
+  TREEVIEW: "treeView",
+  ACCORDION: "accordion",
+  TIMETABLE: "timetable",
+  GANTT: "gantt",
+  BOOKMARK: "bookmark",
+  AI_CHAT: "aiChat",
+  ATTACHMENT: "attachment"
+};
+
+function repairMergedEnumString<T extends string>(raw: unknown, allowed: readonly T[]): T | null {
+  if (typeof raw !== "string") return null;
+  if ((allowed as readonly string[]).includes(raw)) return raw as T;
+  const lowered = raw.toLowerCase();
+  for (const candidate of allowed) {
+    if (raw.includes(candidate) || lowered.includes(candidate.toLowerCase())) return candidate;
+  }
+  return null;
+}
+
+function repairBlockMetadataRoot(
+  type: BlockType,
+  metadata: Record<string, unknown>
+): { cleaned: Record<string, unknown> | null; changed: boolean } {
+  const allowedStructuredKey = repairStructuredKeyByType[type];
+  const cleaned: Record<string, unknown> = {};
+  let changed = false;
+
+  for (const [key, value] of Object.entries(metadata)) {
+    if (key === "textAlign") {
+      if (value === null || value === undefined) continue;
+      const repaired = repairMergedEnumString(value, validTextAlignments);
+      if (repaired) {
+        cleaned.textAlign = repaired;
+        if (repaired !== value) changed = true;
+      } else {
+        changed = true;
+      }
+      continue;
+    }
+    if (key === "calloutType") {
+      if (value === null || value === undefined) continue;
+      const repaired = repairMergedEnumString(value, validCalloutTypeList);
+      if (repaired) {
+        cleaned.calloutType = repaired;
+        if (repaired !== value) changed = true;
+      } else {
+        changed = true;
+      }
+      continue;
+    }
+    if (key === "codeLanguage") {
+      if (value === null || value === undefined) continue;
+      const normalized = typeof value === "string" ? normalizeCodeLanguage(value) : null;
+      if (normalized && normalized === value) {
+        cleaned.codeLanguage = normalized;
+      } else if (typeof value === "string") {
+        const repaired = repairMergedEnumString(value, validCodeLanguagesByLengthDesc);
+        if (repaired) cleaned.codeLanguage = repaired;
+        changed = true;
+      } else {
+        changed = true;
+      }
+      continue;
+    }
+    if (key === "toggleOpen") {
+      if (typeof value === "boolean") cleaned.toggleOpen = value;
+      else if (value !== null && value !== undefined) changed = true;
+      continue;
+    }
+    if (allowedStructuredKey && key === allowedStructuredKey) {
+      cleaned[key] = value;
+      continue;
+    }
+    if (!sharedRepairMetadataKeys.has(key)) {
+      // Foreign structured key (e.g. concurrent block type conversions left
+      // both table and kanban keys) — drop it so lostRepairText preserves its text.
+      changed = true;
+    }
+  }
+
+  return {
+    cleaned: Object.keys(cleaned).length ? cleaned : null,
+    changed
+  };
+}
+
 /**
  * Applies the repairs described above to `document` in one transaction.
  * Returns true when anything changed. Throws CollaborationDocumentError when
@@ -565,7 +694,17 @@ export function repairCollaborationDocument(document: Y.Doc, report?: Collaborat
 
     const budget: DecodeBudget = { nodes: 0 };
     for (const [id, map] of live) {
-      const type = blockTypeSchema.safeParse(readYjsValue(map.get("type"), 0, budget));
+      const rawType = readYjsValue(map.get("type"), 0, budget);
+      let type = blockTypeSchema.safeParse(rawType);
+      if (!type.success && typeof rawType === "string") {
+        // Two peers concurrently changing block.type on an older client that
+        // stored type as Y.Text can merge two type names (e.g. "HEADING_1TODO").
+        // Recover a valid type atomically instead of rejecting the peer forever.
+        const repairedType = repairMergedEnumString(rawType, validBlockTypesByLengthDesc) ?? "MARKDOWN";
+        map.set("type", repairedType);
+        type = blockTypeSchema.safeParse(repairedType);
+        changed = true;
+      }
 
       // Text over the block limit (two people typing into a nearly full block)
       // continues in new blocks right after this one instead of being cut.
@@ -578,23 +717,46 @@ export function repairCollaborationDocument(document: Y.Doc, report?: Collaborat
         changed = true;
       }
 
-      if (!type.success || !hasCanonicalStructuredMetadataPolicy(type.data)) continue;
+      if (!type.success) continue;
       const decoded = readYjsValue(map.get("metadata"), 0, budget);
       if (decoded !== null && !isDecodedObject(decoded)) continue;
-      const metadata = decoded as Record<string, unknown> | null;
-      if (isValidStructuredMetadata(type.data, metadata)) continue;
-      const repaired = normalizeStructuredBlockMetadata(type.data, metadata);
-      if (!repaired || !isValidStructuredMetadata(type.data, repaired)) continue;
-      // The editor's limits (cards per column, rows, text length) can drop or
-      // shorten what two merged edits held together. Whatever text the repair
-      // would lose goes into a new block right below instead.
-      const lost = lostRepairText(metadata, repaired);
+      const originalMetadata = decoded as Record<string, unknown> | null;
+      if (isValidStructuredMetadata(type.data, originalMetadata)) continue;
+
+      let candidateMetadata = originalMetadata;
+      let metadataChanged = false;
+      if (candidateMetadata !== null) {
+        const rootRepair = repairBlockMetadataRoot(type.data, candidateMetadata);
+        if (rootRepair.changed) {
+          candidateMetadata = rootRepair.cleaned;
+          metadataChanged = true;
+        }
+      }
+
+      let repaired = candidateMetadata;
+      if (hasCanonicalStructuredMetadataPolicy(type.data) && !isValidStructuredMetadata(type.data, candidateMetadata)) {
+        const normalized = normalizeStructuredBlockMetadata(type.data, candidateMetadata);
+        if (!normalized || !isValidStructuredMetadata(type.data, normalized)) continue;
+        repaired = normalized;
+        metadataChanged = true;
+      } else if (!metadataChanged || !isValidStructuredMetadata(type.data, repaired)) {
+        continue;
+      }
+
+      // The editor's limits (cards per column, rows, text length) or stripped
+      // foreign structured keys can drop or shorten merged content. Whatever
+      // text or scalar values the repair would lose go into a block below.
+      const lost = lostRepairText(originalMetadata, repaired);
       if (lost) overflow.push({ sourceId: id, kind: "lost", text: lost });
-      const current = map.get("metadata");
-      if (current instanceof Y.Map) {
-        reconcileRepairValue(current, repaired, (replacement) => map.set("metadata", replacement));
+      if (repaired === null) {
+        map.set("metadata", null);
       } else {
-        map.set("metadata", createRepairValue(repaired));
+        const current = map.get("metadata");
+        if (current instanceof Y.Map) {
+          reconcileRepairValue(current, repaired, (replacement) => map.set("metadata", replacement));
+        } else {
+          map.set("metadata", createRepairValue(repaired));
+        }
       }
       changed = true;
     }

@@ -129,6 +129,20 @@ function takeCollaborationMetadataBase(row, current, payload) {
   collaborationMetadataBases.set(row, next === null ? null : JSON.parse(JSON.stringify(next)));
   return base;
 }
+
+const collaborationTitleBases = new WeakMap();
+
+function takeCollaborationTitleBase(input, previousTitle, nextTitle) {
+  const base = (input ? collaborationTitleBases.get(input) : null) ?? previousTitle;
+  if (input && typeof nextTitle === "string") collaborationTitleBases.set(input, nextTitle);
+  return typeof base === "string" ? base : null;
+}
+
+function setCollaborationTitleBase(input, value) {
+  if (!input) return;
+  if (typeof value === "string") collaborationTitleBases.set(input, value);
+  else collaborationTitleBases.delete(input);
+}
 import {
   assignRemoteCaretColors,
   getRemoteCaretClientKey,
@@ -1248,6 +1262,7 @@ const blockSaveQueues = new Map();
 const blockEditAuthenticationScopes = new Map();
 const collaborationBlockMutationPromises = new Map();
 let collaborationTitleMutationPromise = null;
+let lastCollaborationTitleBeforeRemote = null;
 const blockSaveTaskIds = new Map();
 const blockDraftConflictOrigins = new Map();
 const blockDraftRenderSources = new Map();
@@ -9583,6 +9598,8 @@ function discardPendingPageEdits() {
   pageTitleSaveTimer = null;
   pageTitleSaveQueue.discard();
   collaborationTitleMutationPromise = null;
+  setCollaborationTitleBase(elements.pageTitle, null);
+  lastCollaborationTitleBeforeRemote = null;
   collaborationBlockMutationPromises.clear();
   for (const timer of blockSaveTimers.values()) window.clearTimeout(timer);
   blockSaveTimers.clear();
@@ -12534,7 +12551,12 @@ function captureCollaborationEditorFocus(previousBlocks = null) {
     return {
       kind: "title",
       start: elements.pageTitle.selectionStart,
-      end: elements.pageTitle.selectionEnd
+      end: elements.pageTitle.selectionEnd,
+      value: elements.pageTitle.value,
+      textBase: collaborationTitleBases.get(elements.pageTitle)
+        ?? lastCollaborationTitleBeforeRemote
+        ?? state.selectedPage?.title
+        ?? null
     };
   }
   const row = getBlockRow(active);
@@ -12554,17 +12576,24 @@ function captureCollaborationEditorFocus(previousBlocks = null) {
       activeColumnId: row.dataset.tableActiveColumnId ?? null
     }
     : null;
+  const isToggleBody = row.dataset.blockType === "TOGGLE" && active.name === "markdown";
+  const previousBlockMarkdown = active.name === "markdown" && previousBlocks
+    ? (flattenBlocks(previousBlocks).find((block) => block.id === row.dataset.blockId)?.markdown ?? null)
+    : null;
   return {
     kind: "block",
     blockId: row.dataset.blockId,
     controlIndex: index,
     tableFocus,
+    isToggleBody,
     start: "selectionStart" in active ? active.selectionStart : null,
     end: "selectionEnd" in active ? active.selectionEnd : null,
     value: typeof active.value === "string" ? active.value : null,
-    textBase: active.name === "markdown" && previousBlocks
-      ? (flattenBlocks(previousBlocks).find((block) => block.id === row.dataset.blockId)?.markdown ?? null)
-      : null
+    textBase: previousBlockMarkdown === null
+      ? null
+      : isToggleBody
+        ? parseToggleMarkdown(previousBlockMarkdown).body
+        : previousBlockMarkdown
   };
 }
 
@@ -12595,6 +12624,18 @@ function restoreCollaborationEditorFocus(focus) {
   // keystrokes still waiting for durable storage. Keep them on screen, placed
   // relative to the peer's change, and treat that text as this editor's base.
   if (
+    focus.kind === "title"
+    && typeof focus.textBase === "string"
+    && typeof focus.value === "string"
+    && focus.value !== focus.textBase
+  ) {
+    const merged = rebaseTextEdit(focus.textBase, control.value, focus.value);
+    if (merged !== control.value) {
+      control.value = merged;
+      syncPageTitleHeight();
+    }
+    setCollaborationTitleBase(elements.pageTitle, merged);
+  } else if (
     typeof focus.textBase === "string"
     && typeof focus.value === "string"
     && control instanceof HTMLTextAreaElement
@@ -12607,7 +12648,15 @@ function restoreCollaborationEditorFocus(focus) {
       autoGrowTextarea(control);
     }
     const row = getBlockRow(control);
-    if (row) collaborationTextBases.set(row, merged);
+    if (row) {
+      // A toggle block's markdown stores "title\nbody" while its textarea holds
+      // only the body. Store the full toggle markdown as the collaboration base
+      // so the next keystroke rebases against the same shape buildBlockPayload emits.
+      collaborationTextBases.set(
+        row,
+        focus.isToggleBody ? getToggleMarkdownFromRow(row, merged) : merged
+      );
+    }
   }
   control.focus({ preventScroll: true });
   if (
@@ -12705,29 +12754,69 @@ function applyCollaborationSnapshot(snapshot, { source = "remote" } = {}) {
   }
   if (!blocksChanged) {
     if (titleChanged) {
-      updateInputValuePreservingSelection(elements.pageTitle, nextTitle);
-      renderPageHeader(state.selectedPage);
-      syncPageTitleSummaryPresentation(state.selectedPage.id, nextTitle);
+      const applyRemoteTitle = (remoteTitle, baseBeforeRemote) => {
+        if (document.activeElement === elements.pageTitle && elements.pageTitle.value !== baseBeforeRemote) {
+          const base = collaborationTitleBases.get(elements.pageTitle) ?? baseBeforeRemote;
+          const merged = rebaseTextEdit(base, remoteTitle, elements.pageTitle.value);
+          updateInputValuePreservingSelection(elements.pageTitle, merged);
+          setCollaborationTitleBase(elements.pageTitle, merged);
+        } else {
+          updateInputValuePreservingSelection(elements.pageTitle, remoteTitle);
+          setCollaborationTitleBase(elements.pageTitle, remoteTitle);
+        }
+        renderPageHeader(state.selectedPage);
+      };
+      if (collaborationTitleMutationPromise) {
+        const pendingTitleMutation = collaborationTitleMutationPromise;
+        const pageId = state.selectedPage.id;
+        const session = state.collaborationSession;
+        void pendingTitleMutation.catch(() => undefined).then(() => {
+          if (
+            state.selectedPage?.id !== pageId
+            || state.collaborationSession !== session
+            || state.workspaceView !== "page"
+            || !isCollaborativePage()
+          ) return;
+          if (collaborationTitleMutationPromise) return;
+          const settledTitle = state.selectedPage.title ?? nextTitle;
+          applyRemoteTitle(settledTitle, settledTitle);
+          syncPageTitleSummaryPresentation(state.selectedPage.id, settledTitle);
+        });
+      } else {
+        applyRemoteTitle(nextTitle, previousTitle);
+        syncPageTitleSummaryPresentation(state.selectedPage.id, nextTitle);
+      }
     }
     renderCollaborationPresence();
     return;
   }
 
+  lastCollaborationTitleBeforeRemote = previousTitle;
   renderCollaborationSnapshot(previousBlocks);
 }
 
-// A field outside the text body (a table cell, card title, database value...)
-// whose keystrokes are still waiting for durable storage. Rebuilding it now
-// would show the shared value without them; they reach the document a moment
-// later, but the rebuilt field would keep hiding them and the next keystroke
-// would be sent from that stale copy. The text body rebases instead.
+// Defer rebuilding the page DOM whenever any local mutation is still waiting
+// for durable IndexedDB storage — including unfocused blocks (e.g. after
+// switching blocks or structured-editor re-renders) and the page title.
+// Otherwise the rebuild would show stale pre-edit values and a later blur/edit
+// could overwrite the committed local change in Yjs.
 function getPendingFocusedFieldMutation({ includeTextBody = false } = {}) {
+  const pending = [];
+  if (collaborationTitleMutationPromise) pending.push(collaborationTitleMutationPromise);
   const active = document.activeElement;
-  if (!(active instanceof HTMLElement)) return null;
-  if (!includeTextBody && active instanceof HTMLTextAreaElement && active.name === "markdown") return null;
-  if (!("value" in active)) return null;
-  const blockId = getBlockRow(active)?.dataset.blockId;
-  return blockId ? collaborationBlockMutationPromises.get(blockId) ?? null : null;
+  const focusedRow = active instanceof HTMLElement ? getBlockRow(active) : null;
+  const focusedBlockId = focusedRow?.dataset.blockId ?? null;
+  const focusedIsPlainTextBody = Boolean(
+    active instanceof HTMLTextAreaElement
+    && active.name === "markdown"
+    && focusedRow?.dataset.blockType !== "TOGGLE"
+  );
+  for (const [blockId, promise] of collaborationBlockMutationPromises.entries()) {
+    if (!includeTextBody && blockId === focusedBlockId && focusedIsPlainTextBody) continue;
+    pending.push(promise);
+  }
+  if (!pending.length) return null;
+  return pending.length === 1 ? pending[0] : Promise.allSettled(pending);
 }
 
 let deferredCollaborationRender = null;
@@ -12753,6 +12842,7 @@ function renderCollaborationSnapshot(previousBlocks, { deferred = false } = {}) 
         || state.workspaceView !== "page"
         || !isCollaborativePage()
       ) return;
+      lastCollaborationTitleBeforeRemote = state.selectedPage.title ?? null;
       renderCollaborationSnapshot(state.selectedPage.blocks ?? [], { deferred: true });
     });
     return;
@@ -20367,7 +20457,7 @@ async function persistBlockOrder(
       if (!block) throw new Error(t("errors.currentBlockOrder"));
       return { ...block, parentBlockId: parentBlockId ?? null, sortOrder };
     });
-    await session.upsertBlocks(updates, { beforeCommit: isOrderIntentCurrent });
+    await session.upsertBlocks(updates, { beforeCommit: isOrderIntentCurrent, orderOnly: true });
     assertCurrentAuthenticatedSessionScope(authenticationScope);
     if (!isOrderIntentCurrent()) return skippedApiRequest;
     return { blocks: updates };
@@ -20943,33 +21033,38 @@ async function deleteEmptyBlock(row, { announce = true } = {}) {
     closeInlineToolbar();
     closeBlockContextMenu();
 
-    const deletionResult = await deleteBlockWithVersionCheck(blockId, {
-      includeDescendants: false,
-      preserveChildren: true,
-      authenticationScope,
-      navigationGeneration,
-      expectedCollaborationMode: collaborativeAtIntent,
-      expectedSourceBlock: collaborativeDeleteSourceSnapshotAtStart,
-      expectedPromoteStructure: collaborativePromoteStructureAtStart
-    });
-    if (!isCurrentAuthenticatedSessionScope(authenticationScope)) {
-      row.dataset.deleting = "false";
-      return;
-    }
+    let deletionSucceeded = false;
+    try {
+      const deletionResult = await deleteBlockWithVersionCheck(blockId, {
+        includeDescendants: false,
+        preserveChildren: true,
+        authenticationScope,
+        navigationGeneration,
+        expectedCollaborationMode: collaborativeAtIntent,
+        expectedSourceBlock: collaborativeDeleteSourceSnapshotAtStart,
+        expectedPromoteStructure: collaborativePromoteStructureAtStart
+      });
+      if (!isCurrentAuthenticatedSessionScope(authenticationScope)) {
+        return;
+      }
 
-    const collaborativeDeleteApplied = !collaborativeDeleteSourceSnapshotAtStart
-      || deletionResult?.deletedIds?.includes(blockId);
-    const reconciled = await refreshSelectedPageAfterBlockDeletion(pageId, {
-      focusBlockId,
-      authenticationScope,
-      navigationGeneration
-    });
-    if (!reconciled || !isCurrentAuthenticatedSessionScope(authenticationScope)) return;
-    if (!collaborativeDeleteApplied) {
-      setStatus(t("errors.BLOCK_EDIT_CONFLICT"), true);
-      return false;
+      const collaborativeDeleteApplied = !collaborativeDeleteSourceSnapshotAtStart
+        || deletionResult?.deletedIds?.includes(blockId);
+      const reconciled = await refreshSelectedPageAfterBlockDeletion(pageId, {
+        focusBlockId,
+        authenticationScope,
+        navigationGeneration
+      });
+      if (!reconciled || !isCurrentAuthenticatedSessionScope(authenticationScope)) return;
+      if (!collaborativeDeleteApplied) {
+        setStatus(t("errors.BLOCK_EDIT_CONFLICT"), true);
+        return false;
+      }
+      deletionSucceeded = true;
+      if (announce) setStatus(t("status.emptyBlockDeleted"));
+    } finally {
+      if (!deletionSucceeded) row.dataset.deleting = "false";
     }
-    if (announce) setStatus(t("status.emptyBlockDeleted"));
   });
 }
 
@@ -21807,21 +21902,26 @@ async function savePageTitleNow({
   if (!elements.pageTitle.value.trim()) return null;
   const pageId = state.selectedPage.id;
   const navigationGeneration = workspaceNavigationGeneration;
-  const title = normalizePageTitle(elements.pageTitle.value);
+  let title = normalizePageTitle(elements.pageTitle.value);
   if (isCollaborativePage()) {
     const session = state.collaborationSession;
     if (!session?.isReady) throw new Error(t("sharing.syncRequired"));
     const previousTitle = state.selectedPage.title ?? "";
-    elements.pageTitle.value = title;
+    const submittedTitle = title;
+    const baseTitle = takeCollaborationTitleBase(elements.pageTitle, previousTitle, submittedTitle);
+    elements.pageTitle.value = submittedTitle;
     syncPageTitleHeight();
     let mutation;
+    let resolvedTitle = submittedTitle;
     try {
-      mutation = session.setTitle(title);
+      session.setPendingTitleBase?.(baseTitle);
+      mutation = session.setTitle(submittedTitle);
       // Use the same ownership slot as scheduled title edits. Matching text is
       // not enough: an A -> B -> A sequence still has a newer mutation owner.
       collaborationTitleMutationPromise = mutation;
       syncBeforeUnloadProtection();
-      await mutation;
+      const committed = await mutation;
+      if (typeof committed === "string") resolvedTitle = committed;
     } catch (error) {
       if (mutation && collaborationTitleMutationPromise === mutation) {
         collaborationTitleMutationPromise = null;
@@ -21833,7 +21933,7 @@ async function savePageTitleNow({
       if (!isCurrentCollaborationMutationContext(authenticationScope, pageId, session)) return null;
       // New input can be deliberately unscheduled (notably a blank title).
       // The failed request has no authority to restore over that input either.
-      if (elements.pageTitle.value !== title) {
+      if (elements.pageTitle.value !== submittedTitle) {
         syncBeforeUnloadProtection();
         throw error;
       }
@@ -21843,6 +21943,7 @@ async function savePageTitleNow({
         handleDurableRecoveryStorageWriteError(error, { operation: "collaboration-title-recovery" });
       } else {
         elements.pageTitle.value = state.selectedPage?.title ?? previousTitle;
+        setCollaborationTitleBase(elements.pageTitle, elements.pageTitle.value);
         syncPageTitleHeight();
       }
       setStatus(getRejectedLocalMutationMessage(error), true);
@@ -21853,10 +21954,15 @@ async function savePageTitleNow({
     collaborationTitleMutationPromise = null;
     syncBeforeUnloadProtection();
     if (!isCurrentCollaborationMutationContext(authenticationScope, pageId, session)) return null;
-    if (elements.pageTitle.value !== title) {
+    if (elements.pageTitle.value !== submittedTitle) {
       syncBeforeUnloadProtection();
       return null;
     }
+    if (resolvedTitle !== submittedTitle) {
+      updateInputValuePreservingSelection(elements.pageTitle, resolvedTitle);
+    }
+    title = resolvedTitle;
+    setCollaborationTitleBase(elements.pageTitle, title);
     elements.pageTitle.classList.remove("is-saving", "save-error");
     recordPageTitleEditorHistory(previousTitle);
     state.selectedPage.title = title;
@@ -21966,8 +22072,10 @@ function schedulePageTitleSave({ allowConflictPrompt = true } = {}) {
     const pageId = state.selectedPage.id;
     const authenticationScope = captureAuthenticatedSessionScope();
     if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return false;
+    const baseTitle = takeCollaborationTitleBase(elements.pageTitle, previousTitle, title);
     let mutation;
     try {
+      session.setPendingTitleBase?.(baseTitle);
       mutation = session.setTitle(title);
     } catch (error) {
       elements.pageTitle.classList.add("save-error");
@@ -21976,13 +22084,14 @@ function schedulePageTitleSave({ allowConflictPrompt = true } = {}) {
     }
     collaborationTitleMutationPromise = mutation;
     elements.pageTitle.classList.add("is-saving");
-    void mutation.then(() => {
+    void mutation.then((resolvedTitle) => {
       if (collaborationTitleMutationPromise !== mutation) return;
       collaborationTitleMutationPromise = null;
       if (!isCurrentCollaborationMutationContext(authenticationScope, pageId, session)) {
         syncBeforeUnloadProtection();
         return;
       }
+      const committedTitle = typeof resolvedTitle === "string" ? resolvedTitle : title;
       // A newer focused edit can be intentionally unscheduled (notably a blank title).
       // Promise ownership alone is therefore insufficient: the settled mutation must
       // still own the visible editor value before it can acknowledge UI/canonical state.
@@ -21991,13 +22100,17 @@ function schedulePageTitleSave({ allowConflictPrompt = true } = {}) {
         syncBeforeUnloadProtection();
         return;
       }
+      if (committedTitle !== title) {
+        updateInputValuePreservingSelection(elements.pageTitle, committedTitle);
+      }
+      setCollaborationTitleBase(elements.pageTitle, committedTitle);
       elements.pageTitle.classList.remove("is-saving", "save-error");
       recordPageTitleEditorHistory(previousTitle);
-      if (state.selectedPage?.id === pageId) state.selectedPage.title = title;
+      if (state.selectedPage?.id === pageId) state.selectedPage.title = committedTitle;
       const pageLists = state.pages === state.allPages ? [state.allPages] : [state.pages, state.allPages];
       for (const pages of pageLists) {
         const page = getPageSummaryLookup(pages).get(pageId);
-        if (page) page.title = title;
+        if (page) page.title = committedTitle;
       }
       if (state.selectedPage?.id === pageId) renderPageHeader(state.selectedPage);
       updateCollaborationAwareness(elements.pageTitle);
@@ -27182,10 +27295,33 @@ async function mergeBlockIntoPrevious(row, target) {
   recordStructuralEditorHistory({ op: "merge", upperId, lowerId, head, tail, lowerType }, [upperId]);
 }
 
+function setMergeBlockLocked(row, textarea, locked) {
+  if (!row || !textarea) return;
+  if (locked) {
+    if (row.dataset.merging === "true") return;
+    row.dataset.merging = "true";
+    textarea.dataset.mergeWasReadOnly = String(textarea.readOnly);
+    if (textarea.dataset.pageModeWasReadOnly === undefined) textarea.readOnly = true;
+    return;
+  }
+  if (row.dataset.merging !== "true") return;
+  const wasReadOnly = textarea.dataset.mergeWasReadOnly === "true";
+  delete row.dataset.merging;
+  delete textarea.dataset.mergeWasReadOnly;
+  if (textarea.dataset.pageModeWasReadOnly !== undefined) textarea.dataset.pageModeWasReadOnly = String(wasReadOnly);
+  else textarea.readOnly = wasReadOnly;
+}
+
 async function mergeBlockRowsIntoPrevious(row, target) {
   const textarea = getBlockTextarea(row);
   const targetTextarea = getBlockTextarea(target);
   if (!textarea || !targetTextarea) return;
+  if (
+    row.dataset.merging === "true"
+    || target.dataset.merging === "true"
+    || row.dataset.deleting === "true"
+    || target.dataset.deleting === "true"
+  ) return;
   const original = targetTextarea.value;
   const moved = textarea.value;
   const maxLength = targetTextarea.maxLength > 0 ? targetTextarea.maxLength : BLOCK_MARKDOWN_MAX_LENGTH;
@@ -27194,33 +27330,58 @@ async function mergeBlockRowsIntoPrevious(row, target) {
     return;
   }
 
+  const lowerId = row.dataset.blockId;
   const targetId = target.dataset.blockId;
   const joinAt = original.length;
-  // The text is saved in the block above before this block is emptied and
-  // removed, so it always exists in at least one place.
-  replaceBlockTextareaValue(target, targetTextarea, original + moved);
+  const joined = original + moved;
+  // Lock both blocks across the async save/delete boundary so keystrokes cannot
+  // land in the lower block right before it is cleared or overwrite the upper
+  // block right before a rollback.
+  setMergeBlockLocked(row, textarea, true);
+  setMergeBlockLocked(target, targetTextarea, true);
   try {
-    await saveBlockRow(target, { quiet: true });
-  } catch (error) {
-    replaceBlockTextareaValue(target, targetTextarea, original);
-    throw error;
+    // The text is saved in the block above before this block is emptied and
+    // removed, so it always exists in at least one place.
+    replaceBlockTextareaValue(target, targetTextarea, joined);
+    try {
+      await saveBlockRow(target, { quiet: true });
+    } catch (error) {
+      if (targetTextarea.value === joined) {
+        replaceBlockTextareaValue(target, targetTextarea, original);
+      }
+      throw error;
+    }
+    const savedTarget = findRenderedBlockRow(targetId);
+    if (
+      !savedTarget
+      || savedTarget.classList.contains("is-dirty")
+      || savedTarget.classList.contains("save-error")
+    ) {
+      // The joined text did not reach the server (read-only, conflict, or the
+      // page changed). Put the upper block back only if nothing else changed it.
+      if (savedTarget === target && targetTextarea.value === joined) {
+        replaceBlockTextareaValue(target, targetTextarea, original);
+      }
+      return;
+    }
+    const currentLowerRow = findRenderedBlockRow(lowerId);
+    const currentLowerTextarea = currentLowerRow ? getBlockTextarea(currentLowerRow) : null;
+    if (
+      currentLowerRow !== row
+      || currentLowerTextarea !== textarea
+      || textarea.value !== moved
+    ) {
+      return;
+    }
+    replaceBlockTextareaValue(row, textarea, "");
+    await saveBlockRow(row, { quiet: true });
+    state.pendingFocusSelection = { blockId: targetId, start: joinAt, end: joinAt };
+    await deleteEmptyBlock(row);
+    placeCaretInBlock(targetId, joinAt);
+  } finally {
+    setMergeBlockLocked(row, textarea, false);
+    setMergeBlockLocked(target, targetTextarea, false);
   }
-  const savedTarget = findRenderedBlockRow(targetId);
-  if (
-    !savedTarget
-    || savedTarget.classList.contains("is-dirty")
-    || savedTarget.classList.contains("save-error")
-  ) {
-    // The joined text did not reach the server (read-only, conflict, or the
-    // page changed). Put the upper block back and keep the lower one.
-    if (savedTarget === target) replaceBlockTextareaValue(target, targetTextarea, original);
-    return;
-  }
-  replaceBlockTextareaValue(row, textarea, "");
-  await saveBlockRow(row, { quiet: true });
-  state.pendingFocusSelection = { blockId: targetId, start: joinAt, end: joinAt };
-  await deleteEmptyBlock(row);
-  placeCaretInBlock(targetId, joinAt);
 }
 
 function focusAdjacentTextBlock(row, direction) {

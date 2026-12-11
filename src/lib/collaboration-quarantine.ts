@@ -50,11 +50,15 @@ export async function quarantineCollaborationHistoryForOwner(
     reason: "SHARE_STARTED" | "SHARE_REMOVED";
   }
 ): Promise<boolean> {
+  // Use a locking current read so a REPEATABLE READ snapshot established
+  // earlier in the same transaction cannot hide newly committed updates and
+  // report historyEntries === 0 right before the caller deletes them.
   const stats = await client.queryOne<CollaborationHistoryStatsRow>(
     `SELECT COUNT(*) AS history_entries,
             COALESCE(SUM(OCTET_LENGTH(update_data)), 0) AS history_bytes
      FROM page_yjs_updates
-     WHERE page_id = ?`,
+     WHERE page_id = ?
+     FOR UPDATE`,
     [input.pageId]
   );
   const historyEntries = toSafeHistoryMetric(stats?.history_entries);

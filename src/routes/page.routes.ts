@@ -51,7 +51,8 @@ import {
   disconnectPageCollaborators,
   disconnectPageCollaboratorsForDocumentEpoch
 } from "../lib/collaboration-server.js";
-import { ensureCollaborationState } from "../lib/collaboration-lineage.js";
+import { ensureCollaborationState, getCollaborationState } from "../lib/collaboration-lineage.js";
+import { quarantineCollaborationHistoryForOwner } from "../lib/collaboration-quarantine.js";
 import {
   isUnsupportedCollaborationMaterializationVersion,
   needsCollaborationMaterialization
@@ -59,7 +60,12 @@ import {
 import { ApiError, notFound } from "../lib/http.js";
 import { assertWorkspaceIconReference } from "../lib/custom-icons.js";
 import { iconMutationValueSchema, isInlineImageIconValue, normalizeIconValue } from "../lib/icon-value.js";
-import { inspectCustomCoverDataUrl, pageCoverPositionSchema, pageCoverUrlSchema } from "../lib/page-cover.js";
+import {
+  inspectCustomCoverDataUrl,
+  pageCoverPositionSchema,
+  pageCoverUrlSchema,
+  storedCustomPageCoverSentinel
+} from "../lib/page-cover.js";
 import { toSqlLikeContainsPattern } from "../lib/sql-like.js";
 import {
   diffPageVersionBlocks,
@@ -94,6 +100,15 @@ import {
 const workspaceMaxPages = dataTransferResourceLimits.maxPages;
 
 export const pageRouter = Router();
+
+async function withRawCoverUrlForHistory(client: DbClient, page: PageRow): Promise<PageRow> {
+  if (page.cover_url !== storedCustomPageCoverSentinel) return page;
+  const raw = await client.queryOne<{ cover_url: string | null }>(
+    "SELECT cover_url FROM pages WHERE id = ?",
+    [page.id]
+  );
+  return raw ? { ...page, cover_url: raw.cover_url } : page;
+}
 
 pageRouter.use(requireAuth);
 
@@ -1944,8 +1959,9 @@ pageRouter.delete(
           );
         }
 
+        const pageForHistory = await withRawCoverUrlForHistory(client, page);
         const resetHistory = await resetPageVersionHistoryRecords(client, {
-          page,
+          page: pageForHistory,
           actor: toPageVersionActor(user)
         });
         if (!resetHistory.version || resetHistory.version.revision !== 1) {
@@ -2214,6 +2230,7 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
         assertPageNotArchived(existingPage);
       }
 
+      const existingPageForHistory = await withRawCoverUrlForHistory(client, existingPage);
       const beforeTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
 
       if (updates.title !== undefined && !existingPage.is_collection) {
@@ -2331,6 +2348,7 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
             const afterShareCount = await getEffectivePageShareCount(row.id, client, destinationCollectionId, { lock: true });
             if (beforeShareCount === 0 && afterShareCount > 0) {
               await assertPagesFitSharedDocument(client, [row.id]);
+              const previousState = await getCollaborationState(row.id, client, { lock: true });
               // A page entering a shared collection starts a fresh Yjs lineage
               // from its canonical SQL snapshot, matching first direct-share
               // behavior and protecting any browser-local owner draft.
@@ -2346,6 +2364,43 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
                 ownerId: workspaceOwnerId,
                 reason: "SHARE_STARTED"
               });
+              if (
+                previousState
+                && isUnsupportedCollaborationMaterializationVersion(previousState.materialization_version)
+              ) {
+                throw new ApiError(
+                  409,
+                  "COLLABORATION_MATERIALIZATION_VERSION_UNSUPPORTED",
+                  "This retained collaboration state was written by a newer BrainVault version. Upgrade this server before moving the page into a shared collection."
+                );
+              }
+              if (previousState) {
+                const quarantined = await quarantineCollaborationHistoryForOwner(client, {
+                  pageId: row.id,
+                  ownerId: workspaceOwnerId,
+                  documentEpoch: previousState.document_epoch,
+                  reason: "SHARE_STARTED"
+                });
+                if (!quarantined) {
+                  throw new ApiError(
+                    409,
+                    "COLLABORATION_RECOVERY_REQUIRED",
+                    "Retained collaboration history could not be moved into recovery. Free recovery capacity or retry before moving this page into a shared collection."
+                  );
+                }
+              } else {
+                const strayUpdate = await client.queryOne<{ id: number | bigint }>(
+                  "SELECT id FROM page_yjs_updates WHERE page_id = ? LIMIT 1 FOR UPDATE",
+                  [row.id]
+                );
+                if (strayUpdate) {
+                  throw new ApiError(
+                    409,
+                    "COLLABORATION_RECOVERY_REQUIRED",
+                    "Retained collaboration history could not be verified for recovery. Resolve it before moving this page into a shared collection."
+                  );
+                }
+              }
             }
 
             if (beforeShareCount > 0 || afterShareCount > 0) {
@@ -2377,7 +2432,7 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
         pageId,
         actors: [toPageVersionActor(user)],
         source: updates.isArchived === true ? "ARCHIVE" : "PAGE_UPDATE",
-        changes: diffPageVersionPage(existingPage, updatedPage, beforeTags, afterTags)
+        changes: diffPageVersionPage(existingPageForHistory, updatedPage, beforeTags, afterTags)
       });
 
       // Materialize the response while the page row is still locked. Returning
@@ -2740,6 +2795,7 @@ pageRouter.delete(
         const pageIds = await archiveScopePageIds(client, page);
         await assertCollaborationMaterialized(client, pageIds);
         await assertNoActiveCollaborationWriteLeases(client, pageIds);
+        const pageForHistory = await withRawCoverUrlForHistory(client, page);
         const updateResult = await client.execute<{ affectedRows: number }>(
           `UPDATE pages
            SET is_archived = 1,
@@ -2762,7 +2818,7 @@ pageRouter.delete(
           pageId,
           actors: [toPageVersionActor(user)],
           source: "ARCHIVE",
-          changes: diffPageVersionPage(page, updatedPage)
+          changes: diffPageVersionPage(pageForHistory, updatedPage)
         });
         // Keep the acknowledgement causally bound to this archive transaction.
         // A post-COMMIT read could otherwise return a later restore or edit.
@@ -2802,6 +2858,7 @@ pageRouter.put("/:pageId/tags", validate({ params: idParamSchema, body: tagSchem
       const existingPage = access.page;
       const workspaceOwnerId = existingPage.owner_id;
       assertPageNotArchived(existingPage);
+      const existingPageForHistory = await withRawCoverUrlForHistory(client, existingPage);
       const beforeTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
       const updateResult = await client.execute<{ affectedRows: number }>(
         `UPDATE pages
@@ -2826,7 +2883,7 @@ pageRouter.put("/:pageId/tags", validate({ params: idParamSchema, body: tagSchem
         pageId,
         actors: [toPageVersionActor(user)],
         source: "TAGS",
-        changes: diffPageVersionPage(existingPage, updatedPage, beforeTags, afterTags)
+        changes: diffPageVersionPage(existingPageForHistory, updatedPage, beforeTags, afterTags)
       });
       return { tags: afterTags, version: Number(updatedPage.edit_version ?? 1) };
     });
