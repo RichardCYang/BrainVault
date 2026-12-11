@@ -852,7 +852,7 @@ export function createGanttEditor(row, value, { onDirty = () => {} } = {}) {
         confirmLabel: t("dialog.delete"),
         danger: true
       }).then((confirmed) => {
-        if (!confirmed || !editor.isConnected) return;
+        if (!confirmed || !editor.isConnected || isReadOnly()) return;
         gantt.tasks = gantt.tasks.filter((item) => item.id !== task.id);
         replaceEditor();
       });

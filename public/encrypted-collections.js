@@ -50,6 +50,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
   let selected = null;
   let creationId = null;
   let verifyCreateOutcome = false;
+  let createAttemptSalt = null;
+  let pendingCreateFingerprint = null;
   let opened = null;
   let key = null;
   let model = null;
@@ -91,6 +93,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     opened = key = model = note = pendingWrite = null;
     selected = creationId = formMode = null;
     verifyCreateOutcome = false;
+    createAttemptSalt = null;
+    pendingCreateFingerprint = null;
     editVersion = savedVersion = 0;
     title.value = noteTitle.value = noteBody.value = "";
     notes.replaceChildren();
@@ -201,7 +205,11 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     formMode = mode;
     selected = collection;
     if (mode === "copy") newTitle.value = collection.title;
-    if (mode !== "unlock") creationId = crypto.randomUUID();
+    if (mode !== "unlock") {
+      creationId = crypto.randomUUID();
+      createAttemptSalt = crypto.getRandomValues(new Uint8Array(32));
+      pendingCreateFingerprint = null;
+    }
     const hasPasskey = security.passkeys.length > 0;
     const options = [];
     if (security.totpEnabled) options.push(["totp", "totpMethod"]);
@@ -322,11 +330,32 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     }
   }
 
+  async function fingerprintCreateAttempt(methodValue, passphrase) {
+    if (!createAttemptSalt) return null;
+    const encoded = new TextEncoder().encode(`${methodValue}\0${passphrase}`);
+    const input = new Uint8Array(createAttemptSalt.length + encoded.length);
+    input.set(createAttemptSalt, 0);
+    input.set(encoded, createAttemptSalt.length);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+    return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   async function create(methodValue, passphrase, totpCode, rememberDevice, newDocument, signal, check) {
     const id = creationId;
+    const attemptFingerprint = await fingerprintCreateAttempt(methodValue, passphrase);
     const createdPreviously = async () => (await request(endpoint, {}, signal)).collections.some((item) => item.id === id);
     if (verifyCreateOutcome && await createdPreviously()) {
-      await loadList(signal, check, text("saved"));
+      const sameCredentials = Boolean(
+        pendingCreateFingerprint
+        && attemptFingerprint
+        && pendingCreateFingerprint === attemptFingerprint
+      );
+      if (sameCredentials) {
+        await loadList(signal, check, text("saved"));
+      } else {
+        await loadList(signal, check);
+        showStatus(text("createOutcomeMismatch"), true);
+      }
       return;
     }
     check();
@@ -337,6 +366,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       const { key: collectionKey, keySlots } = await createCollectionKeys(id, passphrase, passkey);
       const document = await sealDocument(collectionKey, id, 1, newDocument);
       check();
+      pendingCreateFingerprint = attemptFingerprint;
       let record;
       try {
         record = await request(endpoint, { method: "POST", body: { id, keySlots, document, stepUpToken } }, signal);

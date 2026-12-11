@@ -2209,6 +2209,31 @@ blockRouter.delete(
         await promoteBlockChildrenBeforeDelete(client, target, hierarchyRows);
       }
 
+      if (!body.preserveChildren && subtreeRows.length > 1) {
+        const descendantIds = subtreeRows
+          .map((row) => row.id)
+          .filter((id) => id !== blockId);
+        // Clear self-referencing parent links before deleting descendants so
+        // MariaDB InnoDB's 15-level ON DELETE CASCADE cap cannot reject valid
+        // deep block subtrees (allowed up to 128 levels).
+        for (let offset = 0; offset < descendantIds.length; offset += 500) {
+          const batch = descendantIds.slice(offset, offset + 500);
+          const placeholders = batch.map(() => "?").join(", ");
+          await client.execute(
+            `UPDATE blocks SET parent_block_id = NULL WHERE page_id = ? AND id IN (${placeholders})`,
+            [block.page_id, ...batch]
+          );
+        }
+        for (let offset = 0; offset < descendantIds.length; offset += 500) {
+          const batch = descendantIds.slice(offset, offset + 500);
+          const placeholders = batch.map(() => "?").join(", ");
+          await client.execute(
+            `DELETE FROM blocks WHERE page_id = ? AND id IN (${placeholders})`,
+            [block.page_id, ...batch]
+          );
+        }
+      }
+
       const deleteResult = await client.execute<{ affectedRows: number }>(
         "DELETE FROM blocks WHERE id = ? AND page_id = ?",
         [blockId, block.page_id]

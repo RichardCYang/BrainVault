@@ -11,6 +11,7 @@ import { ApiError } from "./http.js";
 import { isDefinitivePathAbsenceError } from "./filesystem-presence.js";
 import { imageIconPrefix, maxCustomIconBytes, normalizeIconValue } from "./icon-value.js";
 import { assertImageDimensionsWithinLimit } from "./image-dimensions.js";
+import { syncPath } from "./storage-sync.js";
 
 export const customIconLibraryLimit = 36;
 export const customIconUploadRoot = path.resolve(process.cwd(), "upload", "icons");
@@ -459,6 +460,8 @@ export async function storeCustomIcon(
     await mkdir(ownerDirectory, { recursive: true });
     await writeFile(filePath, bytes, { flag: "wx", mode: 0o600 });
     try {
+      await syncPath(filePath);
+      await syncPath(ownerDirectory);
       await client.execute(
         `INSERT INTO custom_icons (id, user_id, file_path, last_used_at)
          VALUES (?, ?, ?, CURRENT_TIMESTAMP(3))`,

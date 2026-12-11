@@ -17,6 +17,22 @@ export function assertMariaDbCrashDurabilityVariables(rows: readonly MariaDbVari
     );
   }
 
+  const doublewrite = variables.get("innodb_doublewrite");
+  if (doublewrite !== undefined) {
+    const normalizedDoublewrite = doublewrite.toUpperCase();
+    if (
+      normalizedDoublewrite === "OFF"
+      || normalizedDoublewrite === "0"
+      || normalizedDoublewrite === "NONE"
+    ) {
+      throw new Error(
+        "Unsafe MariaDB durability configuration: "
+        + `innodb_doublewrite=${doublewrite}; `
+        + "BrainVault requires innodb_doublewrite to remain enabled to protect against torn InnoDB pages on crash"
+      );
+    }
+  }
+
   const logBin = (variables.get("log_bin") ?? "OFF").toUpperCase();
   const binaryLoggingEnabled = logBin === "ON" || logBin === "1";
   const binlogStorageEngine = (variables.get("binlog_storage_engine") ?? "traditional").toLowerCase();

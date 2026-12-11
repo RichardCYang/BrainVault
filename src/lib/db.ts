@@ -107,6 +107,7 @@ export async function assertDatabaseCrashDurability(client: DbClient = db) {
     SHOW GLOBAL VARIABLES
     WHERE Variable_name IN (
       'innodb_flush_log_at_trx_commit',
+      'innodb_doublewrite',
       'log_bin',
       'sync_binlog',
       'binlog_storage_engine'

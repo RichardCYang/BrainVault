@@ -526,7 +526,7 @@ export function createTimetableEditor(row, value, { onDirty = () => {} } = {}) {
         confirmLabel: t("dialog.delete"),
         danger: true
       }).then((confirmed) => {
-        if (!confirmed || !editor.isConnected) return;
+        if (!confirmed || !editor.isConnected || isReadOnly()) return;
         timetable.entries = timetable.entries.filter((item) => item.id !== entry.id);
         replaceEditor();
       });

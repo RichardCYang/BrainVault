@@ -2688,6 +2688,22 @@ pageRouter.delete(
           await assertNoActiveCollaborationWriteLeases(client, pageIds);
           await preserveRecoveryGrantsForPages(client, workspaceOwnerId, pageIds, "PAGE_DELETED");
 
+          // Detach and delete blocks explicitly before deleting pages so
+          // MariaDB InnoDB's 15-level ON DELETE CASCADE limit cannot reject
+          // permanent deletion of pages containing deep block trees.
+          for (let offset = 0; offset < pageIds.length; offset += 500) {
+            const batch = pageIds.slice(offset, offset + 500);
+            const placeholders = batch.map(() => "?").join(", ");
+            await client.execute(
+              `UPDATE blocks SET parent_block_id = NULL WHERE page_id IN (${placeholders}) AND parent_block_id IS NOT NULL`,
+              batch
+            );
+            await client.execute(
+              `DELETE FROM blocks WHERE page_id IN (${placeholders})`,
+              batch
+            );
+          }
+
           for (const page of [...subtreeRows].reverse()) {
             const deleteResult = await client.execute<{ affectedRows: number }>(
               "DELETE FROM pages WHERE id = ? AND owner_id = ?",

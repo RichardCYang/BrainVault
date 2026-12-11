@@ -432,12 +432,62 @@ export function mergeTableModel(base, live, local) {
  * to another cell or card is kept instead of being overwritten by the
  * editor's older copy. Concurrent edits of the same text merge like typing.
  */
-// Enum/identifier fields must resolve atomically (last-writer-wins) rather
-// than merging character-by-character via Y.Text/rebaseTextEdit, which turns
-// concurrent edits into invalid values like "HEADING_1TODO" or "pythonrust".
-const atomicCollaborationStringKeys = new Set(["type", "textAlign", "calloutType", "codeLanguage"]);
+// Enum/identifier/date/time fields must resolve atomically (last-writer-wins)
+// rather than merging character-by-character via Y.Text/rebaseTextEdit, which
+// turns concurrent edits into invalid values like "HEADING_1TODO", "pythonrust",
+// or "2026-05-1200" that normalizers then discard.
+const atomicCollaborationStringKeys = new Set([
+  "type",
+  "textAlign",
+  "calloutType",
+  "codeLanguage",
+  "parentBlockId",
+  "id",
+  "activeViewId",
+  "groupPropertyId",
+  "propertyId",
+  "operator",
+  "direction",
+  "scale",
+  "status",
+  "start",
+  "end",
+  "viewStart",
+  "date",
+  "provider",
+  "layout",
+  "answeredAt",
+  "view",
+  "color",
+  "icon",
+  "kind",
+  "mode",
+  "align",
+  "format"
+]);
 
-export function mergeConcurrentValue(base, live, local, depth = 0, key = null) {
+function collectDatabaseAtomicValueKeys(...databases) {
+  const keys = new Set();
+  for (const database of databases) {
+    if (!Array.isArray(database?.properties)) continue;
+    for (const property of database.properties) {
+      if (
+        typeof property?.id === "string"
+        && property.id
+        && (property.type === "select" || property.type === "date")
+      ) {
+        keys.add(property.id);
+      }
+    }
+  }
+  return keys.size > 0 ? keys : null;
+}
+
+function isAtomicCollaborationKey(key, atomicKeys = null) {
+  return Boolean(key && (atomicCollaborationStringKeys.has(key) || atomicKeys?.has(key)));
+}
+
+export function mergeConcurrentValue(base, live, local, depth = 0, key = null, atomicKeys = null, inValues = false) {
   if (plainValuesEqual(local, base)) return live;
   if (plainValuesEqual(live, base) || plainValuesEqual(live, local)) return local;
   if (live === undefined) return local;
@@ -446,24 +496,31 @@ export function mergeConcurrentValue(base, live, local, depth = 0, key = null) {
     return live;
   }
   if (typeof base === "string" && typeof live === "string" && typeof local === "string") {
-    if (key && atomicCollaborationStringKeys.has(key)) return local;
+    if (isAtomicCollaborationKey(key, inValues ? atomicKeys : null)) return local;
     return rebaseTextEdit(base, live, local);
   }
   if (isPlainObject(base) && isPlainObject(live) && isPlainObject(local)) {
     const result = {};
     const keys = new Set([...Object.keys(local), ...Object.keys(live), ...Object.keys(base)]);
     for (const childKey of keys) {
+      const childAtomicKeys = depth === 0 && childKey === "database"
+        ? collectDatabaseAtomicValueKeys(local.database, live.database, base.database)
+        : atomicKeys;
+      const childInValues = inValues || (childKey === "values" && Boolean(childAtomicKeys));
       // metadata.table: rows merge by their ids, not by position.
       const merged = depth === 0 && childKey === "table" && [base, live, local].every((side) => isTableModel(side[childKey]))
         ? mergeTableModel(base[childKey], live[childKey], local[childKey])
-        : mergeConcurrentValue(base[childKey], live[childKey], local[childKey], depth + 1, childKey);
+        : mergeConcurrentValue(base[childKey], live[childKey], local[childKey], depth + 1, childKey, childAtomicKeys, childInValues);
       if (merged !== undefined) result[childKey] = merged;
     }
     return result;
   }
   if (Array.isArray(base) && Array.isArray(live) && Array.isArray(local)) {
     if (hasIdentifiedItems(base) && hasIdentifiedItems(live) && hasIdentifiedItems(local)) {
-      return mergeIdentifiedArrays(base, live, local);
+      return mergeIdentifiedArrays(base, live, local, {
+        mergeItem: (before, inLive, inLocal) =>
+          mergeConcurrentValue(before, inLive, inLocal, depth + 1, null, atomicKeys, false)
+      });
     }
     return mergePositionalArrays(base, live, local);
   }
@@ -483,9 +540,9 @@ function isYType(Y, value) {
   return value instanceof Y.Text || value instanceof Y.Array || value instanceof Y.Map;
 }
 
-function isCompatibleYValue(Y, current, value, key = null) {
+function isCompatibleYValue(Y, current, value, key = null, atomicKeys = null) {
   if (typeof value === "string") {
-    if (key && atomicCollaborationStringKeys.has(key)) return typeof current === "string";
+    if (isAtomicCollaborationKey(key, atomicKeys)) return typeof current === "string";
     return current instanceof Y.Text;
   }
   if (Array.isArray(value)) return current instanceof Y.Array;
@@ -493,44 +550,50 @@ function isCompatibleYValue(Y, current, value, key = null) {
   return !isYType(Y, current);
 }
 
-function createYValue(Y, value, key = null) {
+function createYValue(Y, value, key = null, atomicKeys = null, inValues = false) {
   if (typeof value === "string") {
-    if (key && atomicCollaborationStringKeys.has(key)) return value;
+    if (isAtomicCollaborationKey(key, inValues ? atomicKeys : null)) return value;
     const text = new Y.Text();
     if (value) text.insert(0, value);
     return text;
   }
   if (Array.isArray(value)) {
     const array = new Y.Array();
-    if (value.length) array.insert(0, value.map((item) => createYValue(Y, item)));
+    if (value.length) array.insert(0, value.map((item) => createYValue(Y, item, null, atomicKeys, false)));
     return array;
   }
   if (isPlainObject(value)) {
     const map = new Y.Map();
-    for (const [childKey, item] of Object.entries(value)) map.set(childKey, createYValue(Y, item, childKey));
+    const nestedAtomicKeys = key === "database"
+      ? collectDatabaseAtomicValueKeys(value)
+      : atomicKeys;
+    const childInValues = key === "values" && Boolean(nestedAtomicKeys);
+    for (const [childKey, item] of Object.entries(value)) {
+      map.set(childKey, createYValue(Y, item, childKey, nestedAtomicKeys, childInValues));
+    }
     return map;
   }
   return value === undefined ? null : value;
 }
 
-function reconcileYArray(Y, array, values) {
+function reconcileYArray(Y, array, values, atomicKeys = null) {
   const next = Array.isArray(values) ? values : [];
   while (array.length > next.length) array.delete(next.length, array.length - next.length);
   for (let index = 0; index < next.length; index += 1) {
     const current = array.get(index);
     if (index >= array.length) {
-      array.insert(index, [createYValue(Y, next[index])]);
+      array.insert(index, [createYValue(Y, next[index], null, atomicKeys, false)]);
       continue;
     }
-    if (!isCompatibleYValue(Y, current, next[index])) {
+    if (!isCompatibleYValue(Y, current, next[index], null, null)) {
       array.delete(index, 1);
-      array.insert(index, [createYValue(Y, next[index])]);
+      array.insert(index, [createYValue(Y, next[index], null, atomicKeys, false)]);
       continue;
     }
     reconcileYValue(Y, current, next[index], (replacement) => {
       array.delete(index, 1);
       array.insert(index, [replacement]);
-    });
+    }, null, atomicKeys, false);
   }
 }
 
@@ -654,8 +717,12 @@ function reconcileYTableRows(Y, map, rows, rowIds, columnIds) {
   return written;
 }
 
-export function reconcileYMap(Y, map, value) {
+export function reconcileYMap(Y, map, value, atomicKeys = null, parentKey = null) {
   const source = isPlainObject(value) ? value : {};
+  const effectiveAtomicKeys = parentKey === "database"
+    ? collectDatabaseAtomicValueKeys(source)
+    : atomicKeys;
+  const inValues = parentKey === "values" && Boolean(effectiveAtomicKeys);
   for (const key of [...map.keys()]) {
     if (!Object.prototype.hasOwnProperty.call(source, key)) map.delete(key);
   }
@@ -665,24 +732,33 @@ export function reconcileYMap(Y, map, value) {
   for (const [key, item] of Object.entries(source)) {
     if (written.rows && (key === "rows" || key === "rowIds")) continue;
     if (written.columns && key === "columnIds") continue;
+    const keyAtomicKeys = inValues ? effectiveAtomicKeys : null;
     const current = map.get(key);
-    if (current === undefined || !isCompatibleYValue(Y, current, item, key)) {
-      map.set(key, createYValue(Y, item, key));
+    if (current === undefined || !isCompatibleYValue(Y, current, item, key, keyAtomicKeys)) {
+      map.set(key, createYValue(Y, item, key, effectiveAtomicKeys, inValues));
       continue;
     }
-    reconcileYValue(Y, current, item, (replacement) => map.set(key, replacement), key);
+    reconcileYValue(
+      Y,
+      current,
+      item,
+      (replacement) => map.set(key, replacement),
+      key,
+      effectiveAtomicKeys,
+      inValues
+    );
   }
 }
 
-function reconcileYValue(Y, current, value, replace, key = null) {
+function reconcileYValue(Y, current, value, replace, key = null, atomicKeys = null, inValues = false) {
   if (current instanceof Y.Text) {
     replaceYText(current, value);
   } else if (current instanceof Y.Array) {
-    reconcileYArray(Y, current, value);
+    reconcileYArray(Y, current, value, atomicKeys);
   } else if (current instanceof Y.Map) {
-    reconcileYMap(Y, current, value);
+    reconcileYMap(Y, current, value, atomicKeys, key);
   } else if (!Object.is(current, value)) {
-    replace(createYValue(Y, value, key));
+    replace(createYValue(Y, value, key, atomicKeys, inValues));
   }
 }
 
@@ -736,6 +812,23 @@ function normalizeBlock(block) {
       ? Math.min(2_147_483_647, Math.max(0, Math.trunc(numericSortOrder)))
       : 0,
     metadata: isPlainObject(block?.metadata) ? block.metadata : null
+  };
+}
+
+// Block Y.Maps only allow these six protocol keys (see collaboration-materialization.ts).
+// Never spread a normalized block (which carries `id`) directly into reconcileYMap.
+function toCollaborativeBlockMapValue(block, overrides = null) {
+  return {
+    type: overrides && Object.prototype.hasOwnProperty.call(overrides, "type") ? overrides.type : block.type,
+    markdown: overrides && Object.prototype.hasOwnProperty.call(overrides, "markdown") ? overrides.markdown : block.markdown,
+    checked: overrides && Object.prototype.hasOwnProperty.call(overrides, "checked") ? overrides.checked : block.checked,
+    parentBlockId: overrides && Object.prototype.hasOwnProperty.call(overrides, "parentBlockId")
+      ? overrides.parentBlockId
+      : block.parentBlockId,
+    sortOrder: overrides && Object.prototype.hasOwnProperty.call(overrides, "sortOrder")
+      ? overrides.sortOrder
+      : block.sortOrder,
+    metadata: overrides && Object.prototype.hasOwnProperty.call(overrides, "metadata") ? overrides.metadata : block.metadata
   };
 }
 
@@ -1048,9 +1141,15 @@ class PageCollaborationSession {
     this.pendingWaiters = [];
     this.needsRecovery = false;
     this.startupUpdatePending = false;
+    this.initialBootstrapPending = false;
+    this.hadLocalUserMutation = false;
+    this.pendingCanonicalAttachments = [];
     this.updatesSinceCompaction = 0;
     this.compactionPending = false;
     this.materializeQueue = Promise.resolve(null);
+    this.materializationInFlight = false;
+    this.materializationPending = false;
+    this.materializationRetryAttempt = 0;
     this.localMutationQueue = Promise.resolve();
     this.pendingPreparedLocalMutations = 0;
     this.snapshotScheduledByUpdate = false;
@@ -1232,11 +1331,24 @@ class PageCollaborationSession {
   resetForCanonicalBootstrapRetry() {
     clearTimeout(this.materializeTimer);
     this.materializeTimer = null;
+    this.materializationPending = false;
+    this.materializationRetryAttempt = 0;
+    this.initialBootstrapPending = false;
+    this.pendingCanonicalAttachments = [];
     this.replaceLiveDocument(new this.Y.Doc());
     this.lastUpdateId = 0;
     this.updatesSinceCompaction = 0;
     this.compactionPending = false;
     this.snapshotScheduledByUpdate = false;
+  }
+
+  canResetUnacknowledgedInitialBootstrap() {
+    return Boolean(
+      this.initialBootstrapPending
+      && !this.needsRecovery
+      && this.recoveredLocalRecords.length === 0
+      && !this.hadLocalUserMutation
+    );
   }
 
   prepareLocalMutationDoc() {
@@ -1298,6 +1410,7 @@ class PageCollaborationSession {
           persistRecovery: (update) => this.persistRecoveryState(update),
           applyLiveUpdate: (update) => this.Y.applyUpdate(this.doc, update, PREPARED_LOCAL_ORIGIN)
         });
+        this.hadLocalUserMutation = true;
         return true;
       } catch (error) {
         if (error instanceof CollaborationRecoveryWriteError) {
@@ -1421,7 +1534,12 @@ class PageCollaborationSession {
   }
 
   get hasPendingChanges() {
-    return Boolean(this.hasUnconfirmedLocalChanges || this.materializeTimer);
+    return Boolean(
+      this.hasUnconfirmedLocalChanges
+      || this.materializeTimer
+      || this.materializationInFlight
+      || this.materializationPending
+    );
   }
 
   getSnapshot() {
@@ -1474,6 +1592,12 @@ class PageCollaborationSession {
     const normalized = normalizeBlock(block);
     let committed = normalized;
     return this.commitLocalMutation(({ blocks, deletedAttachments }) => {
+      if (
+        normalized.type === "ATTACHMENT"
+        && (deletedAttachments.has(normalized.id) || this.knownDeletedAttachmentIds.has(normalized.id))
+      ) {
+        return;
+      }
       let map = blocks.get(normalized.id);
       if (!(map instanceof this.Y.Map)) {
         map = new this.Y.Map();
@@ -1493,14 +1617,7 @@ class PageCollaborationSession {
       committed = markdown === normalized.markdown && metadata === normalized.metadata
         ? normalized
         : { ...normalized, markdown, metadata };
-      reconcileYMap(this.Y, map, {
-        type: normalized.type,
-        markdown,
-        checked: normalized.checked,
-        parentBlockId: normalized.parentBlockId,
-        sortOrder: normalized.sortOrder,
-        metadata
-      });
+      reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(normalized, { markdown, metadata }));
       if (normalized.type === "ATTACHMENT") deletedAttachments.delete(normalized.id);
     }, { allowDisconnected, beforeCommit }).then(() => committed);
   }
@@ -1513,21 +1630,25 @@ class PageCollaborationSession {
         if (orderOnly) {
           // Order-only updates must never recreate concurrently deleted blocks
           // or overwrite concurrent content/metadata edits on sibling blocks.
-          if (deletedAttachments.has(block.id)) continue;
+          if (deletedAttachments.has(block.id) || this.knownDeletedAttachmentIds.has(block.id)) continue;
           const map = stagedBlocks.get(block.id);
           if (!(map instanceof this.Y.Map)) continue;
           const currentParent = map.get("parentBlockId");
           const nextParent = block.parentBlockId;
           if (nextParent === null) {
             if (currentParent !== null) map.set("parentBlockId", null);
-          } else if (currentParent instanceof this.Y.Text) {
-            replaceYText(currentParent, nextParent);
           } else if (currentParent !== nextParent) {
-            map.set("parentBlockId", createYValue(this.Y, nextParent));
+            map.set("parentBlockId", createYValue(this.Y, nextParent, "parentBlockId"));
           }
           if (!Object.is(map.get("sortOrder"), block.sortOrder)) {
             map.set("sortOrder", block.sortOrder);
           }
+          continue;
+        }
+        if (
+          block.type === "ATTACHMENT"
+          && (deletedAttachments.has(block.id) || this.knownDeletedAttachmentIds.has(block.id))
+        ) {
           continue;
         }
         let map = stagedBlocks.get(block.id);
@@ -1535,14 +1656,7 @@ class PageCollaborationSession {
           map = new this.Y.Map();
           stagedBlocks.set(block.id, map);
         }
-        reconcileYMap(this.Y, map, {
-          type: block.type,
-          markdown: block.markdown,
-          checked: block.checked,
-          parentBlockId: block.parentBlockId,
-          sortOrder: block.sortOrder,
-          metadata: block.metadata
-        });
+        reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(block));
         if (block.type === "ATTACHMENT") deletedAttachments.delete(block.id);
       }
     }, { allowDisconnected, beforeCommit }).then(() => normalized);
@@ -1638,11 +1752,10 @@ class PageCollaborationSession {
         const value = blocks.get(block.id);
         const current = snapshotById.get(block.id);
         if (!(value instanceof this.Y.Map) || !current) continue;
-        reconcileYMap(this.Y, value, {
-          ...current,
+        reconcileYMap(this.Y, value, toCollaborativeBlockMapValue(current, {
           parentBlockId: target.parentBlockId,
           sortOrder
-        });
+        }));
       }
       for (const id of ids) {
         const value = blocks.get(id);
@@ -1673,6 +1786,11 @@ class PageCollaborationSession {
     let deletedIds = [];
     let replaced = false;
     await this.commitLocalMutation(({ blocks, deletedAttachments }) => {
+      // Never resurrect an attachment that a collaborator already deleted; doing
+      // so would remove the source block and permanently block SQL materialization.
+      if (deletedAttachments.has(replacement.id) || this.knownDeletedAttachmentIds.has(replacement.id)) {
+        return;
+      }
       // Plan the entire replacement against the prepared mutation document. The
       // source delete, child promotion, attachment placement, and dense sibling
       // ordering therefore become one recoverable Yjs mutation instead of three
@@ -1706,11 +1824,10 @@ class PageCollaborationSession {
         if (!current) {
           throw new Error("The collaborative block hierarchy changed while replacing an attachment");
         }
-        reconcileYMap(this.Y, value, {
-          ...current,
+        reconcileYMap(this.Y, value, toCollaborativeBlockMapValue(current, {
           parentBlockId: update.parentBlockId,
           sortOrder: update.sortOrder
-        });
+        }));
       }
       deletedAttachments.delete(replacement.id);
 
@@ -1736,6 +1853,11 @@ class PageCollaborationSession {
     let placed = false;
     let preservedConcurrentPosition = false;
     await this.commitLocalMutation(({ blocks, deletedAttachments }) => {
+      // Never resurrect an attachment that was already deleted by another peer.
+      if (deletedAttachments.has(attachment.id) || this.knownDeletedAttachmentIds.has(attachment.id)) {
+        preservedConcurrentPosition = true;
+        return;
+      }
       const snapshot = [];
       for (const [id, value] of blocks.entries()) {
         if (!(value instanceof this.Y.Map)) continue;
@@ -1763,14 +1885,7 @@ class PageCollaborationSession {
             map = new this.Y.Map();
             blocks.set(attachment.id, map);
           }
-          reconcileYMap(this.Y, map, {
-            type: attachment.type,
-            markdown: attachment.markdown,
-            checked: attachment.checked,
-            parentBlockId: attachment.parentBlockId,
-            sortOrder: attachment.sortOrder,
-            metadata: attachment.metadata
-          });
+          reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(attachment));
           deletedAttachments.delete(attachment.id);
           placed = true;
         }
@@ -1797,25 +1912,20 @@ class PageCollaborationSession {
             map = new this.Y.Map();
             blocks.set(attachment.id, map);
           }
-          reconcileYMap(this.Y, map, {
-            type: attachment.type,
-            markdown: attachment.markdown,
-            checked: attachment.checked,
+          reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(attachment, {
             parentBlockId: source.parentBlockId,
-            sortOrder,
-            metadata: attachment.metadata
-          });
+            sortOrder
+          }));
           deletedAttachments.delete(attachment.id);
           continue;
         }
 
         const current = snapshotById.get(block.id);
         if (!(map instanceof this.Y.Map) || !current) continue;
-        reconcileYMap(this.Y, map, {
-          ...current,
+        reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(current, {
           parentBlockId: source.parentBlockId,
           sortOrder
-        });
+        }));
       }
       placed = true;
     }, { allowDisconnected });
@@ -1915,70 +2025,80 @@ class PageCollaborationSession {
     if (!this.isReady || this.needsRecovery) throw new Error("The real-time document lost synchronization");
     clearTimeout(this.materializeTimer);
     this.materializeTimer = null;
+    this.materializationPending = true;
 
     this.materializeQueue = this.materializeQueue
       .catch(() => null)
       .then(async () => {
-        const submitSnapshot = async () => {
-          for (let attempt = 0; attempt < 3; attempt += 1) {
+        this.materializationInFlight = true;
+        try {
+          const submitSnapshot = async () => {
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              await this.waitForPendingUpdates();
+              const snapshot = this.getSnapshot();
+              try {
+                const result = await this.api(`/api/pages/${encodeURIComponent(this.page.id)}/collaboration/snapshot`, {
+                  method: "PUT",
+                  body: {
+                    documentEpoch: snapshot.documentEpoch,
+                    updateId: snapshot.updateId
+                  }
+                });
+                return { result, snapshot };
+              } catch (error) {
+                if (error?.code !== "COLLABORATION_SNAPSHOT_STALE" || attempt === 2) throw error;
+                await wait(80 * (attempt + 1));
+              }
+            }
+            return null;
+          };
+
+          let result = null;
+          for (let round = 0; round < 5; round += 1) {
             await this.waitForPendingUpdates();
-            const snapshot = this.getSnapshot();
-            try {
-              const result = await this.api(`/api/pages/${encodeURIComponent(this.page.id)}/collaboration/snapshot`, {
-                method: "PUT",
-                body: {
-                  documentEpoch: snapshot.documentEpoch,
-                  updateId: snapshot.updateId
-                }
-              });
-              return { result, snapshot };
-            } catch (error) {
-              if (error?.code !== "COLLABORATION_SNAPSHOT_STALE" || attempt === 2) throw error;
-              await wait(80 * (attempt + 1));
+            if (!this.isReady || this.needsRecovery) {
+              throw new Error("The real-time document lost synchronization");
+            }
+            clearTimeout(this.materializeTimer);
+            this.materializeTimer = null;
+
+            const submitted = await submitSnapshot();
+            result = submitted?.result ?? null;
+            const resultMaterializedUpdateId = Number(result?.materializedUpdateId ?? 0);
+            // Only adopt server attachments from a snapshot that is at least as
+            // fresh as our Yjs cursor; a stale materialization response could
+            // otherwise resurrect an attachment deleted after that update id.
+            if (Number.isSafeInteger(resultMaterializedUpdateId) && resultMaterializedUpdateId >= this.lastUpdateId) {
+              this.reconcileServerAttachments(result?.blocks ?? []);
+            }
+            this.clearMaterializedAttachmentTombstones(submitted?.snapshot.deletedAttachmentIds ?? []);
+            this.onMaterialized(result);
+
+            await this.waitForPendingUpdates();
+            if (!this.isReady || this.needsRecovery) {
+              throw new Error("The real-time document lost synchronization");
+            }
+            const materializedUpdateId = Number(result?.materializedUpdateId ?? 0);
+            if (
+              Number.isSafeInteger(materializedUpdateId)
+              && materializedUpdateId === this.lastUpdateId
+              && this.pendingLocalUpdates === 0
+              && this.pendingPreparedLocalMutations === 0
+              && this.getSnapshot().deletedAttachmentIds.length === 0
+            ) {
+              this.materializationPending = false;
+              this.materializationRetryAttempt = 0;
+              if (compact && this.updatesSinceCompaction >= COMPACTION_UPDATE_THRESHOLD) this.requestCompaction();
+              return result;
             }
           }
-          return null;
-        };
-
-        let result = null;
-        for (let round = 0; round < 5; round += 1) {
-          await this.waitForPendingUpdates();
-          if (!this.isReady || this.needsRecovery) {
-            throw new Error("The real-time document lost synchronization");
-          }
-          clearTimeout(this.materializeTimer);
-          this.materializeTimer = null;
-
-          const submitted = await submitSnapshot();
-          result = submitted?.result ?? null;
-          const resultMaterializedUpdateId = Number(result?.materializedUpdateId ?? 0);
-          // Only adopt server attachments from a snapshot that is at least as
-          // fresh as our Yjs cursor; a stale materialization response could
-          // otherwise resurrect an attachment deleted after that update id.
-          if (Number.isSafeInteger(resultMaterializedUpdateId) && resultMaterializedUpdateId >= this.lastUpdateId) {
-            this.reconcileServerAttachments(result?.blocks ?? []);
-          }
-          this.clearMaterializedAttachmentTombstones(submitted?.snapshot.deletedAttachmentIds ?? []);
-          this.onMaterialized(result);
-
-          await this.waitForPendingUpdates();
-          if (!this.isReady || this.needsRecovery) {
-            throw new Error("The real-time document lost synchronization");
-          }
-          const materializedUpdateId = Number(result?.materializedUpdateId ?? 0);
-          if (
-            Number.isSafeInteger(materializedUpdateId)
-            && materializedUpdateId === this.lastUpdateId
-            && this.pendingLocalUpdates === 0
-            && this.getSnapshot().deletedAttachmentIds.length === 0
-          ) {
-            if (compact && this.updatesSinceCompaction >= COMPACTION_UPDATE_THRESHOLD) this.requestCompaction();
-            return result;
-          }
+          throw new Error("The document kept changing while it was being materialized");
+        } finally {
+          this.materializationInFlight = false;
         }
-        throw new Error("The document kept changing while it was being materialized");
       })
       .catch((error) => {
+        this.materializationPending = true;
         this.onError(error);
         throw error;
       });
@@ -1994,6 +2114,9 @@ class PageCollaborationSession {
     this.destroyed = true;
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.materializeTimer);
+    this.materializeTimer = null;
+    this.materializationInFlight = false;
+    this.materializationPending = false;
     clearTimeout(this.awarenessTimer);
     this.socket?.close(1000, "Page closed");
     this.socket = null;
@@ -2010,24 +2133,24 @@ class PageCollaborationSession {
   }
 
   initializeFromPage() {
-    if (this.recoveredLocalRecords.length || this.title.length || this.blocks.size) return;
+    if (this.recoveredLocalRecords.length || this.title.length || this.blocks.size) return false;
     const page = this.bootstrapPage ?? this.page;
     this.doc.transact(() => {
       replaceYText(this.title, requirePageTitleWithinLimit(page.title));
       for (const block of flattenBlocks(page.blocks ?? [])) {
         const normalized = normalizeBlock(block);
         const map = new this.Y.Map();
-        reconcileYMap(this.Y, map, {
-          type: normalized.type,
-          markdown: normalized.markdown,
-          checked: normalized.checked,
-          parentBlockId: normalized.parentBlockId,
-          sortOrder: normalized.sortOrder,
-          metadata: normalized.metadata
-        });
+        reconcileYMap(this.Y, map, toCollaborativeBlockMapValue(normalized));
         this.blocks.set(normalized.id, map);
       }
     }, BOOTSTRAP_ORIGIN);
+    return true;
+  }
+
+  drainPendingCanonicalAttachments(origin = LOCAL_ORIGIN) {
+    if (!this.pendingCanonicalAttachments.length) return 0;
+    const pending = this.pendingCanonicalAttachments.splice(0);
+    return this.reconcileServerAttachments(pending, { origin });
   }
 
   /** @param {unknown} origin */
@@ -2139,17 +2262,37 @@ class PageCollaborationSession {
       this.lastUpdateId = Math.max(this.lastUpdateId, Number(message.lastUpdateId) || 0);
       this.synced = true;
       const mustSendFullState = this.canEdit && Boolean(message.bootstrap || this.needsRecovery);
-      if (message.bootstrap) this.initializeFromPage();
-      else this.mergeCanonicalAttachments(
-        mustSendFullState || !this.canEdit ? BOOTSTRAP_ORIGIN : LOCAL_ORIGIN
-      );
+      let bootstrappedCleanly = false;
+      if (message.bootstrap) {
+        bootstrappedCleanly = this.initializeFromPage();
+      } else {
+        this.mergeCanonicalAttachments(
+          mustSendFullState || !this.canEdit ? BOOTSTRAP_ORIGIN : LOCAL_ORIGIN
+        );
+        this.drainPendingCanonicalAttachments(
+          mustSendFullState || !this.canEdit ? BOOTSTRAP_ORIGIN : LOCAL_ORIGIN
+        );
+      }
       if (mustSendFullState) {
+        this.initialBootstrapPending = Boolean(
+          message.bootstrap
+          && bootstrappedCleanly
+          && !this.needsRecovery
+          && this.recoveredLocalRecords.length === 0
+          && !this.hadLocalUserMutation
+        );
         let fullStateUpdate;
         try {
           fullStateUpdate = this.Y.encodeStateAsUpdate(this.doc);
         } catch (error) {
-          this.needsRecovery = true;
+          if (this.canResetUnacknowledgedInitialBootstrap()) {
+            this.resetForCanonicalBootstrapRetry();
+            this.needsRecovery = false;
+          } else {
+            this.needsRecovery = true;
+          }
           this.startupUpdatePending = false;
+          this.initialBootstrapPending = false;
           this.onError(new Error(`The collaboration recovery state could not be encoded for synchronization: ${error?.message || error}`));
           try {
             this.socket?.close(1011, "Unable to encode collaboration recovery state");
@@ -2160,7 +2303,13 @@ class PageCollaborationSession {
         }
         this.startupUpdatePending = true;
         if (this.sendDocumentUpdate(fullStateUpdate)) this.needsRecovery = false;
-        else this.startupUpdatePending = false;
+        else {
+          this.startupUpdatePending = false;
+          if (this.canResetUnacknowledgedInitialBootstrap()) {
+            this.resetForCanonicalBootstrapRetry();
+            this.needsRecovery = false;
+          }
+        }
       } else if (this.pendingLocalUpdates > 0) {
         this.startupUpdatePending = true;
       } else {
@@ -2190,6 +2339,7 @@ class PageCollaborationSession {
         this.resolvePendingWaiters();
         if (this.startupUpdatePending && !this.needsRecovery) {
           this.startupUpdatePending = false;
+          this.initialBootstrapPending = false;
           this.markReady();
         }
       }
@@ -2221,7 +2371,13 @@ class PageCollaborationSession {
     }
     if (message.type === "canonical-attachment") {
       try {
-        this.adoptAttachment(message.block);
+        if (!this.synced) {
+          if (message.block && String(message.block.type) === "ATTACHMENT") {
+            this.pendingCanonicalAttachments.push(message.block);
+          }
+        } else {
+          this.adoptAttachment(message.block);
+        }
       } catch (error) {
         this.onError(error);
       }
@@ -2247,11 +2403,18 @@ class PageCollaborationSession {
       if (message.code === "COLLABORATION_NOT_SYNCED") {
         // The server dropped an in-flight binary update (e.g. right after
         // demoting this client from bootstrap leader) without closing or
-        // sending update-ack. Reclaim the leaked pending counter and flag
-        // recovery so sync-complete resends any unacknowledged local edits.
+        // sending update-ack. Reclaim the leaked pending counter. If this
+        // client only held an unacknowledged initial bootstrap copy with no
+        // user edits, discard that local copy instead of flagging recovery, so
+        // another leader's edits are never overwritten by a stale Y.Map/title.
         this.pendingLocalUpdates = Math.max(0, this.pendingLocalUpdates - 1);
         this.startupUpdatePending = false;
-        if (this.canEdit) this.needsRecovery = true;
+        if (this.canResetUnacknowledgedInitialBootstrap()) {
+          this.resetForCanonicalBootstrapRetry();
+          this.needsRecovery = false;
+        } else if (this.canEdit) {
+          this.needsRecovery = true;
+        }
         if (this.pendingLocalUpdates === 0) this.resolvePendingWaiters();
         this.onStatus("syncing");
         return;
@@ -2268,14 +2431,19 @@ class PageCollaborationSession {
     this.presence.clear();
     this.emitPresence();
 
-    const retryCanonicalBootstrap = event.code === 4012
+    const retryCanonicalBootstrap = (
+      event.code === 4012
       && this.startupUpdatePending
       && !this.needsRecovery
-      && this.recoveredLocalRecords.length === 0;
+      && this.recoveredLocalRecords.length === 0
+    ) || (
+      this.startupUpdatePending
+      && this.canResetUnacknowledgedInitialBootstrap()
+    );
     if (retryCanonicalBootstrap) {
-      // The server proved that this first Yjs state was not an exact copy of
-      // SQL. Discard only the unacknowledged startup document, fetch a fresh
-      // locked snapshot, and rebuild instead of ever persisting truncation.
+      // Discard an unacknowledged initial bootstrap copy (never containing user
+      // edits) so a subsequent reconnect cannot merge stale Y.Maps/titles over
+      // another collaborator's newer bootstrap or edits.
       this.pendingLocalUpdates = 0;
       this.startupUpdatePending = false;
       this.needsRecovery = false;
@@ -2285,6 +2453,7 @@ class PageCollaborationSession {
       this.needsRecovery = true;
       this.pendingLocalUpdates = 0;
       this.startupUpdatePending = false;
+      this.initialBootstrapPending = false;
       this.resolvePendingWaiters();
     }
     if (this.destroyed) return;
@@ -2350,6 +2519,7 @@ class PageCollaborationSession {
       this.bootstrapPage?.blocks ?? this.page.blocks ?? [],
       { origin: this.canEdit ? LOCAL_ORIGIN : BOOTSTRAP_ORIGIN, existingOnly }
     );
+    this.drainPendingCanonicalAttachments(this.canEdit ? LOCAL_ORIGIN : BOOTSTRAP_ORIGIN);
     this.onStatus("synced");
     this.emitSnapshot("ready");
     this.sendAwareness();
@@ -2411,9 +2581,15 @@ class PageCollaborationSession {
     }
   }
 
-  waitForPendingUpdates() {
-    if (this.pendingLocalUpdates === 0) return Promise.resolve();
-    return new Promise((resolve, reject) => this.pendingWaiters.push({ resolve, reject }));
+  async waitForPendingUpdates() {
+    while (this.pendingPreparedLocalMutations > 0 || this.pendingLocalUpdates > 0) {
+      if (this.pendingPreparedLocalMutations > 0) {
+        await this.localMutationQueue.catch(() => undefined);
+      }
+      if (this.pendingLocalUpdates > 0) {
+        await new Promise((resolve, reject) => this.pendingWaiters.push({ resolve, reject }));
+      }
+    }
   }
 
   resolvePendingWaiters() {
@@ -2440,13 +2616,27 @@ class PageCollaborationSession {
     this.onPresence([...this.presence.values()]);
   }
 
-  scheduleMaterialization() {
+  scheduleMaterialization(delayMs = MATERIALIZE_DELAY_MS) {
     if (!this.canEdit || !this.isReady || this.destroyed) return;
+    this.materializationPending = true;
     clearTimeout(this.materializeTimer);
     this.materializeTimer = setTimeout(() => {
       this.materializeTimer = null;
-      void this.flushMaterialization().catch(() => undefined);
-    }, MATERIALIZE_DELAY_MS);
+      void this.flushMaterialization().catch((error) => {
+        if (this.destroyed || !this.canEdit || !this.isReady) return;
+        const status = Number(error?.status ?? 0);
+        const retryable = !Number.isInteger(status)
+          || status === 0
+          || status === 408
+          || status === 409
+          || status === 429
+          || status >= 500;
+        if (!retryable || this.materializationRetryAttempt >= 5) return;
+        this.materializationRetryAttempt += 1;
+        const retryDelay = Math.min(15_000, MATERIALIZE_DELAY_MS * (2 ** this.materializationRetryAttempt));
+        this.scheduleMaterialization(retryDelay);
+      });
+    }, delayMs);
   }
 }
 

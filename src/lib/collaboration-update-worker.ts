@@ -6,11 +6,47 @@ import {
   type CollaborationMaterialization
 } from "./collaboration-materialization.js";
 import { CollaborationDocumentError } from "./collaboration-document.js";
+import { ApiError } from "./http.js";
+import { renderBlockHtml } from "./markdown.js";
+import { addPageBlockUsage, emptyPageResourceUsage } from "./page-resource-limits.js";
 import {
   applyValidatedYjsStateUpdate,
   createValidatedYjsStateUpdate,
   InvalidYjsUpdateError
 } from "./yjs-validation.js";
+
+// Rendering every block on tiny pages is unnecessary overhead because even worst-case
+// syntax-highlighting expansion (<32x) cannot approach the 8 MiB html_cache limit
+// until raw markdown + metadata crosses 256 KiB.
+const htmlCacheValidationSourceThresholdBytes = 256 * 1024;
+
+function assertCollaborationRenderedPageResourceBudget(materialization: CollaborationMaterialization) {
+  let rawSourceBytes = 0;
+  for (const block of materialization.blocks) {
+    rawSourceBytes += Buffer.byteLength(block.markdown, "utf8");
+    if (block.metadata !== null) {
+      rawSourceBytes += Buffer.byteLength(JSON.stringify(block.metadata), "utf8");
+    }
+  }
+  if (rawSourceBytes < htmlCacheValidationSourceThresholdBytes) return;
+
+  const usage = emptyPageResourceUsage();
+  for (const block of materialization.blocks) {
+    const htmlCache = renderBlockHtml(block.type, block.markdown, block.checked, block.metadata);
+    try {
+      addPageBlockUsage(usage, {
+        markdown: block.markdown,
+        metadata: block.metadata,
+        htmlCache
+      });
+    } catch (error) {
+      if (error instanceof ApiError) {
+        throw new CollaborationDocumentError("INVALID_COLLABORATION_DOCUMENT", error.message);
+      }
+      throw error;
+    }
+  }
+}
 
 type CollaborationUpdateValidationRequest = {
   id: number;
@@ -175,6 +211,7 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
     const images = new Set<string>();
     let workspaceChange: CollaborationUpdateValidationSuccess["workspaceChange"] = null;
     if (materialization && !request.includeMaterialization) {
+      assertCollaborationRenderedPageResourceBudget(materialization);
       const prior = materializeCollaborationUpdates([request.currentState]);
       const previous = new Map(prior.blocks.map((block) => [block.id, block.metadata]));
       workspaceChange = {

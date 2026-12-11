@@ -33,7 +33,7 @@ test("the supported single-instance topology is enforced before network traffic 
   assert.match(lease, /Another BrainVault application instance is already active/);
   assert.match(lease, /application_instance_lease_heartbeat/);
   assert.match(lease, /options\.onLeaseLost\(error\)/);
-  assert.match(server, /process\.kill\(process\.pid, "SIGTERM"\)/);
+  assert.match(server, /requestGracefulShutdown\("LEASE_LOST"\)/);
   assert.match(db, /export function createDedicatedDbConnection\(\)/);
 
   const acquireIndex = server.indexOf("applicationInstanceLease = await acquireApplicationInstanceLease({");

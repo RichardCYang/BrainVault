@@ -20,6 +20,12 @@ import { calloutTypes as validCalloutTypes } from "./callout.js";
 import { codeLanguageDefinitions, normalizeCodeLanguage } from "./code-highlighting.js";
 import { createId } from "./id.js";
 import { maxBlockHierarchyDepth } from "../utils/hierarchy.js";
+import {
+  addPageBlockUsage,
+  emptyPageResourceUsage,
+  sharedPageResourceLimits
+} from "./page-resource-limits.js";
+import { ApiError } from "./http.js";
 import type { BlockType } from "../types/domain.js";
 import {
   createValidatedYjsDocument,
@@ -28,7 +34,7 @@ import {
   type ValidatedYjsUpdate
 } from "./yjs-validation.js";
 
-const maxCollaborationBlocks = 10_000;
+const maxCollaborationBlocks = sharedPageResourceLimits.maxBlocks;
 const maxCollaborationAttachmentTombstones = 10_000;
 const maxYjsValueDepth = 128;
 const maxYjsValueNodes = 200_000;
@@ -198,11 +204,21 @@ export function readCollaborationMaterialization(document: Y.Doc): Collaboration
 
     const budget: DecodeBudget = { nodes: 0 };
     const materializedBlocks: MaterializedCollaborationBlock[] = [];
+    const pageUsage = emptyPageResourceUsage();
     for (const [id, value] of blocks.entries()) {
       // Tombstone presence is the protocol's deletion signal. It wins over a
       // concurrently retained map entry, matching the browser's CRDT view.
       if (deletedAttachmentIdSet.has(id)) continue;
-      materializedBlocks.push(readBlock(id, value, budget));
+      const block = readBlock(id, value, budget);
+      try {
+        addPageBlockUsage(pageUsage, block);
+      } catch (error) {
+        if (error instanceof ApiError) {
+          return invalidDocument(error.message);
+        }
+        throw error;
+      }
+      materializedBlocks.push(block);
     }
 
     return {
@@ -267,7 +283,35 @@ const collaborationBlockMarkdownLimit = 20_000;
 const collaborationTitleLimit = 160;
 const untitledCollaborationTitle = "Untitled";
 
-const atomicRepairStringKeys = new Set(["type", "textAlign", "calloutType", "codeLanguage"]);
+const atomicRepairStringKeys = new Set([
+  "type",
+  "textAlign",
+  "calloutType",
+  "codeLanguage",
+  "parentBlockId",
+  "id",
+  "activeViewId",
+  "groupPropertyId",
+  "propertyId",
+  "operator",
+  "direction",
+  "scale",
+  "status",
+  "start",
+  "end",
+  "viewStart",
+  "date",
+  "provider",
+  "layout",
+  "answeredAt",
+  "view",
+  "color",
+  "icon",
+  "kind",
+  "mode",
+  "align",
+  "format"
+]);
 
 function createRepairValue(value: unknown, key: string | null = null): unknown {
   if (typeof value === "string") {
@@ -389,7 +433,15 @@ const structuralRepairKeys = new Set([
   "id", "rowIds", "columnIds", "color", "icon", "type", "kind",
   "textAlign", "calloutType", "codeLanguage"
 ]);
-const userScalarRepairKeys = new Set(["progress", "completed"]);
+const userScalarRepairKeys = new Set([
+  "progress",
+  "completed",
+  "day",
+  "startMinutes",
+  "endMinutes",
+  "startHour",
+  "endHour"
+]);
 
 function countRepairStrings(
   value: unknown,
@@ -559,7 +611,7 @@ export type CollaborationRepairReport = {
 };
 
 const validBlockTypesByLengthDesc = [...blockTypeSchema.options].sort((a, b) => b.length - a.length);
-const validTextAlignments = ["left", "center", "right"] as const;
+const validTextAlignments = ["left", "center", "right", "justify"] as const;
 const validCalloutTypeList = [...validCalloutTypes];
 const validCodeLanguagesByLengthDesc = codeLanguageDefinitions
   .map((definition) => definition.id)

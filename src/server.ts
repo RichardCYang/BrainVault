@@ -45,10 +45,18 @@ async function start() {
   // BrainVault's collaboration fan-out, request throttles, and admission gates
   // are intentionally process-local. Fail closed rather than silently multiplying
   // those controls when a second application process points at the same database.
+  let requestGracefulShutdown: ((signal: string) => void) | null = null;
+  let pendingLeaseLossShutdown = false;
   applicationInstanceLease = await acquireApplicationInstanceLease({
     onLeaseLost(error) {
       console.error("BrainVault application-instance lease was lost; shutting down.", error);
-      process.kill(process.pid, "SIGTERM");
+      // Invoke graceful shutdown directly instead of process.kill(pid, "SIGTERM"):
+      // on Windows, SIGTERM calls TerminateProcess and bypasses shutdown handlers.
+      if (requestGracefulShutdown) {
+        requestGracefulShutdown("LEASE_LOST");
+      } else {
+        pendingLeaseLossShutdown = true;
+      }
     }
   });
 
@@ -126,7 +134,10 @@ async function start() {
     isShuttingDown = true;
     clearInterval(dataTransferCleanupTimer);
     clearInterval(sessionPruneTimer);
-    await sessionPruneInFlight;
+    await Promise.all([
+      sessionPruneInFlight,
+      dataTransferCleanupInFlight
+    ]);
     console.log(`${signal} received. Closing BrainVault API...`);
 
     await collaborationHub.close().catch((error) => {
@@ -144,6 +155,13 @@ async function start() {
     applicationInstanceLease = null;
     await closeDb().catch((error) => console.error("Failed to close MariaDB pool", error));
     process.exit(0);
+  }
+
+  requestGracefulShutdown = (signal: string) => {
+    void shutdown(signal);
+  };
+  if (pendingLeaseLossShutdown) {
+    void shutdown("LEASE_LOST");
   }
 
   process.on("SIGINT", () => void shutdown("SIGINT"));

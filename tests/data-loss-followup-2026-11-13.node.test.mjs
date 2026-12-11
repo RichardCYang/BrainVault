@@ -54,12 +54,12 @@ test("select to multi-select keeps every chosen option", () => {
   assert.deepEqual(plan.nextProperty.options.map((option) => option.id), ["a"]);
 });
 
-test("multi-select to select keeps the first option", () => {
+test("multi-select to select keeps the first option and counts rows that drop extra options", () => {
   const options = [{ id: "a", name: "Alpha", color: "gray" }, { id: "b", name: "Beta", color: "gray" }];
-  const data = databaseWith("multi_select", [["b", "a"]], options);
+  const data = databaseWith("multi_select", [["b", "a"], ["a"]], options);
   const plan = planDatabasePropertyTypeChange(data, data.properties[0], "select");
-  assert.deepEqual(plan.values, ["b"]);
-  assert.equal(plan.lostCount, 0);
+  assert.deepEqual(plan.values, ["b", "a"]);
+  assert.equal(plan.lostCount, 1);
 });
 
 test("choices become their names, not internal ids, in text", () => {

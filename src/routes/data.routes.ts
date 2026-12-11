@@ -89,7 +89,7 @@ const backupUpload = multer({
     filename: (req, _file, callback) => {
       const name = createId("backup-upload");
       activeDataTransferTempNames.add(name);
-      req.once("close", () => {
+      req.res?.once("close", () => {
         if (!req.file) activeDataTransferTempNames.delete(name);
       });
       callback(null, name);
@@ -110,7 +110,7 @@ const notionUpload = multer({
     filename: (req, _file, callback) => {
       const name = createId("notion-upload");
       activeDataTransferTempNames.add(name);
-      req.once("close", () => {
+      req.res?.once("close", () => {
         if (!req.file) activeDataTransferTempNames.delete(name);
       });
       callback(null, name);

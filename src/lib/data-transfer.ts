@@ -2468,6 +2468,7 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
       return { snapshot, attachmentFiles, retainedAttachmentFiles, pageCoverFiles, customIconFiles };
     });
 
+    const availableIconFileNames = new Set(customIconFiles.map((file) => file.fileName));
     const availableIcons = new Set(customIconFiles.map((file) => customIconPublicPath(userId, file.fileName)));
     const exportIcon = (value: string | null) => {
       const normalized = normalizeIconValue(value);
@@ -2550,7 +2551,12 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
         library: item.library
       })),
       customIconLibraryRemovals: snapshot.customIconLibraryRemovals,
-      customIconPublications: snapshot.customIconPublications
+      // Keep publication records aligned with icons actually present on disk so
+      // an out-of-band missing icon file cannot permanently break exports and
+      // pre-delete/pre-restore safety snapshots.
+      customIconPublications: snapshot.customIconPublications.filter((item) =>
+        availableIconFileNames.has(item.fileName)
+      )
     };
     // Fit the history into the backup instead of refusing the whole backup.
     let historyEntriesOmitted = 0;
@@ -3192,6 +3198,26 @@ async function importRows(
           AND (source_page.owner_id = ? OR target_page.owner_id = ?)
         )`,
     [userId, userId, userId, userId]
+  );
+  // Clear self-referencing parent pointers before deleting so MariaDB InnoDB's
+  // 15-level ON DELETE CASCADE recursion cap cannot abort a restore when the
+  // workspace contains valid deep block (<=128) or page (<=256) trees.
+  await client.execute(
+    `UPDATE blocks b
+     INNER JOIN pages p ON p.id = b.page_id
+     SET b.parent_block_id = NULL
+     WHERE p.owner_id = ? AND b.parent_block_id IS NOT NULL`,
+    [userId]
+  );
+  await client.execute(
+    `DELETE b FROM blocks b
+     INNER JOIN pages p ON p.id = b.page_id
+     WHERE p.owner_id = ?`,
+    [userId]
+  );
+  await client.execute(
+    "UPDATE pages SET parent_page_id = NULL WHERE owner_id = ? AND parent_page_id IS NOT NULL",
+    [userId]
   );
   await client.execute("DELETE FROM pages WHERE owner_id = ?", [userId]);
   const restoredUserUpdate = await client.execute<{ affectedRows: number }>(
@@ -4200,23 +4226,25 @@ export async function importUserDataBackup(
     (total, attachment) => total + BigInt(attachment.size),
     0n
   );
-  assertAttachmentStorageLimit(
-    0n,
-    restoredAttachmentBytes,
-    0,
-    manifest.attachments.length + retainedAttachments.length
-  );
-  if (restoresCustomIcons) {
-    const restoredCustomIconBytes = (manifest.customIcons ?? []).reduce(
-      (total, icon) => total + BigInt(icon.size),
-      0n
-    );
-    assertCustomIconStorageLimit(
+  if (enforceConfiguredSizeLimits) {
+    assertAttachmentStorageLimit(
       0n,
-      restoredCustomIconBytes,
+      restoredAttachmentBytes,
       0,
-      manifest.customIcons?.length ?? 0
+      manifest.attachments.length + retainedAttachments.length
     );
+    if (restoresCustomIcons) {
+      const restoredCustomIconBytes = (manifest.customIcons ?? []).reduce(
+        (total, icon) => total + BigInt(icon.size),
+        0n
+      );
+      assertCustomIconStorageLimit(
+        0n,
+        restoredCustomIconBytes,
+        0,
+        manifest.customIcons?.length ?? 0
+      );
+    }
   }
 
   const allowedEntries = new Set([
@@ -4295,8 +4323,11 @@ export async function importUserDataBackup(
         invalidBackup(`Attachment size or CRC does not match: ${attachment.blockId}`);
       }
       const outputPath = path.join(stagedAttachmentDir, attachment.blockId);
+      const attachmentEntryLimit = enforceConfiguredSizeLimits
+        ? env.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024
+        : Number(entry.uncompressedSize);
       try {
-        await copyZipEntryToFile(zipPath, entry, outputPath, env.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024);
+        await copyZipEntryToFile(zipPath, entry, outputPath, attachmentEntryLimit);
         await syncPath(outputPath);
       } catch (error) {
         invalidBackup(error instanceof Error ? error.message : `Attachment is corrupt: ${attachment.blockId}`);
@@ -4323,8 +4354,11 @@ export async function importUserDataBackup(
         invalidBackup(`Retained attachment size or CRC does not match: ${retained.fileName}`);
       }
       const outputPath = path.join(stagedAttachmentDir, retained.fileName);
+      const retainedEntryLimit = enforceConfiguredSizeLimits
+        ? env.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024
+        : Number(entry.uncompressedSize);
       try {
-        await copyZipEntryToFile(zipPath, entry, outputPath, env.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024);
+        await copyZipEntryToFile(zipPath, entry, outputPath, retainedEntryLimit);
         await syncPath(outputPath);
       } catch (error) {
         invalidBackup(error instanceof Error ? error.message : `Retained attachment is corrupt: ${retained.fileName}`);

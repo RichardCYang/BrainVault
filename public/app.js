@@ -2772,7 +2772,10 @@ function isAmbiguousApiError(error) {
 
 function isDefinitiveApiError(error) {
   const status = Number(error?.status ?? 0);
-  return Number.isInteger(status) && status >= 400 && status < 500;
+  // HTTP 408 (Request Timeout) and 429 (Too Many Requests / PAGE_PROJECTION_BUSY)
+  // are transient backpressure responses, never definitive rejections that should
+  // discard durable local drafts or revert user reorders.
+  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
 function shouldReconcileCanonicalCreatedBlockOrder(data) {
@@ -8875,14 +8878,14 @@ function hasPendingReadModeTodoSaves() {
   return getPendingReadModeTodoRows().length > 0;
 }
 
-async function retryReadModeTodoSaves() {
+async function flushReadModeTodoSaves({ keepalive = false } = {}) {
   const rows = getPendingReadModeTodoRows();
   if (!rows.length || !canToggleTodoInReadMode()) return false;
   readModeTodoWriteDepth += 1;
   try {
     for (const row of rows) {
       const current = findRenderedBlockRow(row.dataset.blockId);
-      if (current) await saveBlockRow(current, { quiet: true });
+      if (current) await saveBlockRow(current, { quiet: true, keepalive });
     }
   } finally {
     readModeTodoWriteDepth -= 1;
@@ -8893,6 +8896,10 @@ async function retryReadModeTodoSaves() {
     syncBeforeUnloadProtection();
   }
   return true;
+}
+
+async function retryReadModeTodoSaves() {
+  return flushReadModeTodoSaves();
 }
 
 function syncBlockReadOnlyState(row, readOnly = isPageReadOnly() || isPageInteractionLocked()) {
@@ -9088,9 +9095,24 @@ function syncPageModeUi({ contentRebuilt = false, focusPending = false } = {}) {
   }
 }
 
+function hasUncommittedDatabaseOptionsInputs() {
+  return Boolean(elements.blockList.querySelector('.database-property-options[data-uncommitted="true"]'));
+}
+
+function commitUncommittedDatabaseOptionsInputs({ allowInvalid = false } = {}) {
+  const inputs = [...elements.blockList.querySelectorAll('.database-property-options[data-uncommitted="true"]')];
+  for (const input of inputs) {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    if (!allowInvalid && input.isConnected && input.dataset.uncommitted === "true") {
+      throw new Error(input.validationMessage || t("errors.invalidInput"));
+    }
+  }
+}
+
 function hasPendingPageEdits() {
   if (recoveryStorage.hasPendingWrites?.()) return true;
   if (!state.selectedPage || state.workspaceView !== "page") return false;
+  if (hasUncommittedDatabaseOptionsInputs()) return true;
   if (isCollaborativePage()) {
     return Boolean(
       state.collaborationSession?.hasPendingChanges
@@ -9143,8 +9165,10 @@ function syncFailedSaveRetry(saveState) {
 async function retryFailedPageSaves({ announce = false } = {}) {
   if (failedSaveRetryInFlight) return;
   const hasFailedSave = Boolean(elements.blockList.querySelector(".editor-block-row.save-error"))
-    || elements.pageTitle.classList.contains("save-error");
-  if (!hasFailedSave || hasUnresolvedDraftConflicts() || !canEditSelectedPage()) return;
+    || elements.pageTitle.classList.contains("save-error")
+    || Boolean(pendingBlockOrderTask && !blockOrderSaving);
+  const canRetryReadModeTodos = hasPendingReadModeTodoSaves() && canToggleTodoInReadMode();
+  if (!hasFailedSave || hasUnresolvedDraftConflicts() || (!canEditSelectedPage() && !canRetryReadModeTodos)) return;
   // Offline: wait for the "online" event instead of failing again.
   if (navigator.onLine === false) return;
   window.clearTimeout(failedSaveRetryTimer);
@@ -9152,7 +9176,11 @@ async function retryFailedPageSaves({ announce = false } = {}) {
   failedSaveRetryInFlight = true;
   if (announce) setStatus(t("status.saveResuming"));
   try {
-    await flushPendingPageEdits();
+    if (canRetryReadModeTodos && !canEditSelectedPage()) {
+      await retryReadModeTodoSaves();
+    } else {
+      await flushPendingPageEdits();
+    }
   } catch {
     // The save indicator still shows "Retry save"; the next attempt follows.
   } finally {
@@ -9166,7 +9194,9 @@ async function retryFailedPageSaves({ announce = false } = {}) {
 // saves now), and "Retry save" after a failure.
 function syncPageSaveIndicator({ force = false, pending = hasPendingPageEdits() } = {}) {
   const button = elements.savePageButton;
-  const hasError = Boolean(elements.blockList.querySelector(".editor-block-row.save-error"));
+  const hasError = Boolean(elements.blockList.querySelector(".editor-block-row.save-error"))
+    || elements.pageTitle.classList.contains("save-error")
+    || Boolean(pendingBlockOrderTask && !blockOrderSaving);
   const saveState = hasError ? "error" : pending ? "saving" : "saved";
   syncFailedSaveRetry(saveState);
   if (!force && button.dataset.saveState === saveState) return;
@@ -9845,6 +9875,9 @@ function getBlockOrderPayloadBytes(task) {
 }
 
 async function flushPendingPageEdits({ keepalive = false, allowLocked = false, collaborationCompact = true } = {}) {
+  if (hasUncommittedDatabaseOptionsInputs() && (allowLocked ? canPersistSelectedPage() : canEditSelectedPage())) {
+    commitUncommittedDatabaseOptionsInputs({ allowInvalid: keepalive });
+  }
   if (isCollaborativePage()) {
     const session = state.collaborationSession;
     const pendingCollaborationMutations = [
@@ -9884,6 +9917,9 @@ async function flushPendingPageEdits({ keepalive = false, allowLocked = false, c
     }
   }
   if (!(allowLocked ? canPersistSelectedPage() : canEditSelectedPage())) {
+    if (hasPendingReadModeTodoSaves() && canToggleTodoInReadMode()) {
+      await flushReadModeTodoSaves({ keepalive });
+    }
     if (blockOrderError) throw blockOrderError;
     return;
   }
@@ -17375,6 +17411,15 @@ function copyBlockEditorHistoryRowState(source, target) {
   for (const className of ["is-dirty", "is-saving", "save-error", "local-draft-recovered"]) {
     target.classList.toggle(className, source.classList.contains(className));
   }
+  // Carry collaboration rebase baselines across Undo/Redo DOM replacements so
+  // rapid consecutive Undo/Redo steps rebase against the in-flight mutation
+  // instead of falling back to stale server state.
+  if (collaborationTextBases.has(source)) {
+    collaborationTextBases.set(target, collaborationTextBases.get(source));
+  }
+  if (collaborationMetadataBases.has(source)) {
+    collaborationMetadataBases.set(target, collaborationMetadataBases.get(source));
+  }
 }
 
 function isEditorHistoryTarget(target) {
@@ -19774,8 +19819,17 @@ async function uploadAttachmentFromRow(row, file, slashContext = null) {
     if (referenceIndex < 0) throw new Error(t("errors.currentBlockOrder"));
 
     const sourceType = row.dataset.blockType ?? block?.type ?? "MARKDOWN";
+    const toggleTitleInput = sourceType === "TOGGLE" ? row.querySelector(".toggle-title-input") : null;
+    const hasToggleTitle = sourceType === "TOGGLE" && Boolean(
+      toggleTitleInput
+        ? toggleTitleInput.value.trim()
+        : parseToggleMarkdown(block?.markdown ?? "").title.trim()
+    );
     const replaceCurrentBlock =
-      !isStructuredBlockType(sourceType) && !remainingMarkdown.trim() && !(block?.children?.length);
+      !isStructuredBlockType(sourceType)
+      && !hasToggleTitle
+      && !remainingMarkdown.trim()
+      && !(block?.children?.length);
     if (replaceCurrentBlock && !isCollaborativePage()) {
       assertNoPendingLocalBlockDrafts(pageId, [blockId], { excludeSourceId: pageDraftSourceId });
     }
@@ -22036,18 +22090,26 @@ async function savePageTitleNow({
 
   try {
     const data = await pageTitleSaveQueue.enqueue(task);
+    if (
+      isCurrentAuthenticatedSessionScope(authenticationScope)
+      && state.selectedPage?.id === pageId
+      && !pageTitleDraftConflict
+    ) {
+      elements.pageTitle.classList.remove("save-error");
+    }
     if (!quiet) setStatus(t("status.pageTitleSaved"));
     return data;
   } catch (error) {
     if (
-      error?.code === "PAGE_EDIT_CONFLICT"
-      && isCurrentAuthenticatedSessionScope(authenticationScope)
+      isCurrentAuthenticatedSessionScope(authenticationScope)
       && state.selectedPage?.id === pageId
     ) {
-      // Keep the durable draft on its original optimistic-lock generation. A later
-      // canonical refresh must not donate a newer page version and silently turn this
-      // rejected title into an overwrite; the existing conflict flow requires consent.
-      pageTitleDraftConflict = true;
+      if (error?.code === "PAGE_EDIT_CONFLICT") {
+        // Keep the durable draft on its original optimistic-lock generation. A later
+        // canonical refresh must not donate a newer page version and silently turn this
+        // rejected title into an overwrite; the existing conflict flow requires consent.
+        pageTitleDraftConflict = true;
+      }
       elements.pageTitle.classList.add("save-error");
     }
     throw error;
@@ -26967,6 +27029,10 @@ elements.blockList.addEventListener("input", (event) => {
     if (row) restoreBlockRowFromDurableState(row);
     return;
   }
+  if (event.target.closest?.(".database-property-options")) {
+    syncBeforeUnloadProtection();
+    return;
+  }
   const toggleTitle = event.target.closest(".toggle-title-input");
   if (toggleTitle) {
     const row = getBlockRow(toggleTitle);
@@ -27549,7 +27615,8 @@ function captureBlockDeletionUndo(row, blockId) {
   if (!splittableTextBlockTypes.has(type) && !listBlockTypes.has(type)) return null;
   const block = getBlockById(blockId);
   const textarea = getBlockTextarea(row);
-  if (!block || !textarea || block.checked) return null;
+  const liveChecked = getBlockChecked(row)?.checked ?? Boolean(block?.checked);
+  if (!block || !textarea || liveChecked) return null;
   if ((block.children ?? []).length) return null;
   if (elements.blockList.querySelector(`.editor-block-row[data-parent-block-id="${CSS.escape(blockId)}"]`)) return null;
 
@@ -27560,11 +27627,12 @@ function captureBlockDeletionUndo(row, blockId) {
   const nextSiblingId = siblingRows[index + 1]?.dataset.blockId ?? null;
   // A nested block needs a sibling to be put back next to.
   if (parentBlockId && !previousSiblingId && !nextSiblingId) return null;
+  const livePayload = buildBlockPayload(row, block);
   return {
     pageId: state.selectedPage?.id ?? null,
     type,
     markdown: textarea.value,
-    metadata: getBlockMetadata(block),
+    metadata: livePayload?.metadata ?? getBlockMetadata(block),
     parentBlockId,
     previousSiblingId,
     nextSiblingId

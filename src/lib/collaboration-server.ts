@@ -487,6 +487,7 @@ export class PageCollaborationHub {
         || this.rooms.get(pageId) !== room
         || room.documentEpoch !== documentEpoch
         || client.documentEpoch !== documentEpoch
+        || !client.synced
       ) return;
       if (client.socket.isOpen) client.socket.sendJson({ type: "canonical-attachment", block });
     }));

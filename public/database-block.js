@@ -432,7 +432,13 @@ export function planDatabasePropertyTypeChange(database, property, nextTypeValue
   const values = (database.rows ?? []).map((dataRow) => {
     const before = dataRow.values?.[property.id];
     const after = nextType === property.type ? before : convertDatabaseCellValue(property, nextProperty, before);
-    if (hasDatabaseCellContent(before) && !hasDatabaseCellContent(after)) lostCount += 1;
+    const losesMultiSelectTags = property.type === "multi_select"
+      && nextType === "select"
+      && Array.isArray(before)
+      && before.filter((id) => typeof id === "string" && id).length > 1;
+    if ((hasDatabaseCellContent(before) && !hasDatabaseCellContent(after)) || losesMultiSelectTags) {
+      lostCount += 1;
+    }
     return after;
   });
   return { nextProperty, values, lostCount };
@@ -1251,6 +1257,7 @@ function createValueEditor(dataRow, property, { compact = false, onDirty, onStru
 }
 
 function createPropertyManager(editor, row, database, onDirty, replaceEditor) {
+  const isReadOnly = () => row?.getAttribute("aria-readonly") === "true" || row?.classList.contains("is-read-only");
   const details = document.createElement("details");
   details.className = "database-properties-panel";
 
@@ -1318,7 +1325,7 @@ function createPropertyManager(editor, row, database, onDirty, replaceEditor) {
         confirmLabel: t("database.changePropertyType"),
         danger: true
       }).then((confirmed) => {
-        if (confirmed && editor.isConnected && property.type === previousType) {
+        if (confirmed && editor.isConnected && !isReadOnly() && property.type === previousType) {
           apply();
           return;
         }
@@ -1332,17 +1339,25 @@ function createPropertyManager(editor, row, database, onDirty, replaceEditor) {
       const options = document.createElement("input");
       options.type = "text";
       options.className = "database-property-options";
-      options.value = property.options.map((option) => option.name).join(", ");
+      const committedValue = property.options.map((option) => option.name).join(", ");
+      options.value = committedValue;
       options.placeholder = t("database.optionsPlaceholder");
       options.setAttribute("aria-label", t("database.options"));
+      options.addEventListener("input", () => {
+        options.setCustomValidity("");
+        if (options.value !== committedValue) options.dataset.uncommitted = "true";
+        else delete options.dataset.uncommitted;
+      });
       options.addEventListener("change", () => {
         try {
           const names = parseDatabaseOptionNames(options.value);
           const nextOptions = reconcileDatabaseOptions(database, property, names);
           options.setCustomValidity("");
+          delete options.dataset.uncommitted;
           property.options = nextOptions;
           replaceEditor({ openProperties: true, focusPropertyId: property.id });
         } catch (error) {
+          options.dataset.uncommitted = "true";
           options.setCustomValidity(databaseOptionValidationMessage(error));
           options.reportValidity();
           // Fail closed: keep the user's raw input visible, do not mutate the
@@ -1872,6 +1887,8 @@ export function createDatabaseEditor(row, value, { onDirty = () => {} } = {}) {
     });
   };
 
+  const isReadOnly = () => row?.getAttribute("aria-readonly") === "true" || row?.classList.contains("is-read-only");
+
   const heading = document.createElement("div");
   heading.className = "database-heading";
   const title = document.createElement("input");
@@ -2115,7 +2132,7 @@ export function createDatabaseEditor(row, value, { onDirty = () => {} } = {}) {
         confirmLabel: t("dialog.delete"),
         danger: true
       }).then((confirmed) => {
-        if (!confirmed || !editor.isConnected || !database.properties.some((item) => item.id === property.id)) return;
+        if (!confirmed || !editor.isConnected || isReadOnly() || !database.properties.some((item) => item.id === property.id)) return;
         database.properties = database.properties.filter((item) => item.id !== property.id);
         database.rows.forEach((dataRow) => { delete dataRow.values[property.id]; });
         database.views.forEach((view) => {
@@ -2164,7 +2181,7 @@ export function createDatabaseEditor(row, value, { onDirty = () => {} } = {}) {
         confirmLabel: t("dialog.delete"),
         danger: true
       }).then((confirmed) => {
-        if (!confirmed || !editor.isConnected) return;
+        if (!confirmed || !editor.isConnected || isReadOnly()) return;
         database.rows = database.rows.filter((dataRow) => dataRow.id !== rowId);
         replaceEditor();
       });
@@ -2182,7 +2199,7 @@ export function createDatabaseEditor(row, value, { onDirty = () => {} } = {}) {
         confirmLabel: t("dialog.delete"),
         danger: true
       }).then((confirmed) => {
-        if (!confirmed || !editor.isConnected || database.views.length <= 1) return;
+        if (!confirmed || !editor.isConnected || isReadOnly() || database.views.length <= 1) return;
         const index = database.views.findIndex((view) => view.id === viewId);
         if (index < 0) return;
         database.views.splice(index, 1);

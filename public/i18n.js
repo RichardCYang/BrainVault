@@ -52,7 +52,8 @@ export const translationCatalogs = {
       passkeyMissing: "The encryption passkey is no longer registered. Unlock with the collection passphrase.",
       decryptFailed: "Could not decrypt the collection. Check the passphrase or use the passkey set up for this collection.",
       tooLarge: "This collection exceeds 512 KiB. Move some notes to another encrypted collection.",
-      conflict: "Another session saved a newer version. Download an encrypted backup of your edits before locking and reopening."
+      conflict: "Another session saved a newer version. Download an encrypted backup of your edits before locking and reopening.",
+      createOutcomeMismatch: "An earlier attempt already created this encrypted collection using a different passphrase or method. Unlock it to verify access before deleting any original collection."
     },
     meta: { description: "BrainVault - a notes app built with Markdown blocks" },
     language: { label: "Language" },
@@ -1187,7 +1188,8 @@ export const translationCatalogs = {
       passkeyMissing: "暗号化用のパスキーが登録されていません。コレクションのパスフレーズで解除してください。",
       decryptFailed: "復号できませんでした。パスフレーズを確認するか、このコレクションのパスキーを使ってください。",
       tooLarge: "コレクションが 512 KiB を超えています。一部のノートを別の暗号化コレクションに移してください。",
-      conflict: "別のセッションが変更を保存しました。暗号化バックアップをダウンロードしてから、ロックして開き直してください。"
+      conflict: "別のセッションが変更を保存しました。暗号化バックアップをダウンロードしてから、ロックして開き直してください。",
+      createOutcomeMismatch: "前回の送信で別のパスフレーズまたは方法でこの暗号化コレクションが作成されています。元のコレクションを削除する前に、ロック解除してアクセスできることを確認してください。"
     },
     meta: { description: "BrainVault - Markdownブロックを使ったノートアプリ" },
     language: { label: "言語" },
@@ -1657,7 +1659,8 @@ export const translationCatalogs = {
       passkeyMissing: "암호화에 사용한 패스키가 등록되어 있지 않습니다. 컬렉션 암호를 사용하세요.",
       decryptFailed: "컬렉션을 복호화하지 못했습니다. 암호를 확인하거나 이 컬렉션에 등록한 패스키를 사용하세요.",
       tooLarge: "컬렉션이 512 KiB를 넘었습니다. 일부 노트를 다른 암호화 컬렉션으로 옮기세요.",
-      conflict: "다른 세션에서 더 최신 변경 사항을 저장했습니다. 현재 편집 내용을 암호화 백업으로 다운로드한 뒤 잠그고 다시 여세요."
+      conflict: "다른 세션에서 더 최신 변경 사항을 저장했습니다. 현재 편집 내용을 암호화 백업으로 다운로드한 뒤 잠그고 다시 여세요.",
+      createOutcomeMismatch: "이전 시도에서 다른 암호 또는 인증 방식으로 이 암호화 컬렉션이 이미 생성되었습니다. 원본 컬렉션을 삭제하기 전에 잠금을 해제해 접근 가능 여부를 확인하세요."
     },
     meta: { description: "BrainVault - 마크다운 블록 기반 노트앱" },
     language: { label: "언어" },
