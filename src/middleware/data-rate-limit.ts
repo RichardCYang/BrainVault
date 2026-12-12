@@ -42,6 +42,9 @@ export function finishDataExportProcessing(res: Response) {
 }
 
 export function dataExportConcurrencyLimit(req: Request, res: Response, next: NextFunction) {
+  if (req.aborted || req.socket?.destroyed === true || res.closed || res.destroyed || res.writableEnded) {
+    return;
+  }
   const principal = dataKey("export", req);
   if (activeDataExportPrincipals.has(principal)) {
     res.status(429).json({
@@ -67,8 +70,9 @@ export function dataExportConcurrencyLimit(req: Request, res: Response, next: Ne
   activeDataExportPrincipals.add(principal);
   activeDataExportCount += 1;
   let processingComplete = false;
-  let responseComplete = false;
+  let responseComplete: boolean = Boolean(res.closed || res.destroyed);
   const release = () => {
+    if (res.closed || res.destroyed) responseComplete = true;
     if (processingComplete && responseComplete && activeDataExportPrincipals.delete(principal)) {
       activeDataExportCount--;
     }
@@ -110,7 +114,12 @@ const dataImportAdmissionLeases = new WeakMap<Response, DataImportLeaseRecord>()
 
 export function beginDataImportProcessing(res: Response) {
   const record = dataImportAdmissionLeases.get(res);
-  if (!record) throw new Error("Data import admission lease is unavailable");
+  if (!record) {
+    if (res.closed || res.destroyed) {
+      throw new ApiError(400, "REQUEST_ABORTED", "Data import connection closed before processing started");
+    }
+    throw new Error("Data import admission lease is unavailable");
+  }
 
   const processingAdmission = dataImportAdmissionGate.tryBeginProcessing(record.principal);
   if (!processingAdmission.accepted) {
@@ -119,12 +128,18 @@ export function beginDataImportProcessing(res: Response) {
       res.setHeader("Retry-After", "5");
       throw new ApiError(503, "DATA_IMPORT_BUSY", "The server is already processing the maximum number of data imports. Try again later.");
     }
+    if (res.closed || res.destroyed) {
+      throw new ApiError(400, "REQUEST_ABORTED", "Data import connection closed before processing started");
+    }
     throw new Error("Data import admission principal is unavailable");
   }
 
   if (!record.lease.beginProcessing()) {
     dataImportAdmissionGate.release(record.principal);
     dataImportAdmissionLeases.delete(res);
+    if (res.closed || res.destroyed) {
+      throw new ApiError(400, "REQUEST_ABORTED", "Data import connection closed before processing started");
+    }
     throw new Error("Data import admission lease is unavailable");
   }
 
@@ -134,6 +149,9 @@ export function beginDataImportProcessing(res: Response) {
 }
 
 export function dataImportConcurrencyLimit(req: Request, res: Response, next: NextFunction) {
+  if (req.aborted || req.socket?.destroyed === true || res.closed || res.destroyed || res.writableEnded) {
+    return;
+  }
   const principal = dataKey("import", req);
   const needsUpload = req.route?.path === "/import" || req.route?.path === "/notion-import";
   const admission = dataImportAdmissionGate.tryAcquire(principal, needsUpload);

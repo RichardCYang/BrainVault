@@ -163,6 +163,9 @@ function createPageProjectionAdmission(maxConcurrent: number): RequestHandler {
   let activeProjections = 0;
   const projectingUsers = new Set<string>();
   return (req, res, next) => {
+    if (req.aborted || req.socket?.destroyed === true || res.closed || res.destroyed || res.writableEnded) {
+      return;
+    }
     const principal = req.user?.id;
     if (principal && projectingUsers.has(principal)) {
       res.setHeader("Retry-After", "1");
@@ -175,14 +178,13 @@ function createPageProjectionAdmission(maxConcurrent: number): RequestHandler {
       return;
     }
     activeProjections++;
-    const deadline = setTimeout(() => res.destroy(), 120_000);
-    deadline.unref();
     if (principal) projectingUsers.add(principal);
     let released = false;
     let processingComplete = false;
-    let responseComplete = false;
+    let responseComplete: boolean = Boolean(res.closed || res.destroyed);
     let stopIdleTimeout: (() => void) | undefined;
     const release = () => {
+      if (res.closed || res.destroyed) responseComplete = true;
       if (released || !processingComplete || !responseComplete) return;
       released = true;
       clearTimeout(deadline);
@@ -191,6 +193,13 @@ function createPageProjectionAdmission(maxConcurrent: number): RequestHandler {
       res.off("finish", finish);
       res.off("close", close);
     };
+    const deadline = setTimeout(() => {
+      processingComplete = true;
+      responseComplete = true;
+      res.destroy();
+      release();
+    }, 120_000);
+    deadline.unref();
     const finish = () => {
       stopIdleTimeout?.();
       processingComplete = responseComplete = true;

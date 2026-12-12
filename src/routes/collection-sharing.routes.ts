@@ -595,7 +595,7 @@ collectionSharingRouter.post(
       // Resolve the target before taking transaction locks so every user row
       // touched by authorization or the share foreign keys can be locked in one order.
       const targetHint = await db.queryOne<{ id: string }>(
-        "SELECT id FROM users WHERE username = ? AND id <> ?",
+        "SELECT id FROM users WHERE username = ? AND id <> ? AND COALESCE(registration_approved, 1) = 1",
         [username, managementAdmission.ownerId]
       );
       const result = await transaction(async (client) => {
@@ -614,6 +614,7 @@ collectionSharingRouter.post(
         const target = await client.queryOne<UserRow>(
           `SELECT u.* FROM users u
            WHERE u.id = ? AND u.username = ? AND u.id <> ?
+             AND COALESCE(u.registration_approved, 1) = 1
              AND NOT EXISTS (
                SELECT 1 FROM collection_shares cs
                WHERE cs.collection_id = ? AND cs.user_id = u.id
@@ -964,11 +965,11 @@ collectionSharingRouter.delete(
         const cascadedDirectGrants = await lockDelegatedDirectGrants(pages, revokedGrantorIds, client);
         const preRemovalStates = new Map<string, Awaited<ReturnType<typeof getCollaborationState>>>();
         for (const page of pages) {
-          // Preserve recovery for every principal whose collection or direct
-          // authority is being revoked by this lifecycle operation.
+          // Preserve recovery only for principals whose write authority is being
+          // revoked by this lifecycle operation; READ viewers never held edit grants.
           const principals = new Set([
-            sharedUserId,
-            ...cascadedCollectionGrants.map((grant) => grant.userId),
+            ...(existing.permission !== "READ" ? [sharedUserId] : []),
+            ...cascadedCollectionGrants.filter((grant) => grant.permission !== "READ").map((grant) => grant.userId),
             ...cascadedDirectGrants
               .filter((grant) => grant.pageId === page.id)
               .map((grant) => grant.userId)

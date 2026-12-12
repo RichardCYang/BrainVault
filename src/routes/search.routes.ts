@@ -53,7 +53,13 @@ searchRouter.get("/", validate({ query: searchQuerySchema }), async (req, res, n
                INNER JOIN collection_shares cs2 ON cs2.collection_id = pcm2.collection_id
                WHERE pcm2.page_id = p.id AND cs2.user_id = ?
              )
-         )) AND p.is_archived = 0 AND p.title LIKE ? ESCAPE '!'
+         )) AND p.is_archived = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM page_collection_memberships pcm_arch
+             INNER JOIN pages col_arch ON col_arch.id = pcm_arch.collection_id
+             WHERE pcm_arch.page_id = p.id AND col_arch.is_archived = 1
+           )
+           AND p.title LIKE ? ESCAPE '!'
          ORDER BY p.updated_at DESC
          LIMIT ?`,
         [user.id, user.id, user.id, user.id, search, query.limit]
@@ -76,7 +82,13 @@ searchRouter.get("/", validate({ query: searchQuerySchema }), async (req, res, n
                INNER JOIN collection_shares cs2 ON cs2.collection_id = pcm2.collection_id
                WHERE pcm2.page_id = p.id AND cs2.user_id = ?
              )
-         )) AND p.is_archived = 0 AND b.markdown LIKE ? ESCAPE '!'
+         )) AND p.is_archived = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM page_collection_memberships pcm_arch
+             INNER JOIN pages col_arch ON col_arch.id = pcm_arch.collection_id
+             WHERE pcm_arch.page_id = p.id AND col_arch.is_archived = 1
+           )
+           AND b.markdown LIKE ? ESCAPE '!'
          ORDER BY b.updated_at DESC
          LIMIT ?`,
         [user.id, user.id, user.id, user.id, search, query.limit]
@@ -106,7 +118,10 @@ searchRouter.get("/", validate({ query: searchQuerySchema }), async (req, res, n
           updatedAt: block.updated_at
         }))
       ]
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        .sort((a, b) => {
+          const toMs = (value: string | Date) => (value instanceof Date ? value.getTime() : Date.parse(value));
+          return toMs(b.updatedAt) - toMs(a.updatedAt);
+        })
         .slice(0, query.limit)
     });
   } catch (error) {

@@ -4,6 +4,7 @@ import { db, transaction, type DbClient } from "../lib/db.js";
 import { admitPageProjection, assertPagesFitSharedDocument, assertStoredPageResourceBudget, addPageBlockUsage, emptyPageResourceUsage } from "../lib/page-resource-limits.js";
 import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
 import { requireRecentAuthentication, requireAuth, requireRequestAuthScope } from "../middleware/auth.js";
+import { reserveMediaDownload } from "../middleware/workspace-read-limits.js";
 import {
   collaborationSessionPageRateLimit,
   collaborationShareAccountRateLimit,
@@ -1031,6 +1032,10 @@ collaborationRouter.post(
           throw new ApiError(404, "PAGE_COMMENT_RESTORE_UNAVAILABLE", "This deleted comment can no longer be restored");
         }
         const isAdministrator = access.role === "OWNER" || access.role === "ADMIN";
+        const isModerationAction = deleted.user_id !== user.id;
+        if (isModerationAction && !isAdministrator) {
+          throw new ApiError(403, "PAGE_COMMENT_RESTORE_FORBIDDEN", "You cannot restore this comment");
+        }
         const isModerationUndo = deleted.deleted_by !== deleted.user_id && access.role === "OWNER";
         if (deleted.deleted_by !== user.id && !isModerationUndo) {
           throw new ApiError(403, "PAGE_COMMENT_RESTORE_FORBIDDEN", "You cannot restore this comment");
@@ -1125,7 +1130,7 @@ collaborationRouter.post(
       // workspace-generation fences, and both user foreign keys share one
       // deterministic lock order. The target identity is revalidated below.
       const targetHint = await db.queryOne<{ id: string }>(
-        "SELECT id FROM users WHERE username = ? AND id <> ?",
+        "SELECT id FROM users WHERE username = ? AND id <> ? AND COALESCE(registration_approved, 1) = 1",
         [username, administrationAdmission.ownerId]
       );
       let firstShare = false;
@@ -1152,6 +1157,7 @@ collaborationRouter.post(
                   u.created_at, u.updated_at
            FROM users u
            WHERE u.id = ? AND u.username = ? AND u.id <> ?
+             AND COALESCE(u.registration_approved, 1) = 1
              AND NOT EXISTS (
                SELECT 1 FROM page_shares ps
                WHERE ps.page_id = ? AND ps.user_id = u.id AND ps.permission = 'EDIT'
@@ -1525,6 +1531,9 @@ collaborationRouter.get(
     try {
       const user = requireUser(req.user);
       const candidate = await getRecoveryCandidate(String(req.params.candidateId), user.id);
+      if (req.method === "GET") {
+        await reserveMediaDownload(user.id, candidate.payload.length, res);
+      }
       const safeFilename = `${candidate.id}-${candidate.kind === "DIRECT_DRAFT" ? "draft.json" : "yjs.bin"}`;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", "application/octet-stream");

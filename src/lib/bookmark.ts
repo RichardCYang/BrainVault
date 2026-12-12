@@ -373,53 +373,68 @@ async function resolveNat64Prefixes(deadline: number): Promise<readonly Nat64Pre
   }
   if (nat64PrefixResolution) return nat64PrefixResolution;
 
-  nat64PrefixResolution = (async () => {
-    const remainingTime = deadline - Date.now();
-    if (remainingTime <= 0) throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
-
-    const resolver = new dns.promises.Resolver({ timeout: Math.max(1, remainingTime), tries: 1 });
-    const cancelTimer = setTimeout(() => resolver.cancel(), remainingTime);
-    cancelTimer.unref?.();
-    try {
-      let answers: string[];
+  const callerRemainingTime = deadline - Date.now();
+  if (callerRemainingTime <= 0) {
+    throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
+  }
+  if (!nat64PrefixResolution) {
+    const sharedTimeoutMs = Math.max(1_000, env.BOOKMARK_FETCH_TIMEOUT_MS);
+    nat64PrefixResolution = (async () => {
+      const resolver = new dns.promises.Resolver({ timeout: sharedTimeoutMs, tries: 1 });
+      const cancelTimer = setTimeout(() => resolver.cancel(), sharedTimeoutMs);
+      cancelTimer.unref?.();
       try {
-        answers = await resolver.resolve6("ipv4only.arpa");
+        let answers: string[];
+        try {
+          answers = await resolver.resolve6("ipv4only.arpa");
+        } catch (error) {
+          if (isDnsNoDataError(error)) return null;
+          throw error;
+        }
+        const inferred = answers
+          .map(inferNat64PrefixFromIpv4OnlyAddress)
+          .filter((prefix): prefix is Nat64Prefix => prefix !== null);
+        // Configured prefixes supplement discovery; they cannot prove that a
+        // deployment still uses them when discovery is unavailable or ambiguous.
+        if (!inferred.length || inferred.length !== answers.length) return null;
+        const uniqueDiscovered = new Map(
+          inferred.map((prefix) => [`${prefix.base}/${prefix.prefixLength}`, prefix])
+        );
+        discoveredNat64Prefixes = [...uniqueDiscovered.values()];
+        discoveredNat64PrefixesAt = Date.now();
+        return mergePrefixes(discoveredNat64Prefixes);
       } catch (error) {
-        if (isDnsNoDataError(error)) return null;
-        throw error;
+        const systemCode = error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
+        if (systemCode === "ETIMEOUT" || systemCode === "ECANCELLED") {
+          throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
+        }
+        throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The NAT64 translation prefix could not be validated", {
+          reason: "nat64-discovery",
+          systemCode
+        });
+      } finally {
+        clearTimeout(cancelTimer);
+        // Do not cache an empty discovery result for the process lifetime. A later
+        // resolver epoch may expose a NAT64 prefix that must participate in SSRF checks.
+        nat64PrefixResolution = null;
       }
-      const inferred = answers
-        .map(inferNat64PrefixFromIpv4OnlyAddress)
-        .filter((prefix): prefix is Nat64Prefix => prefix !== null);
-      // Configured prefixes supplement discovery; they cannot prove that a
-      // deployment still uses them when discovery is unavailable or ambiguous.
-      if (!inferred.length || inferred.length !== answers.length) return null;
-      const uniqueDiscovered = new Map(
-        inferred.map((prefix) => [`${prefix.base}/${prefix.prefixLength}`, prefix])
-      );
-      discoveredNat64Prefixes = [...uniqueDiscovered.values()];
-      discoveredNat64PrefixesAt = Date.now();
-      return mergePrefixes(discoveredNat64Prefixes);
-    } catch (error) {
-      const systemCode = error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
-      if (systemCode === "ETIMEOUT" || systemCode === "ECANCELLED") {
-        throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
-      }
-      throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The NAT64 translation prefix could not be validated", {
-        reason: "nat64-discovery",
-        systemCode
-      });
-    } finally {
-      clearTimeout(cancelTimer);
-    }
-  })();
+    })();
+  }
 
+  let callerDeadlineTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await nat64PrefixResolution;
+    return await Promise.race([
+      nat64PrefixResolution,
+      new Promise<never>((_resolve, reject) => {
+        callerDeadlineTimer = setTimeout(
+          () => reject(new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond")),
+          callerRemainingTime
+        );
+        callerDeadlineTimer.unref?.();
+      })
+    ]);
   } finally {
-    // Do not cache an empty discovery result for the process lifetime. A later
-    // resolver epoch may expose a NAT64 prefix that must participate in SSRF checks.
-    nat64PrefixResolution = null;
+    if (callerDeadlineTimer) clearTimeout(callerDeadlineTimer);
   }
 }
 
@@ -427,69 +442,82 @@ async function resolvePublicOriginAddressKeys(deadline: number): Promise<Readonl
   if (publicOriginAddressKeys && Date.now() - publicOriginAddressKeysAt < publicOriginAddressCacheTtlMs) {
     return publicOriginAddressKeys;
   }
-  if (publicOriginAddressResolution) return publicOriginAddressResolution;
-
-  const publicHost = normalizeBookmarkFetchHostname(new URL(env.PUBLIC_ORIGIN).hostname);
-  const literalKey = canonicalIpAddressKey(publicHost);
-  if (literalKey) {
-    publicOriginAddressKeys = new Set([literalKey]);
-    publicOriginAddressKeysAt = Date.now();
-    return publicOriginAddressKeys;
+  const callerRemainingTime = deadline - Date.now();
+  if (callerRemainingTime <= 0) {
+    throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
   }
-  if (isPrivateOrLocalHostname(publicHost)) {
-    publicOriginAddressKeys = new Set();
-    publicOriginAddressKeysAt = Date.now();
-    return publicOriginAddressKeys;
-  }
-
-  publicOriginAddressResolution = (async () => {
-    const remainingTime = deadline - Date.now();
-    if (remainingTime <= 0) throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
-
-    const resolver = new dns.promises.Resolver({ timeout: Math.max(1, remainingTime), tries: 1 });
-    const cancelTimer = setTimeout(() => resolver.cancel(), remainingTime);
-    cancelTimer.unref?.();
-    try {
-      const [ipv4, ipv6] = await Promise.allSettled([
-        resolver.resolve4(publicHost),
-        resolver.resolve6(publicHost)
-      ]);
-      const unexpectedFailure = [ipv4, ipv6].find(
-        (result) => result.status === "rejected" && !isDnsNoDataError(result.reason)
-      );
-      if (unexpectedFailure?.status === "rejected") throw unexpectedFailure.reason;
-
-      const resolved = [
-        ...(ipv4.status === "fulfilled" ? ipv4.value : []),
-        ...(ipv6.status === "fulfilled" ? ipv6.value : [])
-      ];
-      const keys = new Set(resolved.map(canonicalIpAddressKey).filter(Boolean));
-      if (!keys.size) {
-        throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The canonical BrainVault hostname could not be resolved for self-origin protection");
-      }
-      publicOriginAddressKeys = keys;
+  if (!publicOriginAddressResolution) {
+    const publicHost = normalizeBookmarkFetchHostname(new URL(env.PUBLIC_ORIGIN).hostname);
+    const literalKey = canonicalIpAddressKey(publicHost);
+    if (literalKey) {
+      publicOriginAddressKeys = new Set([literalKey]);
       publicOriginAddressKeysAt = Date.now();
-      return keys;
-    } catch (error) {
-      const systemCode = error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
-      if (error instanceof ApiError) throw error;
-      if (systemCode === "ETIMEOUT" || systemCode === "ECANCELLED") {
-        throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
-      }
-      throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The canonical BrainVault hostname could not be resolved for self-origin protection", {
-        reason: "dns",
-        systemCode
-      });
-    } finally {
-      clearTimeout(cancelTimer);
+      return publicOriginAddressKeys;
     }
-  })();
+    if (isPrivateOrLocalHostname(publicHost)) {
+      publicOriginAddressKeys = new Set();
+      publicOriginAddressKeysAt = Date.now();
+      return publicOriginAddressKeys;
+    }
 
+    const sharedTimeoutMs = Math.max(1_000, env.BOOKMARK_FETCH_TIMEOUT_MS);
+    publicOriginAddressResolution = (async () => {
+      const resolver = new dns.promises.Resolver({ timeout: sharedTimeoutMs, tries: 1 });
+      const cancelTimer = setTimeout(() => resolver.cancel(), sharedTimeoutMs);
+      cancelTimer.unref?.();
+      try {
+        const [ipv4, ipv6] = await Promise.allSettled([
+          resolver.resolve4(publicHost),
+          resolver.resolve6(publicHost)
+        ]);
+        const unexpectedFailure = [ipv4, ipv6].find(
+          (result) => result.status === "rejected" && !isDnsNoDataError(result.reason)
+        );
+        if (unexpectedFailure?.status === "rejected") throw unexpectedFailure.reason;
+
+        const resolved = [
+          ...(ipv4.status === "fulfilled" ? ipv4.value : []),
+          ...(ipv6.status === "fulfilled" ? ipv6.value : [])
+        ];
+        const keys = new Set(resolved.map(canonicalIpAddressKey).filter(Boolean));
+        if (!keys.size) {
+          throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The canonical BrainVault hostname could not be resolved for self-origin protection");
+        }
+        publicOriginAddressKeys = keys;
+        publicOriginAddressKeysAt = Date.now();
+        return keys;
+      } catch (error) {
+        const systemCode = error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
+        if (error instanceof ApiError) throw error;
+        if (systemCode === "ETIMEOUT" || systemCode === "ECANCELLED") {
+          throw new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond");
+        }
+        throw new ApiError(422, "BOOKMARK_FETCH_FAILED", "The canonical BrainVault hostname could not be resolved for self-origin protection", {
+          reason: "dns",
+          systemCode
+        });
+      } finally {
+        clearTimeout(cancelTimer);
+        // Clear successful in-flight promises too; otherwise they bypass the TTL.
+        publicOriginAddressResolution = null;
+      }
+    })();
+  }
+
+  let callerDeadlineTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await publicOriginAddressResolution;
+    return await Promise.race([
+      publicOriginAddressResolution,
+      new Promise<never>((_resolve, reject) => {
+        callerDeadlineTimer = setTimeout(
+          () => reject(new ApiError(504, "BOOKMARK_FETCH_TIMEOUT", "The bookmark page took too long to respond")),
+          callerRemainingTime
+        );
+        callerDeadlineTimer.unref?.();
+      })
+    ]);
   } finally {
-    // Clear successful in-flight promises too; otherwise they bypass the TTL.
-    publicOriginAddressResolution = null;
+    if (callerDeadlineTimer) clearTimeout(callerDeadlineTimer);
   }
 }
 
@@ -743,7 +771,7 @@ async function fetchHtml(
         const location = response.headers.location;
 
         if (status >= 300 && status < 400 && location) {
-          response.resume();
+          response.destroy();
           if (redirectsLeft <= 0) {
             rejectFetch(new ApiError(422, "BOOKMARK_REDIRECT_LIMIT", "The bookmark URL redirected too many times"));
             return;
@@ -771,7 +799,7 @@ async function fetchHtml(
         }
 
         if (status < 200 || status >= 300) {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_FETCH_FAILED", `The bookmark page returned HTTP ${status || "error"}`, {
             reason: "http",
             status
@@ -781,14 +809,14 @@ async function fetchHtml(
 
         const contentType = String(response.headers["content-type"] ?? "");
         if (!contentType || !/text\/html|application\/xhtml\+xml/i.test(contentType)) {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_NOT_HTML", "The bookmark URL did not return an HTML page"));
           return;
         }
 
         const contentEncoding = String(response.headers["content-encoding"] ?? "").toLowerCase().trim();
         if (contentEncoding && contentEncoding !== "identity") {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_FETCH_FAILED", "The bookmark page ignored the requested response encoding", {
             reason: "encoding",
             contentEncoding
@@ -1166,7 +1194,7 @@ async function fetchDatabaseFaviconBytes(
         const status = response.statusCode ?? 0;
         const location = response.headers.location;
         if (status >= 300 && status < 400 && location) {
-          response.resume();
+          response.destroy();
           if (redirectsLeft <= 0) {
             rejectFetch(new ApiError(422, "BOOKMARK_REDIRECT_LIMIT", "The favicon URL redirected too many times"));
             return;
@@ -1194,21 +1222,21 @@ async function fetchDatabaseFaviconBytes(
         }
 
         if (status < 200 || status >= 300) {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_FETCH_FAILED", `The favicon URL returned HTTP ${status || "error"}`));
           return;
         }
 
         const contentEncoding = String(response.headers["content-encoding"] ?? "").toLowerCase().trim();
         if (contentEncoding && contentEncoding !== "identity") {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_FETCH_FAILED", "The favicon response ignored the requested encoding"));
           return;
         }
 
         const declaredLength = Number(response.headers["content-length"] ?? 0);
         if (Number.isFinite(declaredLength) && declaredLength > databaseUrlPreviewFaviconMaxBytes) {
-          response.resume();
+          response.destroy();
           rejectFetch(new ApiError(422, "BOOKMARK_PAGE_TOO_LARGE", "The favicon is too large"));
           return;
         }
@@ -1271,10 +1299,14 @@ export async function fetchDatabaseUrlPreviewWithFallback(value: string): Promis
   try {
     return await fetchDatabaseUrlPreview(value);
   } catch (error) {
-    if (error instanceof ApiError && recoverableBookmarkPreviewCodes.has(error.code)) {
-      const normalized = normalizeBookmarkUrl(value);
-      if (!normalized) throw new ApiError(400, "BOOKMARK_URL_INVALID", "Enter a valid HTTP or HTTPS URL");
-      return { title: new URL(normalized).hostname, faviconUrl: "" };
+    const fallbackUrl = normalizeBookmarkFallbackUrl(value);
+    const blockedLiteral = error instanceof ApiError
+      && error.code === "BOOKMARK_URL_INVALID"
+      && fallbackUrl !== ""
+      && isPrivateOrLocalHostname(new URL(fallbackUrl).hostname);
+    if (error instanceof ApiError && (recoverableBookmarkPreviewCodes.has(error.code) || blockedLiteral)) {
+      if (!fallbackUrl) throw new ApiError(400, "BOOKMARK_URL_INVALID", "Enter a valid HTTP or HTTPS URL");
+      return { title: new URL(fallbackUrl).hostname, faviconUrl: "" };
     }
     throw error;
   }
@@ -1294,7 +1326,8 @@ async function fetchBookmarkPreviewFromHtml(value: string, deadline: number): Pr
   const response = await fetchHtml(value, bookmarkLimits.redirects, deadline);
   const parsed = parseBookmarkPreview(response.html, response.url);
   const finalUrl = response.url.toString();
-  const pageUrl = await normalizePublicPreviewUrl(parsed.url, finalUrl, deadline);
+  const candidatePageUrl = await normalizePublicPreviewUrl(parsed.url, finalUrl, deadline);
+  const pageUrl = new URL(candidatePageUrl).origin === response.url.origin ? candidatePageUrl : finalUrl;
   const fallbackFavicon = new URL("/favicon.ico", pageUrl).toString();
   const [imageUrl, faviconUrl] = await Promise.all([
     normalizePublicPreviewUrl(parsed.imageUrl, "", deadline),

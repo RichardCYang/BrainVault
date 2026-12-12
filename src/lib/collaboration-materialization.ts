@@ -523,7 +523,7 @@ function buildOverflowContinuations(
       map.set("type", type);
       map.set("markdown", createRepairValue(rest.slice(0, pieceEnd)));
       map.set("checked", false);
-      map.set("parentBlockId", parentBlockId === null ? null : createRepairValue(parentBlockId));
+      map.set("parentBlockId", parentBlockId === null ? null : createRepairValue(parentBlockId, "parentBlockId"));
       map.set("sortOrder", 0);
       map.set("metadata", isDecodedObject(metadata) ? createRepairValue(metadata) : null);
       const id = createId("blk");

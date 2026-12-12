@@ -504,6 +504,16 @@ export async function readZipDirectory(filePath: string, limits: ZipDirectoryRea
     }
 
     if (BigInt(entries.length) !== entryCount) throw new Error("ZIP entry count does not match its directory");
+    const sortedEntries = [...entries].sort((left, right) =>
+      left.localHeaderOffset < right.localHeaderOffset ? -1 : left.localHeaderOffset > right.localHeaderOffset ? 1 : 0
+    );
+    for (let index = 1; index < sortedEntries.length; index += 1) {
+      const previous = sortedEntries[index - 1]!;
+      const current = sortedEntries[index]!;
+      if (previous.dataOffset + previous.compressedSize > current.localHeaderOffset) {
+        throw new Error("ZIP entries overlap");
+      }
+    }
     return entries;
   } finally {
     await file.close();

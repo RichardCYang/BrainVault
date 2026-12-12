@@ -422,11 +422,17 @@ const attachmentFormSchema = z.object({
     routeIdSchema.nullable()
   ),
   sortOrder: z.preprocess(
-    (value) => (value === undefined || value === "" ? undefined : Number(value)),
+    (value) => {
+      const trimmed = typeof value === "string" ? value.trim() : value;
+      return trimmed === undefined || trimmed === "" ? undefined : Number(trimmed);
+    },
     blockSortOrderSchema.optional()
   ),
   basePageContentVersion: z.preprocess(
-    (value) => (value === undefined || value === "" ? undefined : Number(value)),
+    (value) => {
+      const trimmed = typeof value === "string" ? value.trim() : value;
+      return trimmed === undefined || trimmed === "" ? undefined : Number(trimmed);
+    },
     safeVersionSchema.optional()
   ),
   mutationId: z.preprocess(
@@ -562,6 +568,7 @@ type PageMutationAdmission = Readonly<{
   ownerWorkspaceGeneration: number;
   actorShareGeneration: string | null;
   isArchived: boolean;
+  isCollection: boolean;
 }>;
 
 async function capturePageMutationAdmission(pageId: string, userId: string): Promise<PageMutationAdmission> {
@@ -574,8 +581,11 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
     attachment_generation: number | bigint | string;
     access_share_generation: string | null;
     is_archived: number | boolean;
+    collection_archived?: number | boolean | null;
+    is_collection?: number | boolean | null;
   }>(
-    `SELECT p.owner_id, u.attachment_generation, p.is_archived,
+    `SELECT p.owner_id, u.attachment_generation, p.is_archived, p.is_collection,
+            COALESCE(col.is_archived, 0) AS collection_archived,
             CASE
               WHEN p.owner_id = ? THEN NULL
               WHEN cs.user_id IS NOT NULL THEN cs.generation
@@ -584,6 +594,7 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
      FROM pages p
      INNER JOIN users u ON u.id = p.owner_id
      LEFT JOIN page_collection_memberships pcm ON pcm.page_id = p.id
+     LEFT JOIN pages col ON col.id = pcm.collection_id
      LEFT JOIN collection_shares cs
        ON cs.collection_id = pcm.collection_id AND cs.user_id = ?
      LEFT JOIN page_shares ps
@@ -610,7 +621,8 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
     ownerId: row.owner_id,
     ownerWorkspaceGeneration,
     actorShareGeneration,
-    isArchived: Boolean(row.is_archived)
+    isArchived: Boolean(row.is_archived) || Boolean(row.collection_archived),
+    isCollection: Boolean(row.is_collection)
   });
 }
 
@@ -647,6 +659,9 @@ async function authorizeAttachmentUploadTarget(req: Request, res: Response, next
     const user = requireUser(req.user);
     const pageId = String(req.params.pageId);
     const admission = await capturePageMutationAdmission(pageId, user.id);
+    if (admission.isCollection) {
+      throw new ApiError(400, "COLLECTION_BLOCKS_UNSUPPORTED", "Attachments cannot be added directly to a collection");
+    }
     if (admission.isArchived) {
       throw new ApiError(409, "PAGE_ARCHIVED", "Restore the page before adding an attachment");
     }
@@ -1089,6 +1104,9 @@ blockRouter.post(
           // Canonical attachment creation is intentionally allowed while shared:
           // Yjs materialization refuses to mint attachment rows itself and adopts
           // this server-validated binary row into the active collaboration document.
+          if (lockedAccess.page.is_collection) {
+            throw new ApiError(400, "COLLECTION_BLOCKS_UNSUPPORTED", "Attachments cannot be added directly to a collection");
+          }
           if (lockedAccess.page.is_archived) {
             throw new ApiError(409, "PAGE_ARCHIVED", "Restore the page before adding an attachment");
           }
@@ -1407,6 +1425,9 @@ blockRouter.post("/pages/:pageId/blocks", admitPageProjection, validate({ params
         };
       }
 
+      if (lockedAccess.page.is_collection) {
+        throw new ApiError(400, "COLLECTION_BLOCKS_UNSUPPORTED", "Blocks cannot be added directly to a collection");
+      }
       assertDirectBlockMutationAllowed(lockedAccess);
       assertPageNotArchived(lockedAccess.page);
       await reserveBackupResourceIds(client, ownerId, "block", [id]);
@@ -2181,6 +2202,9 @@ blockRouter.delete(
       }
       const { block } = await assertAccessibleBlock(blockId, user.id, client);
       const lockedAccess = await getPageAccess(block.page_id, user.id, client, { lockPage: true, lockAccess: true });
+      if (lockedAccess.page.is_collection) {
+        throw new ApiError(400, "COLLECTION_BLOCKS_UNSUPPORTED", "Blocks cannot be added directly to a collection");
+      }
       assertDirectBlockMutationAllowed(lockedAccess);
       assertPageNotArchived(lockedAccess.page);
       await assertStoredPageResourceBudget(client, block.page_id, true);

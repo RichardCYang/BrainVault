@@ -23,6 +23,8 @@ import { customIconRouter } from "./routes/custom-icon.routes.js";
 import { snapshotRouter } from "./routes/snapshot.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { requireAuth } from "./middleware/auth.js";
+import { verifyAuthToken } from "./lib/auth.js";
+import { readAuthSessionCookie } from "./lib/session-cookie.js";
 import { createHttpsEnforcementMiddleware } from "./middleware/https.js";
 import { setPrivateNoStoreCacheControl } from "./lib/cache-control.js";
 import { createStaticCompressionMiddleware } from "./lib/static-compression.js";
@@ -201,12 +203,39 @@ export function createApp() {
     smallAuthJsonParser(req, res, next);
   });
   const applicationJsonParser = express.json({ limit: "5mb" });
+  const applicationUrlencodedParser = express.urlencoded({ extended: false });
+  function hasPlausibleAuthenticationCredential(req: Request) {
+    if (req.user) return true;
+    const cookieToken = readAuthSessionCookie(req);
+    if (cookieToken) {
+      try {
+        verifyAuthToken(cookieToken);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const authorization = req.header("authorization");
+    if (!authorization || !env.AUTH_ALLOW_BEARER_TOKENS) return false;
+    const [scheme, token, ...extra] = authorization.trim().split(/\s+/);
+    if (scheme?.toLowerCase() !== "bearer" || !token || extra.length) return false;
+    try {
+      verifyAuthToken(token);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   app.use((req, res, next) => {
     // These routes admit authenticated callers before buffering their bodies.
     if (/^\/api\/(?:recovery\/|encrypted-collections(?:\/|$))/i.test(req.path)) return next();
+    if (!hasPlausibleAuthenticationCredential(req)) return next();
     applicationJsonParser(req, res, next);
   });
-  app.use(express.urlencoded({ extended: false }));
+  app.use((req, res, next) => {
+    if (!hasPlausibleAuthenticationCredential(req)) return next();
+    applicationUrlencodedParser(req, res, next);
+  });
 
   // These module URLs are stable across deployments, so they must revalidate.
   // Long-lived immutable caching is safe only when the URL itself is versioned.

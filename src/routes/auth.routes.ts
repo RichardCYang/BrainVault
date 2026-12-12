@@ -424,6 +424,16 @@ authRouter.post(
   loginLockoutRecoveryRateLimit,
   async (req, res, next) => {
     try {
+      if (req.auth !== undefined) {
+        const authAgeSeconds = Date.now() / 1000 - (req.auth.authenticatedAt ?? 0);
+        if (!Number.isFinite(authAgeSeconds) || authAgeSeconds < 0 || authAgeSeconds > 15 * 60) {
+          throw new ApiError(
+            403,
+            "RECENT_LOGIN_REQUIRED",
+            "Sign in again to perform this action. Your current session is still active."
+          );
+        }
+      }
       const currentUser = requireUser(req.user);
       const authScope = requireRequestAuthScope(req);
       const username = await transaction(async (client) => {
@@ -660,7 +670,7 @@ authRouter.patch(
 // and per-session revocation keep working), a fresh expiry, and a new cookie.
 // The browser calls it when the person is active near expiry or chooses to
 // stay signed in from the expiry warning.
-authRouter.post("/session/extend", requireAuth, requireRecentAuthentication, async (req, res, next) => {
+authRouter.post("/session/extend", requireAuth, async (req, res, next) => {
   try {
     const currentUser = requireUser(req.user);
     const authScope = requireRequestAuthScope(req);
@@ -709,7 +719,13 @@ authRouter.get("/sessions", requireAuth, async (req, res, next) => {
   }
 });
 
-authRouter.delete("/sessions/:sessionId", requireAuth, async (req, res, next) => {
+authRouter.delete("/sessions/:sessionId", requireAuth, (req, res, next) => {
+  if (req.auth?.sessionId && req.params.sessionId === req.auth.sessionId) {
+    next();
+    return;
+  }
+  requireRecentAuthentication(req, res, next);
+}, async (req, res, next) => {
   try {
     const user = requireUser(req.user);
     const authScope = requireRequestAuthScope(req);

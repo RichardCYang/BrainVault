@@ -417,7 +417,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         method: "PATCH", body: { grant, revision, document: pending.document }
       }, signal);
       check();
-      opened = { ...opened, revision: result.revision, document: pending.document };
+      opened = { ...opened, revision: result.revision, grant: result.grant ?? opened.grant, document: pending.document };
       savedVersion = pending.version;
       pendingWrite = null;
     }
@@ -558,5 +558,10 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     });
   });
 
-  return { reset, openCopy: openDialog };
+  function forgetAccount(accountTargetKey) {
+    if (!accountTargetKey || !globalThis.indexedDB) return Promise.resolve();
+    return deviceCollectionKeys.forgetAccount(accountTargetKey).catch(() => {});
+  }
+
+  return { reset, openCopy: openDialog, forgetAccount };
 }

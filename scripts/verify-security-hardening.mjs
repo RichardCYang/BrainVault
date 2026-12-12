@@ -426,7 +426,7 @@ const serverSource = contains("src/server.ts", [
   "acquireApplicationInstanceLease",
   "applicationInstanceLease = await acquireApplicationInstanceLease({",
   "BrainVault application-instance lease was lost; shutting down.",
-  "process.kill(process.pid, \"SIGTERM\")",
+  'requestGracefulShutdown("LEASE_LOST")',
   "await applicationInstanceLease?.release()",
   "createHttpServer(app)",
   "createHttpsServer(poshAcmeTls.options, app)",

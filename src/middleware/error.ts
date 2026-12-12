@@ -18,27 +18,91 @@ export function notFoundHandler(_req: Request, _res: Response, next: NextFunctio
   next(new ApiError(404, "ROUTE_NOT_FOUND", "Route not found"));
 }
 
-export function errorHandler(error: unknown, req: Request, res: Response, _next: NextFunction) {
-  if (
-    typeof error === "object"
-    && error !== null
-    && "status" in error
-    && Number(error.status) === 413
-    && "type" in error
-    && error.type === "entity.too.large"
-  ) {
-    res.status(413).json({
+export function errorHandler(error: unknown, req: Request, res: Response, next: NextFunction) {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  if (res.closed || res.destroyed) {
+    return;
+  }
+
+  if (error instanceof URIError) {
+    res.status(400).json({
       error: {
-        code: "REQUEST_BODY_TOO_LARGE",
-        message: "Request body exceeds the permitted size"
+        code: "INVALID_REQUEST_URI",
+        message: "Request URL contains malformed percent-encoding"
       }
     });
     return;
   }
 
+  if (typeof error === "object" && error !== null) {
+    const httpStatus = Number(
+      (error as { status?: unknown; statusCode?: unknown }).status ??
+        (error as { statusCode?: unknown }).statusCode ??
+        0
+    );
+    const errorType = "type" in error ? String((error as { type?: unknown }).type) : "";
+    const errorCode = "code" in error ? String((error as { code?: unknown }).code) : "";
+    if (errorType === "entity.too.large" || errorType === "parameters.too.many" || (httpStatus === 413 && !errorCode)) {
+      res.status(413).json({
+        error: {
+          code: "REQUEST_BODY_TOO_LARGE",
+          message: "Request body exceeds the permitted size"
+        }
+      });
+      return;
+    }
+    if (errorType === "encoding.unsupported" || errorType === "charset.unsupported") {
+      res.status(415).json({
+        error: {
+          code: "UNSUPPORTED_MEDIA_ENCODING",
+          message: "Unsupported content encoding or character set"
+        }
+      });
+      return;
+    }
+    if (
+      errorType === "request.aborted"
+      || errorType === "request.size.invalid"
+      || errorType === "entity.parse.failed"
+      || errorCode === "Z_DATA_ERROR"
+      || errorCode === "Z_BUF_ERROR"
+    ) {
+      res.status(400).json({
+        error: {
+          code: errorType === "entity.parse.failed" ? "INVALID_JSON" : "BAD_REQUEST_BODY",
+          message: errorType === "entity.parse.failed"
+            ? "Request body contains invalid JSON"
+            : "Malformed or incomplete request body"
+        }
+      });
+      return;
+    }
+    if (httpStatus === 416) {
+      res.status(416).json({
+        error: {
+          code: "RANGE_NOT_SATISFIABLE",
+          message: "Requested byte range is not satisfiable"
+        }
+      });
+      return;
+    }
+    if (httpStatus === 404 && errorCode === "ENOENT") {
+      res.status(404).json({
+        error: {
+          code: "ROUTE_NOT_FOUND",
+          message: "Route not found"
+        }
+      });
+      return;
+    }
+  }
+
   if (error instanceof MulterError) {
     const tooLarge = error.code === "LIMIT_FILE_SIZE";
-    const dataTransfer = req.originalUrl.startsWith("/api/data/import");
+    const dataTransfer = (req.originalUrl ?? "").startsWith("/api/data/import");
     res.status(tooLarge ? 413 : 400).json({
       error: {
         code: dataTransfer

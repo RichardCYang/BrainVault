@@ -109,10 +109,28 @@ export async function unlockCollectionKey({ id, keySlots }, passphrase, passkey 
   }
 }
 
+function validateCollectionDocument(value) {
+  if (typeof value?.title !== "string" || !value.title.trim() || value.title.length > 160
+    || !Array.isArray(value.notes) || value.notes.length > encryptedCollectionMaxNotes) {
+    throw new Error("Invalid encrypted collection content");
+  }
+  const ids = new Set();
+  const notes = value.notes.map((note) => {
+    if (typeof note?.id !== "string" || !uuidPattern.test(note.id) || ids.has(note.id)
+      || typeof note.title !== "string" || note.title.length > 160 || typeof note.body !== "string") {
+      throw new Error("Invalid encrypted note");
+    }
+    ids.add(note.id);
+    return { id: note.id, title: note.title, body: note.body };
+  });
+  return { title: value.title, notes };
+}
+
 export async function sealCollectionDocument(key, id, revision, document) {
   const bytes = encoder.encode(JSON.stringify(document));
   try {
     if (bytes.byteLength > encryptedCollectionMaxBytes) throw new RangeError("Collection exceeds the encrypted size limit");
+    validateCollectionDocument(document);
     return await seal(key, bytes, id, `document:${revision}`);
   } finally {
     bytes.fill(0);
@@ -122,21 +140,7 @@ export async function sealCollectionDocument(key, id, revision, document) {
 export async function openCollectionDocument(key, { id, revision, document }) {
   const bytes = new Uint8Array(await open(key, document, id, `document:${revision}`, 17, encryptedCollectionMaxBytes + 16));
   try {
-    const value = JSON.parse(decoder.decode(bytes));
-    if (typeof value?.title !== "string" || !value.title.trim() || value.title.length > 160
-      || !Array.isArray(value.notes) || value.notes.length > encryptedCollectionMaxNotes) {
-      throw new Error("Invalid encrypted collection content");
-    }
-    const ids = new Set();
-    const notes = value.notes.map((note) => {
-      if (typeof note?.id !== "string" || !uuidPattern.test(note.id) || ids.has(note.id)
-        || typeof note.title !== "string" || note.title.length > 160 || typeof note.body !== "string") {
-        throw new Error("Invalid encrypted note");
-      }
-      ids.add(note.id);
-      return { id: note.id, title: note.title, body: note.body };
-    });
-    return { title: value.title, notes };
+    return validateCollectionDocument(JSON.parse(decoder.decode(bytes)));
   } finally {
     bytes.fill(0);
   }

@@ -20,7 +20,12 @@ import { assertCurrentAuthSession } from "../lib/auth-sessions.js";
 import { clearMfaCeremonyBinding, readMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress, recordLoginAttempt, type LoginAttemptOutcome } from "../lib/login-history.js";
-import { clearTotpIpFailures, isPermanentlyBlockedTotpIp, recordTotpIpFailure } from "../lib/totp-ip-block.js";
+import {
+  clearTotpIpFailures,
+  isPermanentlyBlockedTotpIp,
+  normalizeTotpBlockIpAddress,
+  recordTotpIpFailure
+} from "../lib/totp-ip-block.js";
 import { createId } from "../lib/id.js";
 import {
   buildTotpUri,
@@ -419,9 +424,14 @@ async function requireCurrentPasswordForUpdate(
   return user;
 }
 
-function normalizeMfaStepUpResourceId(resourceId: string | undefined) {
+function normalizeMfaStepUpResourceId(action: MfaStepUpAction, resourceId: string | undefined) {
   const normalized = resourceId?.trim();
-  return normalized || null;
+  if (!normalized) return null;
+  if (action === "totp-ip-unblock") {
+    const canonicalIp = normalizeTotpBlockIpAddress(normalized);
+    return canonicalIp === "unknown" ? normalized : canonicalIp;
+  }
+  return normalized;
 }
 
 function mfaStepUpContextHash(
@@ -472,7 +482,7 @@ async function createMfaStepUpSession(
   return token;
 }
 
-async function hasExistingMfaFactor(client: DbClient, userId: string) {
+export async function hasExistingMfaFactor(client: DbClient, userId: string) {
   const row = await client.queryOne<{ totp_enabled: number; passkey_count: number }>(
     `SELECT
        EXISTS(SELECT 1 FROM user_totp_credentials WHERE user_id = ?) AS totp_enabled,
@@ -808,7 +818,7 @@ mfaRouter.post(
     try {
       const authScope = requireRequestAuthScope(req);
       const { code, action, resourceId } = req.body as z.infer<typeof mfaStepUpTotpSchema>;
-      const scopedResourceId = normalizeMfaStepUpResourceId(resourceId);
+      const scopedResourceId = normalizeMfaStepUpResourceId(action, resourceId);
       if (await isPermanentlyBlockedTotpIp(sourceIp, user.id)) {
         throw new ApiError(
           403,
@@ -816,8 +826,18 @@ mfaRouter.post(
           "TOTP verification from this IP address is temporarily blocked for this account"
         );
       }
-      const stepUpToken = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
+        if (await isPermanentlyBlockedTotpIp(sourceIp, user.id, client)) {
+          return {
+            ok: false as const,
+            error: new ApiError(
+              403,
+              "TOTP_IP_PERMANENTLY_BLOCKED",
+              "TOTP verification from this IP address is temporarily blocked for this account"
+            )
+          };
+        }
         const credential = await client.queryOne<TotpCredentialRow>(
           `SELECT user_id, secret_ciphertext, secret_iv, secret_tag, last_used_step
            FROM user_totp_credentials WHERE user_id = ? FOR UPDATE`,
@@ -833,11 +853,35 @@ mfaRouter.post(
           tag: credential.secret_tag
         });
         const matchedStep = findMatchingTotpStep(secret, code);
+        const codeReused =
+          matchedStep !== null
+          && credential.last_used_step !== null
+          && Number(credential.last_used_step) >= matchedStep;
+
+        const recordInvalidStepAttempt = async (codeName: "INVALID_MFA_CODE" | "MFA_CODE_REUSED", message: string) => {
+          const attempt = await recordTotpIpFailure(user.id, sourceIp, client);
+          if (attempt.blocked) {
+            return {
+              ok: false as const,
+              error: new ApiError(
+                403,
+                "TOTP_IP_PERMANENTLY_BLOCKED",
+                "TOTP verification from this IP address is temporarily blocked after too many invalid codes",
+                { attempts: attempt.attempts, maxAttempts: attempt.maxAttempts }
+              )
+            };
+          }
+          return {
+            ok: false as const,
+            error: new ApiError(401, codeName, message)
+          };
+        };
+
         if (matchedStep === null) {
-          throw new ApiError(401, "INVALID_MFA_CODE", "The verification code is invalid");
+          return recordInvalidStepAttempt("INVALID_MFA_CODE", "The verification code is invalid");
         }
-        if (credential.last_used_step !== null && Number(credential.last_used_step) >= matchedStep) {
-          throw new ApiError(401, "MFA_CODE_REUSED", "The verification code was already used");
+        if (codeReused) {
+          return recordInvalidStepAttempt("MFA_CODE_REUSED", "The verification code was already used");
         }
 
         const updated = await client.execute<{ affectedRows: number }>(
@@ -847,10 +891,10 @@ mfaRouter.post(
           [matchedStep, user.id, matchedStep]
         );
         if (Number(updated.affectedRows) !== 1) {
-          throw new ApiError(401, "MFA_CODE_REUSED", "The verification code was already used");
+          return recordInvalidStepAttempt("MFA_CODE_REUSED", "The verification code was already used");
         }
         await clearTotpIpFailures(user.id, sourceIp, client);
-        return createMfaStepUpSession(
+        const stepUpToken = await createMfaStepUpSession(
           client,
           user.id,
           authScope.authVersion,
@@ -858,26 +902,14 @@ mfaRouter.post(
           action,
           scopedResourceId
         );
+        return { ok: true as const, stepUpToken };
       });
-      res.json({ stepUpToken, expiresInSeconds: Math.floor(mfaStepUpLifetimeMs / 1000) });
-    } catch (error) {
-      if (error instanceof ApiError && ["INVALID_MFA_CODE", "MFA_CODE_REUSED"].includes(error.code)) {
-        try {
-          const attempt = await recordTotpIpFailure(user.id, sourceIp);
-          if (attempt.blocked) {
-            next(new ApiError(
-              403,
-              "TOTP_IP_PERMANENTLY_BLOCKED",
-              "TOTP verification from this IP address is temporarily blocked after too many invalid codes",
-              { attempts: attempt.attempts, maxAttempts: attempt.maxAttempts }
-            ));
-            return;
-          }
-        } catch (securityError) {
-          next(securityError);
-          return;
-        }
+      if (!outcome.ok) {
+        next(outcome.error);
+        return;
       }
+      res.json({ stepUpToken: outcome.stepUpToken, expiresInSeconds: Math.floor(mfaStepUpLifetimeMs / 1000) });
+    } catch (error) {
       next(error);
     }
   }
@@ -893,7 +925,7 @@ mfaRouter.post(
       const user = requireUser(req.user);
       const authScope = requireRequestAuthScope(req);
       const { action, resourceId } = req.body as z.infer<typeof mfaStepUpPasskeyOptionsSchema>;
-      const scopedResourceId = normalizeMfaStepUpResourceId(resourceId);
+      const scopedResourceId = normalizeMfaStepUpResourceId(action, resourceId);
       const result = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const passkeys = await client.query<PasskeyRow>(
@@ -951,7 +983,7 @@ mfaRouter.post(
       const user = requireUser(req.user);
       const authScope = requireRequestAuthScope(req);
       const { challengeToken, response, action, resourceId } = req.body as z.infer<typeof mfaStepUpPasskeyVerifySchema>;
-      const scopedResourceId = normalizeMfaStepUpResourceId(resourceId);
+      const scopedResourceId = normalizeMfaStepUpResourceId(action, resourceId);
       const contextHash = mfaStepUpContextHash(
         user.id,
         authScope.authVersion,

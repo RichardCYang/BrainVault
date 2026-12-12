@@ -623,7 +623,13 @@ export class PageCollaborationHub {
     }
 
     const ticket = ticketProtocol.slice(collaborationTicketProtocolPrefix.length);
-    const payload = verifyCollaborationToken(ticket);
+    let payload: ReturnType<typeof verifyCollaborationToken>;
+    try {
+      payload = verifyCollaborationToken(ticket);
+    } catch {
+      rejectWebSocketUpgrade(socket, 401, "The collaboration ticket is invalid or expired");
+      return;
+    }
     if (payload.pageId !== pageId) {
       rejectWebSocketUpgrade(socket, 401, "The collaboration ticket does not match this page");
       return;
@@ -921,7 +927,7 @@ export class PageCollaborationHub {
     void Promise.allSettled([room.loadPromise, room.writeQueue]).then(() => {
       room.stateUpdate = Buffer.alloc(0);
       room.history = [];
-      room.memoryReservation.release();
+      room.memoryReservation?.release();
     });
   }
 
@@ -1653,6 +1659,23 @@ export class PageCollaborationHub {
         }
 
         if (validation.workspaceChange) {
+          if (validation.workspaceChange.addedAttachmentBlockIds?.length) {
+            const addedAttachmentIds = [...new Set(validation.workspaceChange.addedAttachmentBlockIds)];
+            const existingAttachmentRows = await dbClient.query<{ id: string }>(
+              `SELECT id FROM blocks
+               WHERE page_id = ?
+                 AND type = 'ATTACHMENT'
+                 AND id IN (${addedAttachmentIds.map(() => "?").join(", ")})
+               FOR UPDATE`,
+              [room.pageId, ...addedAttachmentIds]
+            );
+            if (existingAttachmentRows.length !== addedAttachmentIds.length) {
+              throw new CollaborationDocumentError(
+                "USE_ATTACHMENT_UPLOAD",
+                "Attachment blocks must be created through the file upload endpoint"
+              );
+            }
+          }
           await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, validation.workspaceChange.contentDelta);
           await reserveBackupResourceIds(dbClient, access.page.owner_id, "block", validation.workspaceChange.addedBlockIds);
         }

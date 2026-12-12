@@ -128,6 +128,7 @@ export class TransactionCommitOutcomeUnknownError extends Error {
 export async function transaction<Result>(fn: (client: DbClient) => Promise<Result>, source = pool) {
   const conn = await source.getConnection();
   let commitStarted = false;
+  let rollbackFailed = false;
 
   try {
     // Backup, restore, and destructive-operation snapshots span multiple SELECTs.
@@ -139,12 +140,24 @@ export async function transaction<Result>(fn: (client: DbClient) => Promise<Resu
     await conn.commit();
     return result;
   } catch (error) {
-    await conn.rollback().catch(() => undefined);
+    await conn.rollback().catch(() => {
+      rollbackFailed = true;
+    });
     if (commitStarted) throw new TransactionCommitOutcomeUnknownError(error);
     throw error;
   } finally {
     try {
-      await conn.release();
+      const disposable = conn as PoolConnection & {
+        end?: () => Promise<void>;
+        destroy?: () => void;
+      };
+      if (rollbackFailed && typeof disposable.end === "function") {
+        await disposable.end().catch(() => {
+          disposable.destroy?.();
+        });
+      } else {
+        await conn.release();
+      }
     } catch (releaseError) {
       console.error("Failed to release a database connection", releaseError);
     }

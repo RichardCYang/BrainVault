@@ -29,6 +29,7 @@ import {
   scheduleMermaidPreview
 } from "./mermaid-block.js";
 import {
+  clearDatabaseUrlPreviewCache,
   createDatabaseEditor,
   createDefaultDatabaseData,
   dismissDatabaseToolbarPopovers,
@@ -68,6 +69,7 @@ import {
   summarizeTimetableData
 } from "./timetable-block.js";
 import {
+  clearAiChatLinkPreviewCache,
   createAiChatEditor,
   aiChatLimits,
   createDefaultAiChatData,
@@ -3990,6 +3992,8 @@ function renderShell() {
 // reset (a 401, a revoked session) keeps unsent comment text for that account.
 function resetAuthenticationSessionState({ render = true, clearCommentDrafts = false } = {}) {
   encryptedCollections.reset();
+  clearAiChatLinkPreviewCache();
+  clearDatabaseUrlPreviewCache();
   workspaceNavigationGeneration += 1;
   cancelPendingPageRead();
   authenticationSessionGeneration += 1;
@@ -6006,6 +6010,7 @@ async function confirmLogoutRecovery(scope) {
   // Only erase the exact records the person confirmed. A peer tab can save a
   // newer generation while the logout request is waiting for the server.
   return async () => {
+    if (scope?.targetKey) await encryptedCollections.forgetAccount(scope.targetKey);
     for (const record of drafts.records) await pageDraftStore.removePageIfUnchangedDurably(record);
     for (const record of collaboration.records) {
       await collaborationRecoveryStore.removeDurably(accountId, record.pageId, record.sourceId, record.documentEpoch, record.generation);
@@ -24245,6 +24250,7 @@ elements.accountPasswordForm.addEventListener("submit", async (event) => {
     // The server rotated the authentication cookie. Fence every response that began
     // under the previous credential generation, even though the account ID is unchanged.
     acceptRotatedAuthenticationSession();
+    void encryptedCollections.forgetAccount(targetKey);
     elements.accountPasswordForm.reset();
     // The old password no longer works, so no field may keep it.
     clearSecurityPasswordInputs();
@@ -24323,6 +24329,7 @@ elements.accountTotpVerifyForm.addEventListener("submit", async (event) => {
     });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpVerify, operation)) return;
     acceptRotatedAuthenticationSession();
+    void encryptedCollections.forgetAccount(targetKey);
     hideTotpSetup();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpVerify, operation)) {
@@ -24371,6 +24378,7 @@ elements.accountTotpDisable.addEventListener("click", async (event) => {
     });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpDisable, operation)) return;
     acceptRotatedAuthenticationSession();
+    void encryptedCollections.forgetAccount(targetKey);
     hideTotpSetup();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpDisable, operation)) {

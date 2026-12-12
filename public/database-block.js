@@ -1061,6 +1061,10 @@ function applyDatabaseUrlPreview(preview, previewData, requestedUrl) {
   preview.dataset.previewState = "loaded";
 }
 
+export function clearDatabaseUrlPreviewCache() {
+  databaseUrlPreviewCache.clear();
+}
+
 function getDatabaseUrlPreviewRequest(url, fetchPreview) {
   const cached = databaseUrlPreviewCache.get(url);
   if (cached) {

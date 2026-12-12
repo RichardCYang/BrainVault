@@ -42,7 +42,11 @@ type HistoryMaterializationRequest = {
 };
 
 export type CollaborationValidationResult = {
-  workspaceChange?: { contentDelta: number; addedBlockIds: string[] } | null;
+  workspaceChange?: {
+    contentDelta: number;
+    addedBlockIds: string[];
+    addedAttachmentBlockIds?: string[];
+  } | null;
   newAccordionImages?: string[];
   stateUpdate: Buffer;
   incrementalUpdate: Buffer;

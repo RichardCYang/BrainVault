@@ -1,12 +1,12 @@
 import path from "node:path";
-import { access } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import {
   assertAttachmentStorageLimit,
   createAttachmentFileHash,
   getAttachmentStorageUsage,
   inspectAttachmentUpload,
   moveAttachmentFile,
-  removeAttachmentFile
+  removeDeletedAttachmentFiles
 } from "./attachments.js";
 import { assertCurrentAuthSessionBoundary, type AuthSessionBoundaryScope } from "./auth-sessions.js";
 import { reserveBackupResourceIds } from "./backup-resource-owners.js";
@@ -110,8 +110,13 @@ export async function importNotionZip(
   if (blockCount > dataTransferResourceLimits.maxBlocks) {
     throw new ApiError(413, "NOTION_ZIP_TOO_LARGE", "The Notion ZIP contains too many blocks.");
   }
+  if (attachmentCount) {
+    const preflightUsage = await getAttachmentStorageUsage(user.id);
+    assertAttachmentStorageLimit(preflightUsage.bytes, BigInt(totalAssetBytes), preflightUsage.files, attachmentCount);
+  }
   const stagedAssets = new Map<string, string>();
   const prepared: { page: NotionPage; blocks: ImportBlock[] }[] = [];
+  let actualTotalAssetBytes = 0n;
   for (const page of pages) {
     const usage = emptyPageResourceUsage();
     const blocks = await mapPageBlocks(page.blocks, (source) => {
@@ -122,8 +127,14 @@ export async function importNotionZip(
     for (const asset of page.assets) {
       const filePath = path.join(stagingPath, asset.id);
       await extractNotionAsset(asset, filePath);
-      const info = await inspectAttachmentUpload(filePath, asset.name, asset.mimeType);
-      const block = makeBlock(asset.id, "ATTACHMENT", info.originalName, { attachment: { ...info, size: asset.size } });
+      const [info, fileStat] = await Promise.all([
+        inspectAttachmentUpload(filePath, asset.name, asset.mimeType),
+        stat(filePath)
+      ]);
+      actualTotalAssetBytes += BigInt(fileStat.size);
+      const block = makeBlock(asset.id, "ATTACHMENT", info.originalName, {
+        attachment: { ...info, size: fileStat.size }
+      });
       addPageBlockUsage(usage, { ...block, htmlCache: block.html });
       stagedAssets.set(asset.id, filePath);
       blocks.push(block);
@@ -141,7 +152,7 @@ export async function importNotionZip(
       await assertCapacity(client, user.id, pages.length, blockCount);
       if (attachmentCount) {
         const usage = await getAttachmentStorageUsage(user.id);
-        assertAttachmentStorageLimit(usage.bytes, BigInt(totalAssetBytes), usage.files, attachmentCount);
+        assertAttachmentStorageLimit(usage.bytes, actualTotalAssetBytes, usage.files, attachmentCount);
       }
       await reserveBackupResourceIds(client, user.id, "page", pages.map((page) => page.id));
       await reserveBackupResourceIds(client, user.id, "block", prepared.flatMap(({ blocks }) => blocks.map((block) => block.id)));
@@ -191,8 +202,8 @@ export async function importNotionZip(
     }
     throw error;
   } finally {
-    if (!keepAssets) {
-      for (const id of movedAssets) await removeAttachmentFile(user.id, id);
+    if (!keepAssets && movedAssets.length) {
+      await removeDeletedAttachmentFiles(user.id, movedAssets, scope.workspaceGeneration).catch(() => undefined);
     }
   }
 }

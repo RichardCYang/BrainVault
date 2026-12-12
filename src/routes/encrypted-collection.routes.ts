@@ -9,11 +9,12 @@ import { requireAuth, requireJsonRequestBody, requireRequestAuthScope } from "..
 import { validate } from "../middleware/validate.js";
 import { workspaceQueryRateLimit } from "../middleware/workspace-read-limits.js";
 import { requireUser } from "../utils/schemas.js";
-import { consumeMfaStepUpIfRequired } from "./mfa.routes.js";
+import { consumeMfaStepUpIfRequired, hasExistingMfaFactor } from "./mfa.routes.js";
 
 const maxCollections = 32;
 const maxRevision = 0xffffffff;
 const maxDocumentBytes = 512 * 1024 + 16; // Includes the AES-GCM tag.
+const writeGrantTtlMs = 30 * 60_000;
 const idSchema = z.uuidv4().refine((value) => value === value.toLowerCase());
 const paramsSchema = z.object({ id: idSchema });
 const revisionSchema = z.number().int().min(1).max(maxRevision);
@@ -71,18 +72,62 @@ function conflict() {
   return new ApiError(409, "ENCRYPTED_COLLECTION_CONFLICT", "The encrypted collection changed in another session");
 }
 
-// Authorizes writes within the same live account session after step-up. This
-// capability has no role in deriving or transporting the collection key.
-function writeGrant(ownerId: string, id: string, scope: AuthSessionBoundaryScope) {
+// Authorizes writes within the same live account session after step-up, with a
+// bounded TTL so locking a collection in the UI does not leave a 7-day grant.
+// This capability has no role in deriving or transporting the collection key.
+function writeGrantMac(
+  ownerId: string,
+  id: string,
+  scope: AuthSessionBoundaryScope,
+  issuedAtMs: bigint
+) {
   return createHmac("sha256", env.JWT_SECRET)
-    .update(JSON.stringify(["brainvault:encrypted-collection:write:v1", ownerId, id,
-      scope.sessionId, scope.authVersion, scope.workspaceGeneration]))
-    .digest();
+    .update(JSON.stringify([
+      "brainvault:encrypted-collection:write:v2",
+      ownerId,
+      id,
+      scope.sessionId,
+      scope.authVersion,
+      scope.workspaceGeneration,
+      issuedAtMs.toString()
+    ]))
+    .digest()
+    .subarray(0, 24);
+}
+
+function writeGrant(ownerId: string, id: string, scope: AuthSessionBoundaryScope, issuedAtMs = Date.now()) {
+  const timestamp = Buffer.alloc(8);
+  const tsBigInt = BigInt(Math.max(0, Math.trunc(issuedAtMs)));
+  timestamp.writeBigUInt64BE(tsBigInt, 0);
+  return Buffer.concat([timestamp, writeGrantMac(ownerId, id, scope, tsBigInt)]);
 }
 
 function assertWriteGrant(grant: string, ownerId: string, id: string, scope: AuthSessionBoundaryScope) {
-  if (!timingSafeEqual(Buffer.from(grant, "base64url"), writeGrant(ownerId, id, scope))) {
+  const decoded = Buffer.from(grant, "base64url");
+  if (decoded.length !== 32) {
     throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
+  }
+  const issuedAtBigInt = decoded.readBigUInt64BE(0);
+  const expectedMac = writeGrantMac(ownerId, id, scope, issuedAtBigInt);
+  if (!timingSafeEqual(decoded.subarray(8), expectedMac)) {
+    throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
+  }
+  const issuedAtMs = Number(issuedAtBigInt);
+  const ageMs = Date.now() - issuedAtMs;
+  if (!Number.isSafeInteger(issuedAtMs) || ageMs < -5_000 || ageMs > writeGrantTtlMs) {
+    throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
+  }
+}
+
+async function assertRecentAuthenticationIfNoMfa(req: Request, client: DbClient, ownerId: string) {
+  if (await hasExistingMfaFactor(client, ownerId)) return;
+  const age = Date.now() / 1000 - (req.auth?.authenticatedAt ?? 0);
+  if (age < 0 || age > 15 * 60 || !Number.isFinite(age)) {
+    throw new ApiError(
+      403,
+      "RECENT_LOGIN_REQUIRED",
+      "Sign in again to perform this action. Your current session is still active."
+    );
   }
 }
 
@@ -121,7 +166,6 @@ encryptedCollectionRouter.post("/", parseEncryptedJson, validate({ body: createS
   const { id, keySlots, document, stepUpToken } = req.body as z.infer<typeof createSchema>;
   const row = await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
-    await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-create", id);
     const existing = await readCollection(client, ownerId, id);
     const keySlotsJson = JSON.stringify(keySlots);
     if (existing) {
@@ -130,6 +174,8 @@ encryptedCollectionRouter.post("/", parseEncryptedJson, validate({ body: createS
         && existing.document_ciphertext.toString("base64url") === document.ciphertext) return existing;
       throw conflict();
     }
+    await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
+    await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-create", id);
     const usage = await client.queryOne<{ total: number }>(
       "SELECT COUNT(*) AS total FROM encrypted_collections WHERE owner_id = ?", [ownerId]
     );
@@ -157,6 +203,7 @@ encryptedCollectionRouter.post("/:id/open", parseEncryptedJson, validate({ param
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const current = await readCollection(client, ownerId, id);
     if (!current) throw notFound();
+    await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-open", id);
     return current;
   });
@@ -186,7 +233,7 @@ encryptedCollectionRouter.patch("/:id", parseEncryptedJson, validate({ params: p
     );
     return next;
   });
-  res.json({ revision: nextRevision });
+  res.json({ revision: nextRevision, grant: writeGrant(ownerId, id, scope).toString("base64url") });
 });
 
 encryptedCollectionRouter.delete("/:id", parseEncryptedJson, validate({ params: paramsSchema, body: mutationSchema }), async (req: Request, res: Response) => {
@@ -197,6 +244,7 @@ encryptedCollectionRouter.delete("/:id", parseEncryptedJson, validate({ params: 
   assertWriteGrant(grant, ownerId, id, scope);
   await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
+    await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     const row = await readCollection(client, ownerId, id);
     if (!row) return;
     if (row.revision !== revision) throw conflict();

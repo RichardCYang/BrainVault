@@ -1346,6 +1346,10 @@ function applyRenderedAiChatLinkPreview(citation, previewData, requestedUrl) {
   }
 }
 
+export function clearAiChatLinkPreviewCache() {
+  aiChatLinkPreviewCache.clear();
+}
+
 function getAiChatLinkPreviewRequest(url, fetchPreview) {
   const cached = aiChatLinkPreviewCache.get(url);
   if (cached) {

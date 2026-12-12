@@ -145,6 +145,7 @@ export async function preserveRecoveryGrantsForPages(
        FROM page_collection_memberships pcm
        INNER JOIN collection_shares cs ON cs.collection_id = pcm.collection_id
        WHERE pcm.page_id IN (${placeholders})
+         AND cs.permission IN ('WRITE', 'ADMIN')
        ORDER BY pcm.page_id ASC, cs.user_id ASC
        FOR UPDATE`,
       group

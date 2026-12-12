@@ -304,7 +304,7 @@ export async function createWorkspaceSnapshot(
   // disconnect. Different delegates cannot stage the same owner's files at once.
   const delegated = Boolean(actor && actor.userId !== userId);
   const activeOwners = kind === "MANUAL" || delegated ? activeSnapshotOwners.standard : activeSnapshotOwners.ownerSafety;
-  if (activeOwners.has(userId) || (delegated && activeSnapshotOwners.ownerSafety.has(userId))) {
+  if (activeSnapshotOwners.standard.has(userId) || activeSnapshotOwners.ownerSafety.has(userId)) {
     throw new ApiError(429, "DATA_EXPORT_IN_PROGRESS", "Another snapshot is already active for this workspace");
   }
   if (activeOwners.size > 0) {

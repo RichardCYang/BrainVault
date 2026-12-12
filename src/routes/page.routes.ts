@@ -1204,6 +1204,7 @@ type PageListAccessMetadataRow = {
   page_id: string;
   collection_id: string;
   collection_permission: CollectionSharePermission | null;
+  collection_archived?: number | boolean | null;
 };
 
 type PageListShareCountRow = {
@@ -1241,8 +1242,10 @@ async function buildPageListSummaries(
   // for the whole batch. The list WHERE clause already proves direct-page access,
   // so a non-owner without a collection grant is necessarily a direct editor.
   const accessRows = await client.query<PageListAccessMetadataRow>(
-    `SELECT pcm.page_id, pcm.collection_id, cs.permission AS collection_permission
+    `SELECT pcm.page_id, pcm.collection_id, cs.permission AS collection_permission,
+            COALESCE(col.is_archived, 0) AS collection_archived
      FROM page_collection_memberships pcm
+     LEFT JOIN pages col ON col.id = pcm.collection_id
      LEFT JOIN collection_shares cs
        ON cs.collection_id = pcm.collection_id AND cs.user_id = ?
      WHERE pcm.page_id IN (${placeholders})`,
@@ -1332,7 +1335,8 @@ async function buildPageListSummaries(
       scope = "PAGE";
     }
 
-    const page = toPage(row);
+    const effectiveRow = Boolean(accessMetadata?.collection_archived) ? { ...row, is_archived: 1 as const } : row;
+    const page = toPage(effectiveRow);
     if (scope === "PAGE") page.parentPageId = null;
     const shareCount = shareCountByPageId.get(row.id) ?? 0;
     const result = {
@@ -1458,6 +1462,15 @@ pageRouter.get("/", workspaceQueryRateLimit, validate({ query: listPagesQuerySch
     if (query.archived !== "all") {
       where.push("p.is_archived = ?");
       whereParams.push(query.archived ? 1 : 0);
+      if (!query.archived) {
+        where.push(
+          `NOT EXISTS (
+            SELECT 1 FROM page_collection_memberships pcm_arch
+            INNER JOIN pages col_arch ON col_arch.id = pcm_arch.collection_id
+            WHERE pcm_arch.page_id = p.id AND col_arch.is_archived = 1
+          )`
+        );
+      }
     }
 
     if (query.q) {
@@ -1547,6 +1560,9 @@ pageRouter.post("/", admitPageProjection, validate({ body: createPageSchema }), 
     const mutationHash = mutationId ? createMutationRequestHash(creation) : undefined;
     if (creation.isCollection && creation.parentPageId) {
       throw new ApiError(400, "INVALID_COLLECTION_PARENT", "A collection cannot have a parent page");
+    }
+    if (creation.isCollection && creation.initialMarkdown !== undefined) {
+      throw new ApiError(400, "COLLECTION_BLOCKS_UNSUPPORTED", "Collections cannot contain direct block content");
     }
 
     // Capture only the request-generation grant. Authorization remains
@@ -1757,7 +1773,13 @@ pageRouter.get("/:pageId/cover", validate({ params: idParamSchema }), async (req
     });
     if (!row?.cover_url?.startsWith("data:")) throw notFound("Page cover");
 
-    const { mimeType, bytes } = inspectCustomCoverDataUrl(row.cover_url);
+    let inspectedCover: ReturnType<typeof inspectCustomCoverDataUrl>;
+    try {
+      inspectedCover = inspectCustomCoverDataUrl(row.cover_url);
+    } catch {
+      throw new ApiError(409, "INVALID_PAGE_COVER", "Stored page cover failed integrity verification");
+    }
+    const { mimeType, bytes } = inspectedCover;
     const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
     res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
     res.setHeader("ETag", etag);
@@ -2287,6 +2309,16 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
             "This page was changed in another session. Your local edits were not overwritten."
           );
         }
+      } else if (
+        Number(existingPage.edit_version ?? 1) !== expectedVersion ||
+        (mutationExpectedContentVersion !== undefined &&
+          Number(existingPage.content_version ?? 1) !== mutationExpectedContentVersion)
+      ) {
+        throw new ApiError(
+          409,
+          "PAGE_EDIT_CONFLICT",
+          "This page was changed in another session. Your local edits were not overwritten."
+        );
       }
       if (updates.parentPageId !== undefined && lockedRows) {
         const destinationCollectionId = existingPage.is_collection

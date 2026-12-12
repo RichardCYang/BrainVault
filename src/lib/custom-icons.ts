@@ -196,11 +196,16 @@ export async function publishCustomIconForPage(
     if (!page || page.owner_id !== safeUserId) {
       throw new ApiError(404, "PAGE_NOT_FOUND", "Page not found");
     }
-    const icon = await client.queryOne<{ id: string }>(
-      "SELECT id FROM custom_icons WHERE user_id = ? AND file_path = ?",
-      [safeUserId, publicPath]
-    );
-    if (!icon) throw new ApiError(404, "CUSTOM_ICON_NOT_FOUND", "Custom icon not found");
+    const filePath = getCustomIconFilePath(publicPath);
+    const hasFile = filePath
+      ? Boolean(
+          (await lstat(filePath).catch((error) => {
+            if (isDefinitivePathAbsenceError(error)) return null;
+            throw error;
+          }))?.isFile()
+        )
+      : false;
+    if (!hasFile) throw new ApiError(404, "CUSTOM_ICON_NOT_FOUND", "Custom icon not found");
 
     await client.execute(
       `INSERT INTO custom_icon_page_publications (page_id, owner_id, file_path)

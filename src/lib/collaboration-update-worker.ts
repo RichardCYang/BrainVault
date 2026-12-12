@@ -84,7 +84,11 @@ type CollaborationUpdateValidationSuccess = {
   changed: boolean;
   /** Blocks a merge repair added to hold text a limit would have cut off. */
   relocatedBlocks: number;
-  workspaceChange: { contentDelta: number; addedBlockIds: string[] } | null;
+  workspaceChange: {
+    contentDelta: number;
+    addedBlockIds: string[];
+    addedAttachmentBlockIds?: string[];
+  } | null;
   newAccordionImages: string[];
   materialization: CollaborationMaterialization | null;
 };
@@ -213,13 +217,27 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
     if (materialization && !request.includeMaterialization) {
       assertCollaborationRenderedPageResourceBudget(materialization);
       const prior = materializeCollaborationUpdates([request.currentState]);
-      const previous = new Map(prior.blocks.map((block) => [block.id, block.metadata]));
+      const previous = new Map(prior.blocks.map((block) => [block.id, block]));
+      const addedAttachmentBlockIds: string[] = [];
+      for (const block of materialization.blocks) {
+        const previousBlock = previous.get(block.id);
+        if (previousBlock && (previousBlock.type === "ATTACHMENT") !== (block.type === "ATTACHMENT")) {
+          throw new CollaborationDocumentError(
+            "ATTACHMENT_TYPE_IMMUTABLE",
+            "Attachment blocks cannot be converted to or from another block type"
+          );
+        }
+        if (!previousBlock && block.type === "ATTACHMENT") {
+          addedAttachmentBlockIds.push(block.id);
+        }
+      }
       workspaceChange = {
         contentDelta: documentStorageBytes(materialization) - documentStorageBytes(prior),
-        addedBlockIds: materialization.blocks.filter((block) => !previous.has(block.id)).map((block) => block.id)
+        addedBlockIds: materialization.blocks.filter((block) => !previous.has(block.id)).map((block) => block.id),
+        ...(addedAttachmentBlockIds.length ? { addedAttachmentBlockIds } : {})
       };
       for (const block of materialization.blocks) {
-        for (const image of changedAccordionImages(block.type, block.metadata, previous.get(block.id))) {
+        for (const image of changedAccordionImages(block.type, block.metadata, previous.get(block.id)?.metadata)) {
           if (/^image:data:/i.test(image)) throw new CollaborationDocumentError("INVALID_COLLABORATION_DOCUMENT", "Upload the accordion icon before using it");
           images.add(image);
         }

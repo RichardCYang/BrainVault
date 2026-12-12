@@ -26,6 +26,21 @@ export async function acquireApplicationInstanceLease(
   const connection = await createDedicatedDbConnection();
   const lockName = applicationInstanceLockName();
   let acquired = false;
+  let released = false;
+  let leaseLost = false;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+  const notifyLeaseLost = (error: unknown) => {
+    if (released || leaseLost) return;
+    leaseLost = true;
+    if (heartbeat) clearInterval(heartbeat);
+    options.onLeaseLost(error);
+  };
+  // A standalone MariaDB connection emits "error" on unexpected disconnects.
+  // Always keep a listener attached so Node never crashes with ERR_UNHANDLED_ERROR.
+  connection.on("error", (error) => {
+    if (acquired) notifyLeaseLost(error);
+  });
 
   try {
     const rows = await connection.query("SELECT GET_LOCK(?, 0) AS acquired", [lockName]);
@@ -38,10 +53,8 @@ export async function acquireApplicationInstanceLease(
       );
     }
 
-    let released = false;
-    let leaseLost = false;
     let heartbeatInFlight = false;
-    const heartbeat = setInterval(() => {
+    heartbeat = setInterval(() => {
       if (released || leaseLost || heartbeatInFlight) return;
       heartbeatInFlight = true;
       void connection.query("SELECT IS_USED_LOCK(?) = CONNECTION_ID() AS application_instance_lease_heartbeat", [lockName])
@@ -49,10 +62,7 @@ export async function acquireApplicationInstanceLease(
           if (Number(rows[0]?.application_instance_lease_heartbeat) !== 1) throw new Error("Application instance lease lost");
         })
         .catch((error) => {
-          if (released || leaseLost) return;
-          leaseLost = true;
-          clearInterval(heartbeat);
-          options.onLeaseLost(error);
+          notifyLeaseLost(error);
         })
         .finally(() => {
           heartbeatInFlight = false;
@@ -65,7 +75,7 @@ export async function acquireApplicationInstanceLease(
       async release() {
         if (released) return;
         released = true;
-        clearInterval(heartbeat);
+        if (heartbeat) clearInterval(heartbeat);
         try {
           await connection.query("SELECT RELEASE_LOCK(?) AS released", [lockName]);
         } finally {
@@ -74,6 +84,8 @@ export async function acquireApplicationInstanceLease(
       }
     };
   } catch (error) {
+    released = true;
+    if (heartbeat) clearInterval(heartbeat);
     if (acquired) {
       await connection.query("SELECT RELEASE_LOCK(?) AS released", [lockName]).catch(() => undefined);
     }

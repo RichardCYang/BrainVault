@@ -7,6 +7,7 @@ import { maxPageHierarchyDepth } from "../utils/hierarchy.js";
 import { ApiError } from "./http.js";
 import { createId } from "./id.js";
 import { sanitizeRenderedHtml } from "./markdown.js";
+import { dataTransferResourceLimits } from "./data-transfer-limits.js";
 import { pageResourceLimits } from "./page-resource-limits.js";
 import { copyZipEntryToFile, readZipDirectory, readZipEntryBuffer, type ZipReadEntry } from "./zip.js";
 
@@ -281,19 +282,31 @@ function rewriteHtml(nodes: HtmlNode[], resolve: ResolveReference) {
   return changed;
 }
 
+type BlockBudget = { totalBlocks: number };
+
 function fitsBlock(value: string) {
   return value.length <= maxBlockLength && Buffer.byteLength(value) <= maxBlockBytes;
 }
 
-function addBlock(page: NotionPage, value: string) {
+function reserveArchiveBlockSlot(page: NotionPage, budget: BlockBudget) {
+  if (page.blocks.length + page.assets.length >= pageResourceLimits.maxBlocks) {
+    tooLarge(`Page ${page.title} exceeds BrainVault's per-page block limit.`);
+  }
+  if (++budget.totalBlocks > dataTransferResourceLimits.maxBlocks) {
+    tooLarge("The Notion ZIP contains too many blocks.");
+  }
+}
+
+function addBlock(page: NotionPage, value: string, budget: BlockBudget) {
   if (!value.trim()) return;
   if (!fitsBlock(value)) tooLarge(`A block in ${page.title} exceeds BrainVault's block size limit.`);
+  reserveArchiveBlockSlot(page, budget);
   page.blocks.push(value);
 }
 
-function addHtmlBlock(page: NotionPage, html: string) {
+function addHtmlBlock(page: NotionPage, html: string, budget: BlockBudget) {
   const safe = sanitizeRenderedHtml(html).trim();
-  if (safe) addBlock(page, `<div>${safe.replaceAll("\n", "&#10;")}</div>`);
+  if (safe) addBlock(page, `<div>${safe.replaceAll("\n", "&#10;")}</div>`, budget);
 }
 
 const notionSafeInlineHtmlTags = new Set([
@@ -327,7 +340,9 @@ function hasActiveRawHtml(content: string) {
   return /<\s*(?:script|style|iframe|object|embed|form|meta|link|base)\b|on[a-z]+\s*=|javascript:/i.test(content);
 }
 
-function importMarkdown(page: NotionPage, source: string, resolve: ResolveReference, hasNotionId: boolean) {
+function importMarkdown(
+  page: NotionPage, source: string, resolve: ResolveReference, hasNotionId: boolean, budget: BlockBudget
+) {
   const environment: { references?: object } = {};
   const tokens = markdown.parse(source, environment);
   const lines = source.split("\n");
@@ -361,12 +376,12 @@ function importMarkdown(page: NotionPage, source: string, resolve: ResolveRefere
     const rendered = rewritten || !raw || /<input type="checkbox"/.test(html)
       || (environment.references && /<(?:a|img)\b/.test(html))
       || containsActiveHtml;
-    if (rendered) addHtmlBlock(page, DomUtils.getOuterHTML(nodes));
-    else addBlock(page, raw);
+    if (rendered) addHtmlBlock(page, DomUtils.getOuterHTML(nodes), budget);
+    else addBlock(page, raw, budget);
   }
 }
 
-function importHtml(page: NotionPage, source: string, resolve: ResolveReference) {
+function importHtml(page: NotionPage, source: string, resolve: ResolveReference, budget: BlockBudget) {
   const html = parseHtml(source);
   const body = DomUtils.findOne((node) => node.name === "body", html.children);
   const content = DomUtils.findOne((node) => /(?:^|\s)page-body(?:\s|$)/.test(node.attribs.class ?? ""), body?.children ?? html.children);
@@ -378,7 +393,7 @@ function importHtml(page: NotionPage, source: string, resolve: ResolveReference)
     ? header.children.filter((node) => node !== heading) : [];
   const nodes = content ? [...headerContents, ...content.children] : (body?.children ?? html.children);
   rewriteHtml(nodes, resolve);
-  for (const node of nodes) addHtmlBlock(page, DomUtils.getOuterHTML(node));
+  for (const node of nodes) addHtmlBlock(page, DomUtils.getOuterHTML(node), budget);
 }
 
 function readCsvRows(source: string, onRow: (cells: string[]) => void) {
@@ -405,7 +420,7 @@ function readCsvRows(source: string, onRow: (cells: string[]) => void) {
   if (value || closed || cells.length) onRow([...cells, value]);
 }
 
-function importCsv(page: NotionPage, source: string) {
+function importCsv(page: NotionPage, source: string, budget: BlockBudget) {
   let header = "";
   let rows = "";
   const table = (body: string) =>
@@ -415,18 +430,23 @@ function importCsv(page: NotionPage, source: string) {
   readCsvRows(source, (cells) => {
     if (!header) { header = row(cells, "th"); return; }
     const next = row(cells, "td");
-    if (rows && !fitsBlock(table(rows + next))) { addBlock(page, table(rows)); rows = ""; }
+    if (rows && !fitsBlock(table(rows + next))) { addBlock(page, table(rows), budget); rows = ""; }
     if (!fitsBlock(table(next))) tooLarge(`A CSV row in ${page.title} exceeds BrainVault's block size limit.`);
     rows += next;
   });
-  if (header) addBlock(page, table(rows));
+  if (header) addBlock(page, table(rows), budget);
 }
 
 async function applySitemap(
-  files: Map<string, ArchiveFile>, byName: Map<string, Document>, byPageId: Map<string, NotionPage>
+  files: Map<string, ArchiveFile>,
+  knownPaths: ReadonlySet<string>,
+  byName: Map<string, Document>,
+  byPageId: Map<string, NotionPage>,
+  chargeSourceBytes: (file: ArchiveFile) => void
 ) {
   for (const file of files.values()) {
-    if (!isSitemap(file.name) || file.entry.uncompressedSize > BigInt(maxDocumentBytes)) continue;
+    if (!isSitemap(file.name)) continue;
+    chargeSourceBytes(file);
     const document = parseHtml(await readDocument(file));
     const visit = (nodes: HtmlNode[], parent: NotionPage | null) => {
       for (const node of nodes) {
@@ -434,7 +454,7 @@ async function applySitemap(
         let subpageParent = parent;
         if (node.name === "li") {
           const link = node.children.find((child) => child.type === "tag" && child.name === "a");
-          const target = link?.type === "tag" && resolveArchivePath(file.name, link.attribs.href ?? "", new Set(files.keys()));
+          const target = link?.type === "tag" && resolveArchivePath(file.name, link.attribs.href ?? "", knownPaths);
           const page = target ? byName.get(target)?.page : undefined;
           if (page && parent && !page.parentId) {
             let ancestor: NotionPage | undefined = parent;
@@ -473,7 +493,14 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
     doc.page.parentId = nearestPage(path.dirname(doc.stem), byStem)?.page.id ?? null;
   }
   const byPageId = new Map(documents.map(({ page }) => [page.id, page]));
-  await applySitemap(files, byName, byPageId);
+  let totalSourceBytes = 0n;
+  const chargeSourceBytes = (file: ArchiveFile) => {
+    totalSourceBytes += file.entry.uncompressedSize;
+    if (file.entry.uncompressedSize > BigInt(maxDocumentBytes) || totalSourceBytes > BigInt(maxTotalDocumentBytes)) {
+      tooLarge(`The document content exceeds the import limit: ${path.basename(file.name)}.`);
+    }
+  };
+  await applySitemap(files, knownPaths, byName, byPageId, chargeSourceBytes);
   const depthByPage = new Map<string, number>();
   const depthOf = (page: NotionPage) => {
     let depth = 0;
@@ -486,7 +513,7 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
   };
   for (const { page } of documents) depthOf(page);
   documents.sort((left, right) => depthByPage.get(left.page.id)! - depthByPage.get(right.page.id)!);
-  let totalSourceBytes = 0n;
+  const budget: BlockBudget = { totalBlocks: 0 };
   let totalAssetBytes = 0;
   let attachmentCount = 0;
   const claimedFiles = new Set<string>();
@@ -498,9 +525,14 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
     if (existing) return existing;
     const size = Number(file.entry.uncompressedSize);
     totalAssetBytes += size;
-    if (size > maxAttachmentBytes || totalAssetBytes > notionZipMaxBytes || ++attachmentCount > maxEntries) {
+    if (
+      size > maxAttachmentBytes ||
+      totalAssetBytes > notionZipMaxBytes ||
+      ++attachmentCount > dataTransferResourceLimits.maxAttachments
+    ) {
       tooLarge(`Attachment limit exceeded while importing ${path.basename(file.name)}.`);
     }
+    reserveArchiveBlockSlot(page, budget);
     const asset = {
       id: createId("blk"), file, name: path.basename(file.name), size,
       mimeType: imageTypes.get(path.extname(file.name).toLowerCase()) ?? "application/octet-stream"
@@ -511,10 +543,7 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
     return asset;
   };
   for (const { page, file } of documents) {
-    totalSourceBytes += file.entry.uncompressedSize;
-    if (file.entry.uncompressedSize > BigInt(maxDocumentBytes) || totalSourceBytes > BigInt(maxTotalDocumentBytes)) {
-      tooLarge(`The document content exceeds the import limit: ${path.basename(file.name)}.`);
-    }
+    chargeSourceBytes(file);
     const resolve: ResolveReference = (value, image) => {
       const trimmed = value.trim();
       if (!trimmed || trimmed.startsWith("#")) return trimmed || undefined;
@@ -546,9 +575,9 @@ export async function planNotionImport(zipPath: string, temporaryFile: () => str
     };
     const source = await readDocument(file);
     const extension = path.extname(file.name).toLowerCase();
-    if (extension === ".csv") importCsv(page, source);
-    else if (extension === ".md") importMarkdown(page, source, resolve, Boolean(notionDocumentId(file.name)));
-    else importHtml(page, source, resolve);
+    if (extension === ".csv") importCsv(page, source, budget);
+    else if (extension === ".md") importMarkdown(page, source, resolve, Boolean(notionDocumentId(file.name)), budget);
+    else importHtml(page, source, resolve, budget);
   }
   const uniqueStrippedStems = new Map<string, Document>();
   for (const [stem, doc] of byStemWithoutId) {

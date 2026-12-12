@@ -9,6 +9,22 @@ import {
 } from "./database-url.js";
 import { ensureSchema } from "./schema.js";
 
+function redactBootstrapSqlError(error: unknown) {
+  if (!(error instanceof Error)) return error;
+  const redactedMessage = error.message.replace(/IDENTIFIED\s+BY\s+'(?:''|[^'])*'/gi, "IDENTIFIED BY '[REDACTED]'");
+  const hasSqlProperty = "sql" in error;
+  if (redactedMessage === error.message && !hasSqlProperty) return error;
+  const sanitized = new Error(redactedMessage);
+  sanitized.name = error.name;
+  sanitized.stack = error.stack?.replace(/IDENTIFIED\s+BY\s+'(?:''|[^'])*'/gi, "IDENTIFIED BY '[REDACTED]'");
+  for (const key of ["code", "errno", "sqlState"] as const) {
+    if (key in error) {
+      (sanitized as unknown as Record<string, unknown>)[key] = (error as unknown as Record<string, unknown>)[key];
+    }
+  }
+  return sanitized;
+}
+
 async function closePool(pool: Pool | undefined) {
   if (pool) {
     await pool.end().catch(() => undefined);
@@ -62,6 +78,8 @@ async function ensureDatabase() {
       database: target.database!,
       createdUserOrGrants: usingAdminUrl
     };
+  } catch (error) {
+    throw redactBootstrapSqlError(error);
   } finally {
     await closePool(targetPool);
     await closePool(bootstrapPool);

@@ -143,8 +143,19 @@ async function start() {
     await collaborationHub.close().catch((error) => {
       console.error("Failed to close collaboration server", error);
     });
+    if (signal === "LEASE_LOST") {
+      server.closeIdleConnections?.();
+    }
     await new Promise<void>((resolve) => {
+      const closeDeadline = signal === "LEASE_LOST"
+        ? setTimeout(() => {
+          server.closeAllConnections?.();
+          resolve();
+        }, 10_000)
+        : null;
+      closeDeadline?.unref?.();
       server.close((error) => {
+        if (closeDeadline) clearTimeout(closeDeadline);
         if (error) console.error("Failed to close BrainVault network server", error);
         resolve();
       });
@@ -154,7 +165,7 @@ async function start() {
     });
     applicationInstanceLease = null;
     await closeDb().catch((error) => console.error("Failed to close MariaDB pool", error));
-    process.exit(0);
+    process.exit(signal === "LEASE_LOST" ? 1 : 0);
   }
 
   requestGracefulShutdown = (signal: string) => {

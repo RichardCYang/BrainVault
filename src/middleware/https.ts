@@ -10,10 +10,15 @@ export type HttpsEnforcementOptions = {
 };
 
 export function buildHttpsRedirectUrl(publicOrigin: string, originalUrl: string) {
-  const source = new URL(originalUrl || "/", "http://brainvault.internal");
   const target = new URL(publicOrigin);
-  target.pathname = source.pathname;
-  target.search = source.search;
+  try {
+    const source = new URL(originalUrl || "/", "http://brainvault.internal");
+    target.pathname = source.pathname;
+    target.search = source.search;
+  } catch {
+    target.pathname = "/";
+    target.search = "";
+  }
   target.hash = "";
   return target.toString();
 }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { env } from "../config/env.js";
+import { ApiError } from "../lib/http.js";
 import { limitUploadIdleTime } from "../lib/stream-idle-timeout.js";
 import {
   AttachmentUploadAdmissionGate,
@@ -62,6 +63,9 @@ const attachmentUploadAdmissionLeases = new WeakMap<Response, AttachmentUploadAd
 export function beginAttachmentUploadProcessing(res: Response) {
   const lease = attachmentUploadAdmissionLeases.get(res);
   if (!lease || !lease.beginProcessing()) {
+    if (res.closed || res.destroyed) {
+      throw new ApiError(400, "REQUEST_ABORTED", "Attachment upload connection closed before processing started");
+    }
     throw new Error("Attachment upload admission lease is unavailable");
   }
 
@@ -71,6 +75,9 @@ export function beginAttachmentUploadProcessing(res: Response) {
 }
 
 export function attachmentUploadConcurrencyLimit(req: Request, res: Response, next: NextFunction) {
+  if (req.aborted || req.socket?.destroyed === true || res.closed || res.destroyed || res.writableEnded) {
+    return;
+  }
   const principal = attachmentUploadKey(req);
   const admission = attachmentUploadAdmissionGate.tryAcquire(principal);
   if (!admission.accepted) {

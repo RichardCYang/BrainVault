@@ -9,6 +9,26 @@ import {
   quoteString
 } from "../src/lib/database-url.js";
 
+const knownInsecureDatabasePasswords = new Set(
+  ["brainvault_password", "generated_database_password", "password", "change-me", "changeme"]
+);
+
+function redactInitSqlError(error: unknown) {
+  if (!(error instanceof Error)) return error;
+  const redactedMessage = error.message.replace(/IDENTIFIED\s+BY\s+'(?:''|[^'])*'/gi, "IDENTIFIED BY '[REDACTED]'");
+  const hasSqlProperty = "sql" in error;
+  if (redactedMessage === error.message && !hasSqlProperty) return error;
+  const sanitized = new Error(redactedMessage);
+  sanitized.name = error.name;
+  sanitized.stack = error.stack?.replace(/IDENTIFIED\s+BY\s+'(?:''|[^'])*'/gi, "IDENTIFIED BY '[REDACTED]'");
+  for (const key of ["code", "errno", "sqlState"] as const) {
+    if (key in error) {
+      (sanitized as unknown as Record<string, unknown>)[key] = (error as unknown as Record<string, unknown>)[key];
+    }
+  }
+  return sanitized;
+}
+
 async function closePool(pool: Pool | undefined) {
   if (pool) {
     await pool.end().catch(() => undefined);
@@ -31,6 +51,9 @@ async function main() {
     assertSecureDatabaseTransport(process.env.MARIADB_ADMIN_URL, { production, name: "MARIADB_ADMIN_URL" });
   }
   const target = parseDatabaseUrl(databaseUrl, { requireDatabase: true });
+  if (!target.password.trim() || knownInsecureDatabasePasswords.has(target.password.trim().toLowerCase())) {
+    throw new Error("DATABASE_URL must include a strong, non-placeholder database password");
+  }
   const admin = parseDatabaseUrl(process.env.MARIADB_ADMIN_URL ?? databaseUrl, { requireDatabase: false });
   const usingAdminUrl = Boolean(process.env.MARIADB_ADMIN_URL);
 
@@ -77,7 +100,7 @@ async function main() {
     console.error("MariaDB initialization failed.");
     console.error("Make sure a MariaDB server is running and DATABASE_URL points to it.");
     console.error("If the database/user does not exist yet, set MARIADB_ADMIN_URL to an admin account and rerun npm run db:init.");
-    throw error;
+    throw redactInitSqlError(error);
   } finally {
     await closePool(targetPool);
     await closePool(adminPool);
@@ -85,6 +108,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(redactInitSqlError(error));
   process.exitCode = 1;
 });
