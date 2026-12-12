@@ -85,6 +85,7 @@ import {
   consumeMfaStepUpIfRequired,
   createMfaLoginSession,
   getMfaMethods,
+  hasExistingMfaFactor,
   mfaRouter
 } from "./mfa.routes.js";
 import { passkeyLoginRouter } from "./passkey-login.routes.js";
@@ -102,12 +103,12 @@ const registerSchema = z.object({
   password: newPasswordSchema,
   name: displayLabelSchema(80).optional(),
   preferredLanguage: preferredLanguageSchema.optional()
-});
+}).strict();
 
 const loginSchema = z.object({
   username: usernameSchema,
   password: passwordInputSchema(1)
-});
+}).strict();
 
 const profileSchema = z
   .object({
@@ -118,9 +119,14 @@ const profileSchema = z
     theme: profileThemeSchema.optional(),
     defaultPageMode: defaultPageModeSchema.optional()
   })
+  .strict()
   .refine((value) => Object.values(value).some((item) => item !== undefined), {
     message: "At least one profile field is required"
   });
+
+const authSessionParamsSchema = z.object({
+  sessionId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+}).strict();
 
 const loginHistoryQuerySchema = z.object({
   months: z.coerce.number().int().min(1).max(maxLoginHistoryMonths).default(defaultLoginHistoryMonths)
@@ -137,18 +143,18 @@ const totpIpBlockPolicySchema = z.object({
   enabled: z.boolean(),
   maxAttempts: z.coerce.number().int().min(minTotpIpBlockThreshold).max(maxTotpIpBlockThreshold),
   stepUpToken: mfaStepUpTokenSchema.optional()
-});
+}).strict();
 
 const totpIpBlockParamsSchema = z.object({
   ipAddress: z.string().trim().min(2).max(64)
     .transform((value) => normalizeTotpBlockIpAddress(value))
     .refine((value) => value !== "unknown", "Invalid IP address")
-});
+}).strict();
 
 const totpIpUnblockSchema = z.object({
   currentPassword: passwordInputSchema(1),
   stepUpToken: mfaStepUpTokenSchema.optional()
-});
+}).strict();
 
 const countryLoginPolicySchema = z
   .object({
@@ -161,6 +167,7 @@ const countryLoginPolicySchema = z
         .refine((value) => Boolean(normalizeIsoCountryCode(value)), "Invalid ISO country code")
     ).max(249)
   })
+  .strict()
   .superRefine((value, context) => {
     if (new Set(value.countries).size !== value.countries.length) {
       context.addIssue({
@@ -181,13 +188,13 @@ const countryLoginPolicySchema = z
 const navigationPreferenceSchema = z.object({
   pageId: z.string().min(1).max(64),
   collapsed: z.boolean()
-});
+}).strict();
 
 const navigationOrderMaxPageIds = 4_096;
 
 const navigationOrderSchema = z.object({
   pageIds: z.array(z.string().min(1).max(64)).min(1).max(navigationOrderMaxPageIds)
-}).superRefine((value, context) => {
+}).strict().superRefine((value, context) => {
   if (new Set(value.pageIds).size !== value.pageIds.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -203,6 +210,7 @@ const passwordSchema = z
     newPassword: newPasswordSchema,
     stepUpToken: mfaStepUpTokenSchema.optional()
   })
+  .strict()
   .refine((value) => value.currentPassword !== value.newPassword, {
     path: ["newPassword"],
     message: "New password must differ from the current password"
@@ -424,6 +432,9 @@ authRouter.post(
   loginLockoutRecoveryRateLimit,
   async (req, res, next) => {
     try {
+      if (typeof req.body !== "object" || req.body === null || Array.isArray(req.body)) {
+        throw new ApiError(400, "VALIDATION_ERROR", "Expected a JSON object body");
+      }
       if (req.auth !== undefined) {
         const authAgeSeconds = Date.now() / 1000 - (req.auth.authenticatedAt ?? 0);
         if (!Number.isFinite(authAgeSeconds) || authAgeSeconds < 0 || authAgeSeconds > 15 * 60) {
@@ -719,7 +730,7 @@ authRouter.get("/sessions", requireAuth, async (req, res, next) => {
   }
 });
 
-authRouter.delete("/sessions/:sessionId", requireAuth, (req, res, next) => {
+authRouter.delete("/sessions/:sessionId", requireAuth, validate({ params: authSessionParamsSchema }), (req, res, next) => {
   if (req.auth?.sessionId && req.params.sessionId === req.auth.sessionId) {
     next();
     return;
@@ -796,6 +807,24 @@ authRouter.get("/totp-ip-block-policy", requireAuth, async (req, res, next) => {
   }
 });
 
+async function precheckReauthenticationPassword(
+  userId: string,
+  currentPassword: string,
+  stepUpToken: string | undefined
+) {
+  const user = await db.queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]);
+  if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
+  if ((await hasExistingMfaFactor(db, userId)) && !stepUpToken) {
+    throw new ApiError(
+      403,
+      "MFA_STEP_UP_REQUIRED",
+      "Verify an existing two-step verification method before making this security change"
+    );
+  }
+  const matches = await verifyPassword(currentPassword, user.password_hash);
+  return { snapshotHash: user.password_hash, matches };
+}
+
 authRouter.put(
   "/totp-ip-block-policy",
   requireAuth,
@@ -808,8 +837,9 @@ authRouter.put(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, enabled, maxAttempts, stepUpToken } = req.body as z.infer<typeof totpIpBlockPolicySchema>;
+      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
 
-      const updatedUser = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
         const user = await client.queryOne<UserRow>(
           "SELECT * FROM users WHERE id = ? FOR UPDATE",
@@ -817,10 +847,21 @@ authRouter.put(
         );
         if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
         assertAuthenticationVersion(user, expectedAuthVersion);
-        if (!(await verifyPassword(currentPassword, user.password_hash))) {
-          throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
-        }
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "totp-ip-policy");
+        const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
+        const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision === "LOCKED") {
+          return {
+            ok: false as const,
+            error: new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.")
+          };
+        }
+        if (!passwordMatches || loginDecision !== "ALLOWED") {
+          return {
+            ok: false as const,
+            error: new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect")
+          };
+        }
 
         const authVersion = normalizeAuthVersion(user.auth_version) + 1;
         await client.execute(
@@ -838,12 +879,17 @@ authRouter.put(
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
         return {
-          ...user,
-          totp_ip_block_enabled: enabled ? 1 : 0,
-          totp_ip_block_threshold: maxAttempts,
-          auth_version: authVersion
+          ok: true as const,
+          updatedUser: {
+            ...user,
+            totp_ip_block_enabled: enabled ? 1 : 0,
+            totp_ip_block_threshold: maxAttempts,
+            auth_version: authVersion
+          }
         };
       });
+      if (!outcome.ok) throw outcome.error;
+      const { updatedUser } = outcome;
 
       disconnectUserCollaborators(updatedUser.id, "TOTP IP blocking policy changed");
       const token = signAuthToken({
@@ -891,8 +937,9 @@ authRouter.delete(
       const expectedAuthVersion = authScope.authVersion;
       const { ipAddress } = req.params as z.infer<typeof totpIpBlockParamsSchema>;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof totpIpUnblockSchema>;
+      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
 
-      await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
         const user = await client.queryOne<UserRow>(
           "SELECT * FROM users WHERE id = ? FOR UPDATE",
@@ -900,10 +947,21 @@ authRouter.delete(
         );
         if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
         assertAuthenticationVersion(user, expectedAuthVersion);
-        if (!(await verifyPassword(currentPassword, user.password_hash))) {
-          throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
-        }
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "totp-ip-unblock", ipAddress);
+        const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
+        const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision === "LOCKED") {
+          return {
+            ok: false as const,
+            error: new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.")
+          };
+        }
+        if (!passwordMatches || loginDecision !== "ALLOWED") {
+          return {
+            ok: false as const,
+            error: new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect")
+          };
+        }
 
         const deleted = await client.execute<{ affectedRows: number }>(
           "DELETE FROM user_totp_ip_blocks WHERE user_id = ? AND ip_address = ?",
@@ -916,7 +974,9 @@ authRouter.delete(
           "DELETE FROM user_totp_ip_failures WHERE user_id = ? AND ip_address = ?",
           [user.id, ipAddress]
         );
+        return { ok: true as const };
       });
+      if (!outcome.ok) throw outcome.error;
 
       res.setHeader("Cache-Control", "private, no-store");
       res.json({ ok: true, ipAddress });
@@ -969,11 +1029,12 @@ authRouter.put(
           .filter((country): country is NonNullable<ReturnType<typeof normalizeIsoCountryCode>> => Boolean(country))
       )].sort();
       const sourceIp = getClientIpAddress(req);
+      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
       const location = mode === "OFF"
         ? { ipAddress: sourceIp, countryCode: null, resolved: false }
         : await assertPolicyAllowsCurrentLocation(mode, countries, sourceIp);
 
-      const updatedUser = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
         const user = await client.queryOne<UserRow>(
           "SELECT * FROM users WHERE id = ? FOR UPDATE",
@@ -981,10 +1042,21 @@ authRouter.put(
         );
         if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
         assertAuthenticationVersion(user, expectedAuthVersion);
-        if (!(await verifyPassword(currentPassword, user.password_hash))) {
-          throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
-        }
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "country-policy");
+        const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
+        const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision === "LOCKED") {
+          return {
+            ok: false as const,
+            error: new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.")
+          };
+        }
+        if (!passwordMatches || loginDecision !== "ALLOWED") {
+          return {
+            ok: false as const,
+            error: new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect")
+          };
+        }
 
         const authVersion = normalizeAuthVersion(user.auth_version) + 1;
         await client.execute(
@@ -1003,8 +1075,10 @@ authRouter.put(
         await client.execute("DELETE FROM webauthn_challenges WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
-        return { ...user, country_login_mode: mode, auth_version: authVersion };
+        return { ok: true as const, updatedUser: { ...user, country_login_mode: mode, auth_version: authVersion } };
       });
+      if (!outcome.ok) throw outcome.error;
+      const { updatedUser } = outcome;
 
       disconnectUserCollaborators(updatedUser.id, "Country login access policy changed");
       const token = signAuthToken({
@@ -1092,8 +1166,14 @@ authRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, newPassword, stepUpToken } = req.body as z.infer<typeof passwordSchema>;
-      const passwordHash = await hashPassword(newPassword);
-      const updatedUser = await transaction(async (client) => {
+      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
+      const sameAsCurrent = precheck.matches
+        ? await verifyPassword(newPassword, precheck.snapshotHash)
+        : false;
+      const passwordHash = precheck.matches && !sameAsCurrent
+        ? await hashPassword(newPassword)
+        : null;
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
         const user = await client.queryOne<UserRow>(
           "SELECT * FROM users WHERE id = ? FOR UPDATE",
@@ -1101,14 +1181,24 @@ authRouter.post(
         );
         if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
         assertAuthenticationVersion(user, expectedAuthVersion);
-        if (!(await verifyPassword(currentPassword, user.password_hash))) {
-          throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
+        await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "password-change");
+        const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
+        const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision === "LOCKED") {
+          return {
+            ok: false as const,
+            error: new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.")
+          };
         }
-        if (await verifyPassword(newPassword, user.password_hash)) {
+        if (!passwordMatches || loginDecision !== "ALLOWED") {
+          return {
+            ok: false as const,
+            error: new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect")
+          };
+        }
+        if (sameAsCurrent || !passwordHash) {
           throw new ApiError(400, "NEW_PASSWORD_SAME", "New password must differ from the current password");
         }
-
-        await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "password-change");
 
         const authVersion = normalizeAuthVersion(user.auth_version) + 1;
         await client.execute(
@@ -1123,8 +1213,12 @@ authRouter.post(
         // authenticator so a credential added before the rotation cannot survive it.
         await client.execute("DELETE FROM user_passkeys WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [user.id]);
-        return { ...user, password_hash: passwordHash, auth_version: authVersion };
+        await client.execute("DELETE FROM user_totp_ip_failures WHERE user_id = ?", [user.id]);
+        await client.execute("DELETE FROM user_totp_ip_blocks WHERE user_id = ?", [user.id]);
+        return { ok: true as const, updatedUser: { ...user, password_hash: passwordHash, auth_version: authVersion } };
       });
+      if (!outcome.ok) throw outcome.error;
+      const { updatedUser } = outcome;
 
       disconnectUserCollaborators(updatedUser.id, "Authentication credentials changed");
       const token = signAuthToken({

@@ -10,8 +10,43 @@ export async function pruneExpiredWorkspaceRecords() {
      ORDER BY attempted_at LIMIT 500`, [loginHistoryRetentionMonths]
   );
   await db.execute(
+    `DELETE FROM user_country_login_blocks WHERE blocked_at < CURRENT_TIMESTAMP(3) - INTERVAL ? MONTH
+     ORDER BY blocked_at, id LIMIT 500`, [loginHistoryRetentionMonths]
+  );
+  await db.execute(
     `DELETE FROM page_comment_deletions WHERE deleted_at < CURRENT_TIMESTAMP(3) - INTERVAL ? DAY
      ORDER BY deleted_at LIMIT 500`, [deletedCommentRetentionDays]
+  );
+  // Preserve recently created MFA login sessions past their 5-minute token TTL so
+  // replacement sessions still carry failed_attempts across the lockout window.
+  await db.execute(
+    `DELETE FROM mfa_login_sessions
+     WHERE expires_at <= CURRENT_TIMESTAMP(3) AND created_at < CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM mfa_totp_setups WHERE expires_at <= CURRENT_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM mfa_step_up_sessions WHERE expires_at <= CURRENT_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM webauthn_challenges WHERE expires_at <= CURRENT_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM passkey_login_challenges WHERE expires_at <= CURRENT_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM user_totp_ip_blocks WHERE expires_at <= CURRENT_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 500`
+  );
+  await db.execute(
+    `DELETE FROM page_collaboration_write_leases WHERE expires_at <= CURRENT_TIMESTAMP(6)
+     ORDER BY expires_at LIMIT 500`
   );
   const tags = await db.query<{ id: string }>("SELECT id FROM tags WHERE id > ? ORDER BY id LIMIT 256", [tagCursor]);
   if (tags.length) {

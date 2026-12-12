@@ -59,6 +59,10 @@ import {
   summarizeBookmarkData
 } from "../lib/bookmark.js";
 import { getAiChatData, summarizeAiChatData } from "../lib/ai-chat.js";
+import { getAccordionData, summarizeAccordionData } from "../lib/accordion.js";
+import { changedAccordionImages } from "../lib/accordion-image-references.js";
+import { assertNewAccordionImages } from "../lib/custom-icons.js";
+import { getTreeViewData, summarizeTreeViewData } from "../lib/treeview.js";
 import {
   assertStructuredBlockMetadataIntegrity,
   StructuredMetadataIntegrityError
@@ -593,6 +597,18 @@ function prepareBlockContent(type: BlockRow["type"], markdown: string, metadata:
   if (type === "AI_CHAT") {
     return {
       markdown: summarizeAiChatData(getAiChatData(metadata)),
+      metadata
+    };
+  }
+  if (type === "ACCORDION") {
+    return {
+      markdown: summarizeAccordionData(getAccordionData(metadata)),
+      metadata
+    };
+  }
+  if (type === "TREEVIEW") {
+    return {
+      markdown: summarizeTreeViewData(getTreeViewData(metadata)),
       metadata
     };
   }
@@ -1251,6 +1267,9 @@ collaborationRouter.post(
 
 collaborationRouter.delete(
   "/pages/:pageId/shares/:userId",
+  collaborationShareIpRateLimit,
+  collaborationShareAccountRateLimit,
+  requireRecentAuthentication,
   validate({ params: shareParamsSchema, body: removeShareSchema }),
   async (req, res, next) => {
     try {
@@ -1352,7 +1371,7 @@ collaborationRouter.delete(
           ) : null;
         if (remaining === 0) {
           const latestUpdateRow = await client.queryOne<{ max_update_id: number | null }>(
-            "SELECT MAX(id) AS max_update_id FROM page_yjs_updates WHERE page_id = ?",
+            "SELECT id AS max_update_id FROM page_yjs_updates WHERE page_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE",
             [pageId]
           );
           const collaborationState = preRemovalState ?? await getCollaborationState(pageId, client, { lock: true });
@@ -1984,6 +2003,10 @@ collaborationRouter.put(
             }
             if (existing && existing.type !== "ATTACHMENT" && block.type === "ATTACHMENT") {
               throw new ApiError(400, "ATTACHMENT_TYPE_IMMUTABLE", "Blocks cannot be converted into attachments");
+            }
+            const addedAccordionImages = changedAccordionImages(block.type, block.metadata, existing?.metadata);
+            if (addedAccordionImages.length > 0) {
+              await assertNewAccordionImages(addedAccordionImages, attachmentOwnerId, attachmentOwnerId, client);
             }
           }
 

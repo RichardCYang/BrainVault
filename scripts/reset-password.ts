@@ -90,6 +90,12 @@ async function main() {
     await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
     await client.execute("DELETE FROM user_passkeys WHERE user_id = ?", [user.id]);
     await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [user.id]);
+    await client.execute("DELETE FROM user_totp_ip_failures WHERE user_id = ?", [user.id]);
+    await client.execute("DELETE FROM user_totp_ip_blocks WHERE user_id = ?", [user.id]);
+    await client.execute(
+      "UPDATE user_auth_sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE user_id = ? AND revoked_at IS NULL",
+      [user.id]
+    );
   });
 
   console.log(

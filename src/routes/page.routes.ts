@@ -372,6 +372,20 @@ async function assertWorkspacePageCapacity(client: DbClient, ownerId: string) {
   }
 }
 
+async function assertWorkspaceBlockCapacity(client: DbClient, ownerId: string, additionalBlocks: number) {
+  const usage = await client.queryOne<{ block_count: number | string }>(
+    "SELECT COUNT(*) AS block_count FROM blocks b INNER JOIN pages p ON p.id = b.page_id WHERE p.owner_id = ?",
+    [ownerId]
+  );
+  if (Number(usage?.block_count ?? 0) + additionalBlocks > dataTransferResourceLimits.maxBlocks) {
+    throw new ApiError(
+      409,
+      "WORKSPACE_BLOCK_LIMIT_EXCEEDED",
+      "This workspace already has the most blocks a backup can hold. Nothing was created."
+    );
+  }
+}
+
 /**
  * Every first delegated deletion needs an owner recovery copy, including a
  * single ordinary page. Owner deletions need one for collections or subtrees.
@@ -1676,6 +1690,7 @@ pageRouter.post("/", admitPageProjection, validate({ body: createPageSchema }), 
       // backup, snapshot or safety copy before a restore or deletion could be
       // made, and every later recovery point would silently stop existing.
       await assertWorkspacePageCapacity(client, pageOwnerId);
+      if (creation.initialMarkdown) await assertWorkspaceBlockCapacity(client, pageOwnerId, 1);
       await reserveBackupResourceIds(client, pageOwnerId, "page", [id]);
       await assertWorkspaceIconReference(creation.icon, pageOwnerId, user.id, client);
 
@@ -1746,13 +1761,27 @@ pageRouter.get("/:pageId/icon", validate({ params: idParamSchema }), async (req,
     const user = requireUser(req.user);
     const { page } = await transaction((client) => getPageAccess(String(req.params.pageId), user.id, client));
     if (!page.icon || !isInlineImageIconValue(page.icon)) throw notFound("Page icon");
-    const icon = normalizeIconValue(page.icon);
+    let icon: string | null;
+    try {
+      icon = normalizeIconValue(page.icon);
+    } catch {
+      throw new ApiError(409, "INVALID_PAGE_ICON", "Stored page icon failed integrity verification");
+    }
     if (!icon?.startsWith("image:data:")) throw notFound("Page icon");
     const separator = icon.indexOf(";base64,");
-    res.setHeader("Cache-Control", "private, no-store");
+    if (separator <= "image:data:".length) {
+      throw new ApiError(409, "INVALID_PAGE_ICON", "Stored page icon failed integrity verification");
+    }
+    const mimeType = icon.slice("image:data:".length, separator);
     const bytes = Buffer.from(icon.slice(separator + 8), "base64");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Vary", "Cookie, Authorization");
     if (req.method === "GET") await reserveMediaDownload(user.id, bytes.length, res);
-    res.type(icon.slice("image:data:".length, separator)).send(bytes);
+    res.setHeader("Content-Type", mimeType);
+    res.setHeader("Content-Length", String(bytes.length));
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.end(bytes);
   } catch (error) {
     next(error);
   }

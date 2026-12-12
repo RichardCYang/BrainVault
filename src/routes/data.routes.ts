@@ -237,6 +237,7 @@ dataRouter.get(
 dataRouter.post(
   "/notion-import",
   requireSameOriginCookieRequest,
+  requireRecentAuthentication,
   dataImportRateLimit,
   dataImportConcurrencyLimit,
   acceptNotionUpload,

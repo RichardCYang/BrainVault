@@ -3183,7 +3183,9 @@ async function importRows(
   // pre-restore reorder must conflict against restoreVersion instead of being
   // falsely acknowledged by an old receipt before version validation.
   await client.execute("DELETE FROM block_order_mutations WHERE owner_id = ?", [userId]);
-  await client.execute("DELETE FROM notion_import_receipts WHERE user_id = ?", [userId]);
+  // Preserve notion_import_receipts across workspace restores so a concurrent
+  // Notion import locked on IN_PROGRESS cannot hit an invariant failure when
+  // finalizing its receipt row after the restore transaction commits.
   // Block-move receipts are workspace-scoped as of migration 078. For legacy
   // NULL-scoped rows, remove the receipt only when a still-present endpoint
   // proves that it belongs to this restored workspace. This preserves replay

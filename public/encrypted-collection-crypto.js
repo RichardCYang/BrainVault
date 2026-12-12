@@ -147,8 +147,15 @@ export async function openCollectionDocument(key, { id, revision, document }) {
 }
 
 export function exportCollectionBackup({ id, revision, keySlots, document }) {
-  // Account session grants are never part of a portable encrypted backup.
-  return JSON.stringify({ format: backupFormat, version: 1, id, revision, keySlots, document });
+  // Account session grants and hardware passkey identifiers are never part of a portable encrypted backup.
+  return JSON.stringify({
+    format: backupFormat,
+    version: 1,
+    id,
+    revision,
+    keySlots: { version: 1, password: keySlots.password, passkey: null },
+    document
+  });
 }
 
 export function parseCollectionBackup(text) {

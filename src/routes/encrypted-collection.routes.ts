@@ -15,8 +15,9 @@ const maxCollections = 32;
 const maxRevision = 0xffffffff;
 const maxDocumentBytes = 512 * 1024 + 16; // Includes the AES-GCM tag.
 const writeGrantTtlMs = 30 * 60_000;
+const writeGrantMaxLifetimeMs = 2 * 60 * 60_000;
 const idSchema = z.uuidv4().refine((value) => value === value.toLowerCase());
-const paramsSchema = z.object({ id: idSchema });
+const paramsSchema = z.object({ id: idSchema }).strict();
 const revisionSchema = z.number().int().min(1).max(maxRevision);
 
 function base64url(minBytes: number, maxBytes = minBytes) {
@@ -38,15 +39,30 @@ const keySlotsSchema = z.object({
 }).strict();
 const documentSchema = envelope(17, maxDocumentBytes);
 const openSchema = z.object({ stepUpToken: base64url(32).optional() }).strict();
-const createSchema = openSchema.extend({ id: idSchema, keySlots: keySlotsSchema, document: documentSchema });
-const mutationSchema = z.object({ grant: base64url(32), revision: revisionSchema }).strict();
-const updateSchema = mutationSchema.extend({ document: documentSchema });
+const createSchema = openSchema.extend({ id: idSchema, keySlots: keySlotsSchema, document: documentSchema }).strict();
+const mutationSchema = z.object({ grant: base64url(40), revision: revisionSchema }).strict();
+const deleteSchema = mutationSchema.extend({ stepUpToken: base64url(32).optional() }).strict();
+const updateSchema = mutationSchema.extend({ document: documentSchema }).strict();
 
 type KeySlots = z.infer<typeof keySlotsSchema>;
 type CollectionSummary = { id: string; key_slots: string; created_at: Date; updated_at: Date };
 type CollectionRow = CollectionSummary & { revision: number; document_iv: Buffer; document_ciphertext: Buffer };
 
-function toSummary(row: CollectionSummary, keySlots: KeySlots = JSON.parse(row.key_slots)) {
+function parseStoredKeySlots(raw: string): KeySlots {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    throw new ApiError(409, "ENCRYPTED_COLLECTION_CORRUPTED", "Stored encrypted collection key metadata is invalid");
+  }
+  const parsed = keySlotsSchema.safeParse(decoded);
+  if (!parsed.success) {
+    throw new ApiError(409, "ENCRYPTED_COLLECTION_CORRUPTED", "Stored encrypted collection key metadata is invalid");
+  }
+  return parsed.data;
+}
+
+function toSummary(row: CollectionSummary, keySlots: KeySlots = parseStoredKeySlots(row.key_slots)) {
   const passkey = keySlots.passkey;
   return {
     id: row.id,
@@ -79,44 +95,67 @@ function writeGrantMac(
   ownerId: string,
   id: string,
   scope: AuthSessionBoundaryScope,
+  unlockedAtMs: bigint,
   issuedAtMs: bigint
 ) {
   return createHmac("sha256", env.JWT_SECRET)
     .update(JSON.stringify([
-      "brainvault:encrypted-collection:write:v2",
+      "brainvault:encrypted-collection:write:v3",
       ownerId,
       id,
       scope.sessionId,
       scope.authVersion,
       scope.workspaceGeneration,
+      unlockedAtMs.toString(),
       issuedAtMs.toString()
     ]))
     .digest()
     .subarray(0, 24);
 }
 
-function writeGrant(ownerId: string, id: string, scope: AuthSessionBoundaryScope, issuedAtMs = Date.now()) {
-  const timestamp = Buffer.alloc(8);
-  const tsBigInt = BigInt(Math.max(0, Math.trunc(issuedAtMs)));
-  timestamp.writeBigUInt64BE(tsBigInt, 0);
-  return Buffer.concat([timestamp, writeGrantMac(ownerId, id, scope, tsBigInt)]);
+function writeGrant(
+  ownerId: string,
+  id: string,
+  scope: AuthSessionBoundaryScope,
+  unlockedAtMs = Date.now(),
+  issuedAtMs = Date.now()
+) {
+  const timestamps = Buffer.alloc(16);
+  const unlockedBigInt = BigInt(Math.max(0, Math.trunc(unlockedAtMs)));
+  const issuedBigInt = BigInt(Math.max(0, Math.trunc(issuedAtMs)));
+  timestamps.writeBigUInt64BE(unlockedBigInt, 0);
+  timestamps.writeBigUInt64BE(issuedBigInt, 8);
+  return Buffer.concat([timestamps, writeGrantMac(ownerId, id, scope, unlockedBigInt, issuedBigInt)]);
 }
 
 function assertWriteGrant(grant: string, ownerId: string, id: string, scope: AuthSessionBoundaryScope) {
   const decoded = Buffer.from(grant, "base64url");
-  if (decoded.length !== 32) {
+  if (decoded.length !== 40) {
     throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
   }
-  const issuedAtBigInt = decoded.readBigUInt64BE(0);
-  const expectedMac = writeGrantMac(ownerId, id, scope, issuedAtBigInt);
-  if (!timingSafeEqual(decoded.subarray(8), expectedMac)) {
+  const unlockedAtBigInt = decoded.readBigUInt64BE(0);
+  const issuedAtBigInt = decoded.readBigUInt64BE(8);
+  const expectedMac = writeGrantMac(ownerId, id, scope, unlockedAtBigInt, issuedAtBigInt);
+  if (!timingSafeEqual(decoded.subarray(16), expectedMac)) {
     throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
   }
+  const unlockedAtMs = Number(unlockedAtBigInt);
   const issuedAtMs = Number(issuedAtBigInt);
-  const ageMs = Date.now() - issuedAtMs;
-  if (!Number.isSafeInteger(issuedAtMs) || ageMs < -5_000 || ageMs > writeGrantTtlMs) {
+  const now = Date.now();
+  const idleAgeMs = now - issuedAtMs;
+  const totalAgeMs = now - unlockedAtMs;
+  if (
+    !Number.isSafeInteger(unlockedAtMs)
+    || !Number.isSafeInteger(issuedAtMs)
+    || issuedAtMs < unlockedAtMs
+    || idleAgeMs < -5_000
+    || idleAgeMs > writeGrantTtlMs
+    || totalAgeMs < -5_000
+    || totalAgeMs > writeGrantMaxLifetimeMs
+  ) {
     throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
   }
+  return { unlockedAtMs };
 }
 
 async function assertRecentAuthenticationIfNoMfa(req: Request, client: DbClient, ownerId: string) {
@@ -132,7 +171,8 @@ async function assertRecentAuthenticationIfNoMfa(req: Request, client: DbClient,
 }
 
 function toOpened(row: CollectionRow, ownerId: string, scope: AuthSessionBoundaryScope) {
-  const keySlots: KeySlots = JSON.parse(row.key_slots);
+  const keySlots = parseStoredKeySlots(row.key_slots);
+  const now = Date.now();
   return {
     ...toSummary(row, keySlots),
     keySlots,
@@ -141,7 +181,7 @@ function toOpened(row: CollectionRow, ownerId: string, scope: AuthSessionBoundar
       iv: row.document_iv.toString("base64url"),
       ciphertext: row.document_ciphertext.toString("base64url")
     },
-    grant: writeGrant(ownerId, row.id, scope).toString("base64url")
+    grant: writeGrant(ownerId, row.id, scope, now, now).toString("base64url")
   };
 }
 
@@ -215,7 +255,7 @@ encryptedCollectionRouter.patch("/:id", parseEncryptedJson, validate({ params: p
   const { id } = req.params as z.infer<typeof paramsSchema>;
   const scope = requireRequestAuthScope(req);
   const { document, grant, revision } = req.body as z.infer<typeof updateSchema>;
-  assertWriteGrant(grant, ownerId, id, scope);
+  const { unlockedAtMs } = assertWriteGrant(grant, ownerId, id, scope);
   const nextRevision = await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const row = await readCollection(client, ownerId, id);
@@ -233,21 +273,22 @@ encryptedCollectionRouter.patch("/:id", parseEncryptedJson, validate({ params: p
     );
     return next;
   });
-  res.json({ revision: nextRevision, grant: writeGrant(ownerId, id, scope).toString("base64url") });
+  res.json({ revision: nextRevision, grant: writeGrant(ownerId, id, scope, unlockedAtMs).toString("base64url") });
 });
 
-encryptedCollectionRouter.delete("/:id", parseEncryptedJson, validate({ params: paramsSchema, body: mutationSchema }), async (req: Request, res: Response) => {
+encryptedCollectionRouter.delete("/:id", parseEncryptedJson, validate({ params: paramsSchema, body: deleteSchema }), async (req: Request, res: Response) => {
   const { id: ownerId } = requireUser(req.user);
   const { id } = req.params as z.infer<typeof paramsSchema>;
   const scope = requireRequestAuthScope(req);
-  const { grant, revision } = req.body as z.infer<typeof mutationSchema>;
+  const { grant, revision, stepUpToken } = req.body as z.infer<typeof deleteSchema>;
   assertWriteGrant(grant, ownerId, id, scope);
   await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
-    await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     const row = await readCollection(client, ownerId, id);
     if (!row) return;
     if (row.revision !== revision) throw conflict();
+    await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
+    await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-delete", id);
     await client.execute("DELETE FROM encrypted_collections WHERE owner_id = ? AND id = ?", [ownerId, id]);
   });
   res.sendStatus(204);

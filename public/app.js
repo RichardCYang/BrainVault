@@ -3009,12 +3009,19 @@ async function api(path, options = {}) {
       || (response.status === 403 && (
         data?.error?.code === "COUNTRY_LOGIN_BLOCKED"
         || data?.error?.code === "TOTP_IP_PERMANENTLY_BLOCKED"
+        || data?.error?.code === "ACCOUNT_NOT_APPROVED"
       ));
     if (
       authenticationDenied
       && !skipAuthReset
       && isCurrentAuthenticatedSessionScope(authenticationScope)
     ) {
+      if (
+        authenticationScope.targetKey
+        && ["SESSION_REVOKED", "COUNTRY_LOGIN_BLOCKED", "ACCOUNT_NOT_APPROVED"].includes(data?.error?.code)
+      ) {
+        void encryptedCollections.forgetAccount(authenticationScope.targetKey);
+      }
       resetAuthenticationSessionState();
     }
     throw createApiRequestError(translateApiError(data, response.status), {
@@ -3267,6 +3274,9 @@ async function downloadAttachment(block) {
       && isCurrentAuthenticatedSessionScope(authenticationScope)
     ) {
       resetAuthenticationSessionState();
+      if (authenticationScope.targetKey && data?.error?.code === "SESSION_REVOKED") {
+        void encryptedCollections.forgetAccount(authenticationScope.targetKey);
+      }
     }
     if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return { applied: false };
     throw new Error(translateApiError(data, response.status));
@@ -3351,6 +3361,9 @@ async function downloadUserDataBackup({ operation = null } = {}) {
           && isCurrentAuthenticatedSessionScope(authenticationScope)
         ) {
           resetAuthenticationSessionState();
+          if (authenticationScope.targetKey && data?.error?.code === "SESSION_REVOKED") {
+            void encryptedCollections.forgetAccount(authenticationScope.targetKey);
+          }
         }
         if (!isCurrentAccountDataOperation(activeOperation)) return { applied: false };
         throw new Error(translateApiError(data, response.status));
@@ -12167,6 +12180,9 @@ async function downloadServerRecoveryCandidate(candidate) {
       && isCurrentAuthenticatedSessionScope(authenticationScope)
     ) {
       resetAuthenticationSessionState();
+      if (authenticationScope.targetKey && data?.error?.code === "SESSION_REVOKED") {
+        void encryptedCollections.forgetAccount(authenticationScope.targetKey);
+      }
     }
     throw createApiRequestError(translateApiError(data, response.status), {
       status: response.status,

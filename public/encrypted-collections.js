@@ -1,4 +1,4 @@
-import { showConfirmDialog } from "./app-dialog.js";
+import { showConfirmDialog, showPromptDialog } from "./app-dialog.js";
 import { formatDateTime, t } from "./i18n.js";
 import { deviceCollectionKeys } from "./encrypted-collection-device.js";
 import {
@@ -236,7 +236,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     }
   }
 
-  async function verify(methodValue, action, resourceId, totpCode, prfDescriptor, signal, check) {
+  async function verify(methodValue, action, resourceId, totpCode, prfDescriptor, signal, check, triggerElement = submit) {
     if (methodValue === "password") return {};
     const body = { action, resourceId };
     const options = { method: "POST", body, skipAuthReset: true };
@@ -245,7 +245,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     }
     const challenge = await request("/api/auth/mfa/step-up/passkey/options", options, signal);
     check();
-    const { response, output } = await getPasskey(challenge.options, prfDescriptor, signal, submit);
+    const { response, output } = await getPasskey(challenge.options, prfDescriptor, signal, triggerElement);
     try {
       check();
       if (prfDescriptor && !output) throw new Error(text("prfUnavailable"));
@@ -544,13 +544,45 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     forget.classList.add("hidden");
     showStatus(text("deviceForgotten"));
   }));
-  find("delete").addEventListener("click", async () => {
+  const deleteButton = find("delete");
+  deleteButton.addEventListener("click", async () => {
     const target = opened;
     if (!await showConfirmDialog({ title: text("delete"), message: text("deleteConfirm"), danger: true })
       || !available() || target !== opened) return;
+    let totpCode = "";
+    if (security?.totpEnabled) {
+      const entered = (await showPromptDialog({
+        title: t("dialog.verifyTitle"),
+        message: t("mfa.stepUpTotpPrompt"),
+        label: t("dialog.codeLabel"),
+        confirmLabel: t("dialog.verify"),
+        inputMode: "numeric",
+        autocomplete: "one-time-code",
+        maxLength: 6
+      }))?.trim();
+      if (!entered || !available() || target !== opened) return;
+      totpCode = entered;
+    }
     void run(async (signal, check) => {
       const { id, grant, revision } = opened;
-      await request(`${endpoint}/${id}`, { method: "DELETE", body: { grant, revision } }, signal);
+      const deleteMethod = security?.totpEnabled
+        ? "totp"
+        : (security?.passkeys?.length ? "passkey" : "password");
+      const { stepUpToken } = await verify(
+        deleteMethod,
+        "encrypted-collection-delete",
+        id,
+        totpCode,
+        null,
+        signal,
+        check,
+        deleteButton
+      );
+      check();
+      await request(`${endpoint}/${id}`, {
+        method: "DELETE",
+        body: { grant, revision, ...(stepUpToken ? { stepUpToken } : {}) }
+      }, signal);
       check();
       if (globalThis.indexedDB) await deviceCollectionKeys.forget(deviceKeyTarget(id)).catch(() => {});
       check();

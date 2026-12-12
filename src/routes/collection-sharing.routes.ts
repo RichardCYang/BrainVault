@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
@@ -732,8 +732,18 @@ collectionSharingRouter.post(
   }
 );
 
+function requireRecentAuthForCollectionShareRemoval(req: Request, res: Response, next: NextFunction) {
+  if (req.user?.id && String(req.params.userId ?? "") === req.user.id) {
+    next();
+    return;
+  }
+  requireRecentAuthentication(req, res, next);
+}
+
 collectionSharingRouter.patch(
   "/collections/:collectionId/shares/:userId",
+  collaborationShareIpRateLimit,
+  collaborationShareAccountRateLimit,
   requireRecentAuthentication,
   validate({ params: collectionShareParamsSchema, body: updateCollectionShareSchema }),
   async (req, res, next) => {
@@ -780,9 +790,7 @@ collectionSharingRouter.patch(
         }
 
         if (actor.id !== ownerId && existing.shared_by !== actor.id) {
-          if (existing.permission === "ADMIN" || collectionSharePermissionRank[permission] > collectionSharePermissionRank[existing.permission]) {
-            throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can change this grant");
-          }
+          throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can change this grant");
         }
 
         // Collection grants can themselves be delegated by an ADMIN. Once that
@@ -913,6 +921,9 @@ collectionSharingRouter.patch(
 
 collectionSharingRouter.delete(
   "/collections/:collectionId/shares/:userId",
+  collaborationShareIpRateLimit,
+  collaborationShareAccountRateLimit,
+  requireRecentAuthForCollectionShareRemoval,
   validate({ params: collectionShareParamsSchema, body: removeCollectionShareSchema }),
   async (req, res, next) => {
     try {
@@ -949,8 +960,8 @@ collectionSharingRouter.delete(
           );
         }
 
-        if (existing.permission === "ADMIN" && actor.id !== ownerId && actor.id !== existing.shared_by && actor.id !== sharedUserId) {
-          throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can remove another administrator");
+        if (actor.id !== ownerId && actor.id !== sharedUserId && actor.id !== existing.shared_by) {
+          throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can remove this grant");
         }
 
         const cascadedCollectionGrants = await lockDelegatedCollectionGrantCascade(

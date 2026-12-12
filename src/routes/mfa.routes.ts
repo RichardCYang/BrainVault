@@ -77,6 +77,7 @@ const mfaStepUpLifetimeMs = 5 * 60_000;
 const passkeyRegistrationTimeoutMs = challengeLifetimeMs - 60_000;
 const totpSetupLifetimeMs = 10 * 60_000;
 const maxMfaAttempts = 8;
+const maxPasskeysPerAccount = 20;
 const base64UrlPattern = /^[A-Za-z0-9_-]+$/;
 const maxCredentialIdBytes = 1023;
 const maxUserHandleBytes = 64;
@@ -98,7 +99,8 @@ const mfaStepUpActionSchema = z.enum([
   "passkey-rename",
   "passkey-delete",
   "encrypted-collection-create",
-  "encrypted-collection-open"
+  "encrypted-collection-open",
+  "encrypted-collection-delete"
 ]);
 type MfaStepUpAction = z.infer<typeof mfaStepUpActionSchema>;
 const mfaStepUpResourceSchema = z.string().trim().min(1).max(128).optional();
@@ -166,7 +168,7 @@ const clientExtensionResultsSchema = z.custom<Record<string, unknown>>(
 const currentPasswordSchema = z.object({
   currentPassword: passwordInputSchema(1),
   stepUpToken: opaqueTokenSchema.optional()
-});
+}).strict();
 
 const mfaStepUpTotpSchema = z.object({
   code: z.string().trim().regex(/^\d{6}$/),
@@ -176,18 +178,18 @@ const mfaStepUpTotpSchema = z.object({
 const mfaStepUpPasskeyOptionsSchema = z.object(mfaStepUpScopeShape).strict();
 
 const totpVerifySchema = z.object({
-  setupToken: z.string().min(20).max(256),
+  setupToken: opaqueTokenSchema,
   code: z.string().trim().regex(/^\d{6}$/)
-});
+}).strict();
 
 const mfaLoginTotpSchema = z.object({
   mfaToken: opaqueTokenSchema,
   code: z.string().trim().regex(/^\d{6}$/)
-});
+}).strict();
 
 const mfaTokenSchema = z.object({
   mfaToken: opaqueTokenSchema
-});
+}).strict();
 
 const passkeyNameSchema = displayLabelSchema(80);
 
@@ -196,7 +198,7 @@ const passkeyOptionsSchema = z.object({
   stepUpToken: opaqueTokenSchema.optional(),
   name: passkeyNameSchema,
   registrationTarget: z.enum(["automatic", "remote"]).default("automatic")
-});
+}).strict();
 
 const registrationResponseSchema = z.object({
   id: canonicalBase64Url(1366),
@@ -247,9 +249,9 @@ const passkeyLoginVerifySchema = z.object({
 
 const passkeyIdParamsSchema = z.object({
   id: z.string().min(1).max(64)
-});
+}).strict();
 
-const passkeyRenameSchema = currentPasswordSchema.extend({ name: passkeyNameSchema });
+const passkeyRenameSchema = currentPasswordSchema.extend({ name: passkeyNameSchema }).strict();
 
 export type MfaMethods = {
   totp: boolean;
@@ -411,17 +413,53 @@ async function getAuthenticationUserForUpdate(
   return user;
 }
 
-async function requireCurrentPasswordForUpdate(
-  client: DbClient,
+function isDuplicatePasskeyEntryError(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { code?: unknown; errno?: unknown };
+  return candidate.code === "ER_DUP_ENTRY" || Number(candidate.errno) === 1062;
+}
+
+async function precheckMfaReauthenticationPassword(
   userId: string,
-  expectedAuthVersion: number,
-  currentPassword: string
+  currentPassword: string,
+  stepUpToken: string | undefined
 ) {
-  const user = await getAuthenticationUserForUpdate(client, userId, expectedAuthVersion);
-  if (!(await verifyPassword(currentPassword, user.password_hash))) {
+  const user = await db.queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]);
+  if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
+  if ((await hasExistingMfaFactor(db, userId)) && !stepUpToken) {
+    throw new ApiError(
+      403,
+      "MFA_STEP_UP_REQUIRED",
+      "Verify an existing two-step verification method before making this security change"
+    );
+  }
+  const matches = await verifyPassword(currentPassword, user.password_hash);
+  return { snapshotHash: user.password_hash, matches };
+}
+
+function isUserAccountPasswordLocked(
+  user: UserRow & { login_locked_until?: string | Date | null },
+  nowMs = Date.now()
+) {
+  const value = user.login_locked_until;
+  if (value instanceof Date) return value.getTime() > nowMs;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed > nowMs;
+  }
+  return false;
+}
+
+function assertLockedPasswordDecision(
+  lockedUser: UserRow,
+  precheck: { snapshotHash: string; matches: boolean }
+) {
+  if (isUserAccountPasswordLocked(lockedUser)) {
+    throw new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.");
+  }
+  if (lockedUser.password_hash !== precheck.snapshotHash || !precheck.matches) {
     throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
   }
-  return user;
 }
 
 function normalizeMfaStepUpResourceId(action: MfaStepUpAction, resourceId: string | undefined) {
@@ -1085,6 +1123,7 @@ mfaRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
+      const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const secret = generateTotpSecret();
       const encrypted = encryptMfaSecret(secret);
       const setupToken = createOpaqueToken();
@@ -1097,13 +1136,9 @@ mfaRouter.post(
 
       await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
-        const lockedUser = await requireCurrentPasswordForUpdate(
-          client,
-          user.id,
-          expectedAuthVersion,
-          currentPassword
-        );
+        const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "totp-setup");
+        assertLockedPasswordDecision(lockedUser, precheck);
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
         await client.execute(
           `INSERT INTO mfa_totp_setups
@@ -1135,14 +1170,32 @@ mfaRouter.post(
   async (req, res, next) => {
     try {
       const user = requireUser(req.user);
+      const sourceIp = getClientIpAddress(req);
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { setupToken, code } = req.body as z.infer<typeof totpVerifySchema>;
       const setupTokenHash = hashOpaqueToken(setupToken);
+      if (await isPermanentlyBlockedTotpIp(sourceIp, user.id)) {
+        throw new ApiError(
+          403,
+          "TOTP_IP_PERMANENTLY_BLOCKED",
+          "TOTP verification from this IP address is temporarily blocked for this account"
+        );
+      }
 
-      const updatedUser = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
+        if (await isPermanentlyBlockedTotpIp(sourceIp, lockedUser.id, client)) {
+          return {
+            ok: false as const,
+            error: new ApiError(
+              403,
+              "TOTP_IP_PERMANENTLY_BLOCKED",
+              "TOTP verification from this IP address is temporarily blocked for this account"
+            )
+          };
+        }
         const setup = await client.queryOne<TotpSetupRow>(
           `SELECT token_hash, user_id, secret_ciphertext, secret_iv, secret_tag, expires_at
            FROM mfa_totp_setups
@@ -1159,7 +1212,22 @@ mfaRouter.post(
         });
         const matchedStep = findMatchingTotpStep(secret, code);
         if (matchedStep === null) {
-          throw new ApiError(400, "INVALID_MFA_CODE", "The verification code is invalid");
+          const attempt = await recordTotpIpFailure(lockedUser.id, sourceIp, client);
+          if (attempt.blocked) {
+            return {
+              ok: false as const,
+              error: new ApiError(
+                403,
+                "TOTP_IP_PERMANENTLY_BLOCKED",
+                "TOTP verification from this IP address is temporarily blocked after too many invalid codes",
+                { attempts: attempt.attempts, maxAttempts: attempt.maxAttempts }
+              )
+            };
+          }
+          return {
+            ok: false as const,
+            error: new ApiError(400, "INVALID_MFA_CODE", "The verification code is invalid")
+          };
         }
 
         await client.execute(
@@ -1174,8 +1242,11 @@ mfaRouter.post(
           [lockedUser.id, setup.secret_ciphertext, setup.secret_iv, setup.secret_tag, matchedStep]
         );
         await client.execute("DELETE FROM mfa_totp_setups WHERE token_hash = ?", [setupTokenHash]);
-        return rotateAuthenticationCredentials(client, lockedUser);
+        await clearTotpIpFailures(lockedUser.id, sourceIp, client);
+        return { ok: true as const, updatedUser: await rotateAuthenticationCredentials(client, lockedUser) };
       });
+      if (!outcome.ok) throw outcome.error;
+      const { updatedUser } = outcome;
 
       issueRotatedAuthenticationSession(res, updatedUser);
       res.json({ ok: true });
@@ -1196,15 +1267,12 @@ mfaRouter.delete(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
+      const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const updatedUser = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
-        const lockedUser = await requireCurrentPasswordForUpdate(
-          client,
-          user.id,
-          expectedAuthVersion,
-          currentPassword
-        );
+        const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "totp-disable");
+        assertLockedPasswordDecision(lockedUser, precheck);
         await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [lockedUser.id]);
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
         return rotateAuthenticationCredentials(client, lockedUser);
@@ -1229,21 +1297,21 @@ mfaRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, stepUpToken, name, registrationTarget } = req.body as z.infer<typeof passkeyOptionsSchema>;
+      const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const result = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
-        const lockedUser = await requireCurrentPasswordForUpdate(
-          client,
-          user.id,
-          expectedAuthVersion,
-          currentPassword
-        );
+        const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-register");
+        assertLockedPasswordDecision(lockedUser, precheck);
         const existingPasskeys = await client.query<PasskeyRow>(
           `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
                   device_type, backed_up, aaguid, name, created_at, updated_at, last_used_at
            FROM user_passkeys WHERE user_id = ?`,
           [lockedUser.id]
         );
+        if (existingPasskeys.length >= maxPasskeysPerAccount) {
+          throw new ApiError(409, "PASSKEY_LIMIT_REACHED", "Maximum number of passkeys reached for this account");
+        }
 
         const options = await generateRegistrationOptions({
           rpName: webAuthnConfig.rpName,
@@ -1347,25 +1415,37 @@ mfaRouter.post(
       const result = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
-        await client.execute(
-          `INSERT INTO user_passkeys
-             (id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
-              device_type, backed_up, aaguid, name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            id,
-            lockedUser.id,
-            decodeBase64UrlStrict(credential.id, maxCredentialIdBytes, registrationFailure),
-            webauthnUserId,
-            Buffer.from(credential.publicKey),
-            credential.counter,
-            serializeTransports(credential.transports),
-            credentialDeviceType,
-            credentialBackedUp,
-            aaguid || null,
-            name
-          ]
+        const countRow = await client.queryOne<{ total: number }>(
+          "SELECT COUNT(*) AS total FROM user_passkeys WHERE user_id = ?",
+          [lockedUser.id]
         );
+        if (Number(countRow?.total ?? 0) >= maxPasskeysPerAccount) {
+          throw new ApiError(409, "PASSKEY_LIMIT_REACHED", "Maximum number of passkeys reached for this account");
+        }
+        try {
+          await client.execute(
+            `INSERT INTO user_passkeys
+               (id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
+                device_type, backed_up, aaguid, name)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              id,
+              lockedUser.id,
+              decodeBase64UrlStrict(credential.id, maxCredentialIdBytes, registrationFailure),
+              webauthnUserId,
+              Buffer.from(credential.publicKey),
+              credential.counter,
+              serializeTransports(credential.transports),
+              credentialDeviceType,
+              credentialBackedUp,
+              aaguid || null,
+              name
+            ]
+          );
+        } catch (error) {
+          if (isDuplicatePasskeyEntryError(error)) throw registrationFailure();
+          throw error;
+        }
 
         const passkey = await client.queryOne<PasskeyRow>(
           `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
@@ -1397,12 +1477,12 @@ mfaRouter.patch(
       const { id } = req.params as z.infer<typeof passkeyIdParamsSchema>;
       const authScope = requireRequestAuthScope(req);
       const { name, currentPassword, stepUpToken } = req.body as z.infer<typeof passkeyRenameSchema>;
+      const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
-        const lockedUser = await requireCurrentPasswordForUpdate(
-          client, user.id, authScope.authVersion, currentPassword
-        );
+        const lockedUser = await getAuthenticationUserForUpdate(client, user.id, authScope.authVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-rename", id);
+        assertLockedPasswordDecision(lockedUser, precheck);
         const passkey = await client.queryOne<{ id: string }>(
           "SELECT id FROM user_passkeys WHERE id = ? AND user_id = ? FOR UPDATE",
           [id, lockedUser.id]
@@ -1432,15 +1512,12 @@ mfaRouter.delete(
       const expectedAuthVersion = authScope.authVersion;
       const { id } = req.params as z.infer<typeof passkeyIdParamsSchema>;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
+      const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const updatedUser = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
-        const lockedUser = await requireCurrentPasswordForUpdate(
-          client,
-          user.id,
-          expectedAuthVersion,
-          currentPassword
-        );
+        const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-delete", id);
+        assertLockedPasswordDecision(lockedUser, precheck);
         const result = await client.execute<{ affectedRows: number }>(
           "DELETE FROM user_passkeys WHERE id = ? AND user_id = ?",
           [id, lockedUser.id]

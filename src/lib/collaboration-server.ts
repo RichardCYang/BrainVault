@@ -615,10 +615,24 @@ export class PageCollaborationHub {
       return;
     }
 
+    const rejectInvalidUpgradeHandshake = (reason: string) => {
+      if (!this.consumeUnauthenticatedUpgradeBudget(`unauth\0${sourceIp}`)) {
+        rejectWebSocketUpgrade(socket, 429, "Too many collaboration upgrade attempts");
+        return;
+      }
+      rejectWebSocketUpgrade(socket, 401, reason);
+    };
+
     const protocols = parseWebSocketProtocols(request.headers["sec-websocket-protocol"]);
     const ticketProtocol = protocols.find((value) => value.startsWith(collaborationTicketProtocolPrefix));
     if (!protocols.includes(collaborationWebSocketProtocol) || !ticketProtocol) {
-      rejectWebSocketUpgrade(socket, 401, "A collaboration ticket is required");
+      rejectInvalidUpgradeHandshake("A collaboration ticket is required");
+      return;
+    }
+
+    const authSessionToken = readUniqueCookieValue(request.headers.cookie, authSessionCookieName);
+    if (!authSessionToken) {
+      rejectInvalidUpgradeHandshake("The authenticated browser session cookie is required");
       return;
     }
 
@@ -627,23 +641,18 @@ export class PageCollaborationHub {
     try {
       payload = verifyCollaborationToken(ticket);
     } catch {
-      rejectWebSocketUpgrade(socket, 401, "The collaboration ticket is invalid or expired");
+      rejectInvalidUpgradeHandshake("The collaboration ticket is invalid or expired");
       return;
     }
     if (payload.pageId !== pageId) {
-      rejectWebSocketUpgrade(socket, 401, "The collaboration ticket does not match this page");
-      return;
-    }
-    const authSessionToken = readUniqueCookieValue(request.headers.cookie, authSessionCookieName);
-    if (!authSessionToken) {
-      rejectWebSocketUpgrade(socket, 401, "The authenticated browser session cookie is required");
+      rejectInvalidUpgradeHandshake("The collaboration ticket does not match this page");
       return;
     }
     let authPayload;
     try {
       authPayload = verifyAuthToken(authSessionToken);
     } catch {
-      rejectWebSocketUpgrade(socket, 401, "The authenticated browser session is invalid or expired");
+      rejectInvalidUpgradeHandshake("The authenticated browser session is invalid or expired");
       return;
     }
     if (
@@ -651,7 +660,7 @@ export class PageCollaborationHub {
       || authPayload.authVersion !== payload.authVersion
       || createCollaborationSessionBinding(authSessionToken) !== payload.sessionBinding
     ) {
-      rejectWebSocketUpgrade(socket, 401, "The collaboration ticket is not bound to this browser session");
+      rejectInvalidUpgradeHandshake("The collaboration ticket is not bound to this browser session");
       return;
     }
     const authSessionId = resolveAuthSessionId(authSessionToken, authPayload);
@@ -2011,10 +2020,19 @@ export class PageCollaborationHub {
     if (this.closed || this.accessRecheckRunning) return;
     this.accessRecheckRunning = true;
     try {
-      const checks: Promise<void>[] = [];
+      const tasks: Array<() => Promise<void>> = [];
+      const roomStatePromises = new Map<string, ReturnType<typeof getCollaborationState>>();
+      const getSharedRoomCollaborationState = (pageId: string) => {
+        let pending = roomStatePromises.get(pageId);
+        if (!pending) {
+          pending = getCollaborationState(pageId);
+          roomStatePromises.set(pageId, pending);
+        }
+        return pending;
+      };
       for (const room of this.rooms.values()) {
         for (const client of room.clients.values()) {
-          checks.push((async () => {
+          tasks.push(async () => {
             try {
               const currentUser = await db.queryOne<{
                 auth_version?: number;
@@ -2050,7 +2068,7 @@ export class PageCollaborationHub {
               }
               client.canEdit = canEditPageAccess(access);
               client.accessValidatedAt = Date.now();
-              const collaborationState = await getCollaborationState(room.pageId);
+              const collaborationState = await getSharedRoomCollaborationState(room.pageId);
               if (!collaborationState || collaborationState.document_epoch !== client.documentEpoch) {
                 this.invalidateRoomForLineageChange(room);
               }
@@ -2065,10 +2083,20 @@ export class PageCollaborationHub {
               }
               console.error("Failed to recheck collaboration access", { pageId: room.pageId, error });
             }
-          })());
+          });
         }
       }
-      await Promise.allSettled(checks);
+      const maxConcurrentRechecks = 4;
+      let nextTaskIndex = 0;
+      const runWorker = async () => {
+        while (nextTaskIndex < tasks.length) {
+          const index = nextTaskIndex++;
+          await tasks[index]?.();
+        }
+      };
+      await Promise.allSettled(
+        Array.from({ length: Math.min(maxConcurrentRechecks, tasks.length) }, () => runWorker())
+      );
     } finally {
       this.accessRecheckRunning = false;
     }

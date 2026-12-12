@@ -33,6 +33,7 @@ test("a password and the enrolled passkey independently unlock the same cipherte
 
   const backupText = exportCollectionBackup({ ...record, grant: "live-session-grant" });
   assert.equal(backupText.includes("live-session-grant"), false);
+  assert.equal(backupText.includes(passkey.credentialId), false);
   const restored = parseCollectionBackup(backupText);
   assert.deepEqual(await openCollectionDocument(await unlockCollectionKey(restored, passphrase), restored), plaintext);
 });
