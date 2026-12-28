@@ -251,7 +251,7 @@ export const translationCatalogs = {
       exportReady: "The backup download is ready.",
       importingData: "Validating and restoring the backup...",
       importConfirm: "Restore this backup? The current workspace state, including version history, navigation state, sharing permissions, and attachments, will be replaced.",
-      importComplete: "Restore complete: {pages} pages, {blocks} blocks, {attachments} attachments, {shares} sharing permissions, {pageVersions} history entries, and {navigationCollapsedPages} collapsed navigation items."
+      importComplete: "Restore complete: {pages} pages, {blocks} blocks, {attachments} attachments, {shares} page permissions, {collectionShares} collection permissions, {pageVersions} history entries, and {navigationCollapsedPages} collapsed navigation items."
     },
     mfa: {
       loginKicker: "Two-step verification",
@@ -1247,7 +1247,7 @@ export const translationCatalogs = {
       exportReady: "バックアップのダウンロードを開始しました。",
       importingData: "バックアップを検証して復元しています...",
       importConfirm: "このバックアップを復元しますか？バージョン履歴、ナビゲーション状態、共有権限、添付ファイルを含む現在のワークスペース状態が置き換わります。",
-      importComplete: "復元完了: ページ{pages}件、ブロック{blocks}件、添付{attachments}件、共有権限{shares}件、履歴{pageVersions}件、ナビゲーション折りたたみ{navigationCollapsedPages}件。"
+      importComplete: "復元完了: ページ{pages}件、ブロック{blocks}件、添付{attachments}件、ページ共有権限{shares}件、コレクション共有権限{collectionShares}件、履歴{pageVersions}件、ナビゲーション折りたたみ{navigationCollapsedPages}件。"
     },
     search: {
       open: "検索を開く", title: "検索", close: "検索を閉じる", label: "ページとブロックを検索", placeholder: "クイック検索", button: "検索", clear: "検索をクリア",
@@ -1720,7 +1720,7 @@ export const translationCatalogs = {
       exportReady: "백업 파일 다운로드를 시작했습니다.",
       importingData: "백업을 검증하고 복원하고 있습니다...",
       importConfirm: "이 백업을 복원할까요? 버전 기록, 내비게이션 접힘 상태, 공유 권한과 첨부파일을 포함한 현재 워크스페이스 상태가 모두 교체됩니다.",
-      importComplete: "복원이 완료되었습니다: 페이지 {pages}개, 블록 {blocks}개, 첨부파일 {attachments}개, 공유 권한 {shares}개, 버전 기록 {pageVersions}개, 내비게이션 접힘 {navigationCollapsedPages}개."
+      importComplete: "복원이 완료되었습니다: 페이지 {pages}개, 블록 {blocks}개, 첨부파일 {attachments}개, 페이지 공유 권한 {shares}개, 컬렉션 공유 권한 {collectionShares}개, 버전 기록 {pageVersions}개, 내비게이션 접힘 {navigationCollapsedPages}개."
     },
     mfa: {
       loginKicker: "2단계 인증", loginTitle: "본인 확인", loginDescription: "인증 앱 코드 또는 등록한 ML-DSA 패스키를 사용하세요.",
@@ -2601,7 +2601,7 @@ export const translationCatalogs = {
       exportReady: "Le téléchargement de la sauvegarde a commencé.",
       importingData: "Validation et restauration de la sauvegarde...",
       importConfirm: "Restaurer cette sauvegarde ? L’état actuel de l’espace de travail, y compris l’historique des versions, l’état de navigation, les autorisations de partage et les pièces jointes, sera remplacé.",
-      importComplete: "Restauration terminée : {pages} pages, {blocks} blocs, {attachments} pièces jointes, {shares} autorisations de partage, {pageVersions} entrées d’historique et {navigationCollapsedPages} éléments de navigation repliés."
+      importComplete: "Restauration terminée : {pages} pages, {blocks} blocs, {attachments} pièces jointes, {shares} droits de partage de pages, {collectionShares} droits de partage de collections, {pageVersions} entrées d’historique et {navigationCollapsedPages} éléments de navigation repliés."
     },
     search: {
       open: "Ouvrir la recherche", title: "Recherche", close: "Fermer la recherche", label: "Rechercher des pages et des blocs", placeholder: "Recherche rapide", button: "Rechercher", clear: "Effacer la recherche",
@@ -3033,7 +3033,7 @@ export const translationCatalogs = {
       exportReady: "Der Download der Sicherung wurde gestartet.",
       importingData: "Sicherung wird geprüft und wiederhergestellt...",
       importConfirm: "Diese Sicherung wiederherstellen? Der aktuelle Arbeitsbereichszustand einschließlich Versionsverlauf, Navigationszustand, Freigabeberechtigungen und Anhängen wird ersetzt.",
-      importComplete: "Wiederherstellung abgeschlossen: {pages} Seiten, {blocks} Blöcke, {attachments} Anhänge, {shares} Freigabeberechtigungen, {pageVersions} Verlaufseinträge und {navigationCollapsedPages} eingeklappte Navigationseinträge."
+      importComplete: "Wiederherstellung abgeschlossen: {pages} Seiten, {blocks} Blöcke, {attachments} Anhänge, {shares} Seitenfreigaben, {collectionShares} Sammlungsfreigaben, {pageVersions} Verlaufseinträge und {navigationCollapsedPages} eingeklappte Navigationseinträge."
     },
     search: {
       open: "Suche öffnen", title: "Suche", close: "Suche schließen", label: "Seiten und Blöcke durchsuchen", placeholder: "Schnellsuche", button: "Suchen", clear: "Suche leeren",
@@ -3465,7 +3465,7 @@ export const translationCatalogs = {
       exportReady: "La descarga de la copia ha comenzado.",
       importingData: "Validando y restaurando la copia...",
       importConfirm: "¿Restaurar esta copia? Se reemplazará el estado actual del espacio de trabajo, incluido el historial de versiones, el estado de navegación, los permisos de uso compartido y los archivos adjuntos.",
-      importComplete: "Restauración completada: {pages} páginas, {blocks} bloques, {attachments} archivos adjuntos, {shares} permisos de uso compartido, {pageVersions} entradas de historial y {navigationCollapsedPages} elementos de navegación contraídos."
+      importComplete: "Restauración completada: {pages} páginas, {blocks} bloques, {attachments} archivos adjuntos, {shares} permisos de página, {collectionShares} permisos de colección, {pageVersions} entradas de historial y {navigationCollapsedPages} elementos de navegación contraídos."
     },
     search: {
       open: "Abrir búsqueda", title: "Buscar", close: "Cerrar búsqueda", label: "Buscar páginas y bloques", placeholder: "Búsqueda rápida", button: "Buscar", clear: "Borrar búsqueda",
@@ -3897,7 +3897,7 @@ export const translationCatalogs = {
       exportReady: "O download do backup foi iniciado.",
       importingData: "Validando e restaurando o backup...",
       importConfirm: "Restaurar este backup? O estado atual do espaço de trabalho, incluindo histórico de versões, estado de navegação, permissões de compartilhamento e anexos, será substituído.",
-      importComplete: "Restauração concluída: {pages} páginas, {blocks} blocos, {attachments} anexos, {shares} permissões de compartilhamento, {pageVersions} entradas de histórico e {navigationCollapsedPages} itens de navegação recolhidos."
+      importComplete: "Restauração concluída: {pages} páginas, {blocks} blocos, {attachments} anexos, {shares} permissões de página, {collectionShares} permissões de coleção, {pageVersions} entradas de histórico e {navigationCollapsedPages} itens de navegação recolhidos."
     },
     search: {
       open: "Abrir pesquisa", title: "Pesquisar", close: "Fechar pesquisa", label: "Pesquisar páginas e blocos", placeholder: "Busca rápida", button: "Pesquisar", clear: "Limpar pesquisa",
@@ -5551,7 +5551,8 @@ const snapshotAccountTranslationAdditions = {
       snapshotRestoreConfirm: "Restore the snapshot from {date}? The current workspace will be replaced, while passwords and two-step verification stay unchanged.",
       snapshotDeleteConfirm: "Permanently delete the snapshot from {date}? This cannot be undone.",
       snapshotRestoring: "Verifying and restoring the snapshot...",
-      snapshotRestored: "Snapshot restored: {pages} pages, {blocks} blocks, {attachments} attachments, and {pageVersions} history entries.",
+      snapshotRestored: "Snapshot restored: {pages} pages, {blocks} blocks, {attachments} attachments, {shares} page permissions, {collectionShares} collection permissions, and {pageVersions} history entries.",
+      restorePermissionsWarning: "Restoring can reinstate revoked sharing permissions, including collection administrator access.",
       restoreWithoutSafetySnapshotConfirm: "The current workspace could not be saved as a snapshot first, so nothing was replaced. If you restore anyway, the current workspace cannot be brought back. Restore without a safety snapshot?",
       restoreWithoutSafetySnapshot: "Restore without snapshot",
       safetySnapshotSaved: "The workspace as it was before is kept as an automatic snapshot.",
@@ -5601,6 +5602,8 @@ const snapshotAccountTranslationAdditions = {
       snapshotFieldAttachmentFile: "Attachment file integrity",
       snapshotFieldTagState: "Tag records",
       snapshotFieldSharingState: "Sharing grant records",
+      snapshotFieldCollectionShares: "Collection permission changes",
+      snapshotFieldCustomIconPublications: "Custom icon access changes",
       snapshotFieldHistoryData: "Version history data",
       snapshotFieldAccountName: "Account display name",
       snapshotFieldAccountAvatar: "Account avatar",
@@ -5653,7 +5656,8 @@ const snapshotAccountTranslationAdditions = {
       snapshotRestoreConfirm: "{date}의 스냅샷으로 복원할까요? 현재 워크스페이스는 교체되지만 비밀번호와 2단계 인증 정보는 변경되지 않습니다.",
       snapshotDeleteConfirm: "{date}의 스냅샷을 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
       snapshotRestoring: "스냅샷 무결성을 검증하고 복원하는 중...",
-      snapshotRestored: "스냅샷 복원이 완료되었습니다: 페이지 {pages}개, 블록 {blocks}개, 첨부파일 {attachments}개, 버전 기록 {pageVersions}개.",
+      snapshotRestored: "스냅샷 복원이 완료되었습니다: 페이지 {pages}개, 블록 {blocks}개, 첨부파일 {attachments}개, 페이지 공유 권한 {shares}개, 컬렉션 공유 권한 {collectionShares}개, 버전 기록 {pageVersions}개.",
+      restorePermissionsWarning: "복원하면 이전에 회수한 공유 권한이 다시 부여될 수 있습니다. 컬렉션 관리자 권한도 포함됩니다.",
       restoreWithoutSafetySnapshotConfirm: "현재 워크스페이스를 먼저 스냅샷으로 저장하지 못해 아무것도 교체하지 않았습니다. 그래도 복원하면 지금의 워크스페이스는 되돌릴 수 없습니다. 안전 스냅샷 없이 복원할까요?",
       restoreWithoutSafetySnapshot: "스냅샷 없이 복원",
       safetySnapshotSaved: "복원 전 워크스페이스는 자동 스냅샷으로 보관했습니다.",
@@ -5703,6 +5707,8 @@ const snapshotAccountTranslationAdditions = {
       snapshotFieldAttachmentFile: "첨부파일 무결성",
       snapshotFieldTagState: "태그 레코드",
       snapshotFieldSharingState: "공유 권한 레코드",
+      snapshotFieldCollectionShares: "컬렉션 공유 권한 변경",
+      snapshotFieldCustomIconPublications: "사용자 지정 아이콘 접근 권한 변경",
       snapshotFieldHistoryData: "버전 기록 데이터",
       snapshotFieldAccountName: "계정 표시 이름",
       snapshotFieldAccountAvatar: "계정 아바타",
@@ -7199,7 +7205,8 @@ const catalogCompletionTranslations = {
     "account.snapshotRestoreConfirm": "{date} のスナップショットを復元しますか？現在のワークスペースは置き換えられますが、パスワードと2段階認証は変更されません。",
     "account.snapshotDeleteConfirm": "{date} のスナップショットを完全に削除しますか？この操作は元に戻せません。",
     "account.snapshotRestoring": "スナップショットを確認して復元しています...",
-    "account.snapshotRestored": "スナップショットを復元しました: ページ {pages}、ブロック {blocks}、添付ファイル {attachments}、履歴 {pageVersions} 件。",
+    "account.snapshotRestored": "スナップショットを復元しました: ページ {pages}、ブロック {blocks}、添付ファイル {attachments}、ページ共有権限{shares}件、コレクション共有権限{collectionShares}件、履歴 {pageVersions} 件。",
+    "account.restorePermissionsWarning": "復元すると、コレクションの管理者権限を含め、取り消した共有権限が再び付与される場合があります。",
     "account.restoreWithoutSafetySnapshotConfirm": "先に現在のワークスペースをスナップショットとして保存できなかったため、何も置き換えていません。このまま復元すると、現在のワークスペースには戻せません。安全用スナップショットなしで復元しますか？",
     "account.restoreWithoutSafetySnapshot": "スナップショットなしで復元",
     "account.safetySnapshotSaved": "復元前のワークスペースは自動スナップショットとして保存しました。",
@@ -7250,6 +7257,8 @@ const catalogCompletionTranslations = {
     "account.snapshotFieldAttachmentFile": "添付ファイルの整合性",
     "account.snapshotFieldTagState": "タグの記録",
     "account.snapshotFieldSharingState": "共有権限の記録",
+    "account.snapshotFieldCollectionShares": "コレクションの共有権限の変更",
+    "account.snapshotFieldCustomIconPublications": "カスタムアイコンのアクセス権の変更",
     "account.snapshotFieldHistoryData": "バージョン履歴データ",
     "account.snapshotFieldAccountName": "アカウントの表示名",
     "account.snapshotFieldAccountAvatar": "アカウントのアバター",
@@ -7874,7 +7883,8 @@ const catalogCompletionTranslations = {
     "account.snapshotRestoreConfirm": "Restaurer l’instantané du {date} ? L’espace de travail actuel sera remplacé ; les mots de passe et la vérification en deux étapes resteront inchangés.",
     "account.snapshotDeleteConfirm": "Supprimer définitivement l’instantané du {date} ? Cette action est irréversible.",
     "account.snapshotRestoring": "Vérification et restauration de l’instantané...",
-    "account.snapshotRestored": "Instantané restauré : {pages} pages, {blocks} blocs, {attachments} pièces jointes et {pageVersions} entrées d’historique.",
+    "account.snapshotRestored": "Instantané restauré : {pages} pages, {blocks} blocs, {attachments} pièces jointes, {shares} droits de partage de pages, {collectionShares} droits de partage de collections et {pageVersions} entrées d’historique.",
+    "account.restorePermissionsWarning": "La restauration peut rétablir des droits de partage révoqués, y compris les droits d’administration de collections.",
     "account.restoreWithoutSafetySnapshotConfirm": "L’espace de travail actuel n’a pas pu être enregistré d’abord comme instantané ; rien n’a été remplacé. Si vous restaurez quand même, l’espace de travail actuel ne pourra pas être récupéré. Restaurer sans instantané de sécurité ?",
     "account.restoreWithoutSafetySnapshot": "Restaurer sans instantané",
     "account.safetySnapshotSaved": "L’espace de travail d’avant est conservé dans un instantané automatique.",
@@ -7925,6 +7935,8 @@ const catalogCompletionTranslations = {
     "account.snapshotFieldAttachmentFile": "Intégrité des pièces jointes",
     "account.snapshotFieldTagState": "Enregistrements d’étiquettes",
     "account.snapshotFieldSharingState": "Enregistrements des droits de partage",
+    "account.snapshotFieldCollectionShares": "Modifications des droits de partage de la collection",
+    "account.snapshotFieldCustomIconPublications": "Modifications de l’accès aux icônes personnalisées",
     "account.snapshotFieldHistoryData": "Données de l’historique des versions",
     "account.snapshotFieldAccountName": "Nom affiché du compte",
     "account.snapshotFieldAccountAvatar": "Avatar du compte",
@@ -8537,7 +8549,8 @@ const catalogCompletionTranslations = {
     "account.snapshotRestoreConfirm": "Den Snapshot vom {date} wiederherstellen? Der aktuelle Arbeitsbereich wird ersetzt; Passwörter und Zwei-Schritt-Verifizierung bleiben unverändert.",
     "account.snapshotDeleteConfirm": "Den Snapshot vom {date} endgültig löschen? Dies kann nicht rückgängig gemacht werden.",
     "account.snapshotRestoring": "Snapshot wird geprüft und wiederhergestellt...",
-    "account.snapshotRestored": "Snapshot wiederhergestellt: {pages} Seiten, {blocks} Blöcke, {attachments} Anhänge und {pageVersions} Verlaufseinträge.",
+    "account.snapshotRestored": "Snapshot wiederhergestellt: {pages} Seiten, {blocks} Blöcke, {attachments} Anhänge, {shares} Seitenfreigaben, {collectionShares} Sammlungsfreigaben und {pageVersions} Verlaufseinträge.",
+    "account.restorePermissionsWarning": "Die Wiederherstellung kann entzogene Freigaben erneut erteilen, auch Administratorrechte für Sammlungen.",
     "account.restoreWithoutSafetySnapshotConfirm": "Der aktuelle Arbeitsbereich konnte nicht zuerst als Snapshot gespeichert werden, daher wurde nichts ersetzt. Wenn Sie trotzdem wiederherstellen, lässt sich der aktuelle Arbeitsbereich nicht zurückholen. Ohne Sicherheits-Snapshot wiederherstellen?",
     "account.restoreWithoutSafetySnapshot": "Ohne Snapshot wiederherstellen",
     "account.safetySnapshotSaved": "Der vorherige Arbeitsbereich wurde als automatischer Snapshot aufbewahrt.",
@@ -8588,6 +8601,8 @@ const catalogCompletionTranslations = {
     "account.snapshotFieldAttachmentFile": "Integrität der Anhänge",
     "account.snapshotFieldTagState": "Tag-Einträge",
     "account.snapshotFieldSharingState": "Einträge zu Freigaberechten",
+    "account.snapshotFieldCollectionShares": "Änderungen der Freigaberechte für die Sammlung",
+    "account.snapshotFieldCustomIconPublications": "Änderungen der Zugriffsrechte für eigene Symbole",
     "account.snapshotFieldHistoryData": "Daten des Versionsverlaufs",
     "account.snapshotFieldAccountName": "Anzeigename des Kontos",
     "account.snapshotFieldAccountAvatar": "Avatar des Kontos",
@@ -9200,7 +9215,8 @@ const catalogCompletionTranslations = {
     "account.snapshotRestoreConfirm": "¿Restaurar la instantánea del {date}? El espacio de trabajo actual se reemplazará; las contraseñas y la verificación en dos pasos no cambiarán.",
     "account.snapshotDeleteConfirm": "¿Eliminar definitivamente la instantánea del {date}? Esta acción no se puede deshacer.",
     "account.snapshotRestoring": "Verificando y restaurando la instantánea...",
-    "account.snapshotRestored": "Instantánea restaurada: {pages} páginas, {blocks} bloques, {attachments} archivos adjuntos y {pageVersions} entradas de historial.",
+    "account.snapshotRestored": "Instantánea restaurada: {pages} páginas, {blocks} bloques, {attachments} archivos adjuntos, {shares} permisos de página, {collectionShares} permisos de colección y {pageVersions} entradas de historial.",
+    "account.restorePermissionsWarning": "La restauración puede restablecer permisos revocados, incluido el acceso de administrador a las colecciones.",
     "account.restoreWithoutSafetySnapshotConfirm": "No se pudo guardar primero el espacio de trabajo actual como instantánea, así que no se reemplazó nada. Si restauras igualmente, no podrás recuperar el espacio de trabajo actual. ¿Restaurar sin instantánea de seguridad?",
     "account.restoreWithoutSafetySnapshot": "Restaurar sin instantánea",
     "account.safetySnapshotSaved": "El espacio de trabajo anterior se guardó como instantánea automática.",
@@ -9251,6 +9267,8 @@ const catalogCompletionTranslations = {
     "account.snapshotFieldAttachmentFile": "Integridad de los archivos adjuntos",
     "account.snapshotFieldTagState": "Registros de etiquetas",
     "account.snapshotFieldSharingState": "Registros de permisos compartidos",
+    "account.snapshotFieldCollectionShares": "Cambios en los permisos de la colección",
+    "account.snapshotFieldCustomIconPublications": "Cambios de acceso a los iconos personalizados",
     "account.snapshotFieldHistoryData": "Datos del historial de versiones",
     "account.snapshotFieldAccountName": "Nombre visible de la cuenta",
     "account.snapshotFieldAccountAvatar": "Avatar de la cuenta",
@@ -9863,7 +9881,8 @@ const catalogCompletionTranslations = {
     "account.snapshotRestoreConfirm": "Restaurar o snapshot de {date}? O espaço de trabalho atual será substituído; as senhas e a verificação em duas etapas não mudam.",
     "account.snapshotDeleteConfirm": "Excluir permanentemente o snapshot de {date}? Esta ação não pode ser desfeita.",
     "account.snapshotRestoring": "Verificando e restaurando o snapshot...",
-    "account.snapshotRestored": "Snapshot restaurado: {pages} páginas, {blocks} blocos, {attachments} anexos e {pageVersions} entradas de histórico.",
+    "account.snapshotRestored": "Snapshot restaurado: {pages} páginas, {blocks} blocos, {attachments} anexos, {shares} permissões de página, {collectionShares} permissões de coleção e {pageVersions} entradas de histórico.",
+    "account.restorePermissionsWarning": "A restauração pode restabelecer permissões revogadas, inclusive o acesso de administrador às coleções.",
     "account.restoreWithoutSafetySnapshotConfirm": "Não foi possível salvar primeiro o espaço de trabalho atual como snapshot, então nada foi substituído. Se você restaurar mesmo assim, o espaço de trabalho atual não poderá ser recuperado. Restaurar sem snapshot de segurança?",
     "account.restoreWithoutSafetySnapshot": "Restaurar sem snapshot",
     "account.safetySnapshotSaved": "O espaço de trabalho anterior foi guardado como snapshot automático.",
@@ -9914,6 +9933,8 @@ const catalogCompletionTranslations = {
     "account.snapshotFieldAttachmentFile": "Integridade dos anexos",
     "account.snapshotFieldTagState": "Registros de etiquetas",
     "account.snapshotFieldSharingState": "Registros de permissões de compartilhamento",
+    "account.snapshotFieldCollectionShares": "Alterações nas permissões da coleção",
+    "account.snapshotFieldCustomIconPublications": "Alterações no acesso aos ícones personalizados",
     "account.snapshotFieldHistoryData": "Dados do histórico de versões",
     "account.snapshotFieldAccountName": "Nome de exibição da conta",
     "account.snapshotFieldAccountAvatar": "Avatar da conta",

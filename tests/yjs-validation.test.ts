@@ -4,6 +4,7 @@ import {
   applyValidatedYjsStateUpdate,
   applyValidatedYjsUpdate,
   createValidatedYjsDocument,
+  createValidatedYjsStateUpdate,
   InvalidYjsUpdateError
 } from "../src/lib/yjs-validation.js";
 
@@ -43,6 +44,36 @@ function buildSkipFloodUpdate(structCount: number) {
 }
 
 describe("server-side Yjs validation", () => {
+  it.each(["insert", "delete"])("requires the predecessor of a dependent %s in each committed row", (operation) => {
+    const source = new Y.Doc();
+    const empty = Y.encodeStateAsUpdate(source);
+    const title = source.getText("title");
+    title.insert(0, "A");
+    const base = Y.encodeStateAsUpdate(source);
+    const before = Y.encodeStateVector(source);
+    title.insert(1, "B");
+    const predecessor = Y.encodeStateAsUpdate(source, before);
+    const after = Y.encodeStateVector(source);
+    if (operation === "insert") title.insert(2, "C");
+    else title.delete(1, 1);
+    const dependent = Y.encodeStateAsUpdate(source, after);
+
+    // Neither bootstrap nor a live room may accept a partial edit. A later
+    // row must not be allowed to complete an invalid earlier row on replay.
+    const partial = Y.mergeUpdates([base, dependent]);
+    expect(() => applyValidatedYjsStateUpdate(empty, partial, limit)).toThrow(InvalidYjsUpdateError);
+    expect(() => applyValidatedYjsStateUpdate(base, dependent, limit)).toThrow(InvalidYjsUpdateError);
+    expect(() => applyValidatedYjsStateUpdate(partial, predecessor, limit)).toThrow(InvalidYjsUpdateError);
+    expect(() => createValidatedYjsDocument([partial], limit)).toThrow(InvalidYjsUpdateError);
+    expect(() => createValidatedYjsStateUpdate([base, dependent, predecessor], limit)).toThrow(InvalidYjsUpdateError);
+
+    const ordered = createValidatedYjsDocument([base, predecessor, dependent], limit);
+    const merged = applyValidatedYjsStateUpdate(base, Y.mergeUpdates([predecessor, dependent]), limit);
+    expect(titleOf(ordered)).toBe(titleOf(source));
+    expect(titleOf(merged.document)).toBe(titleOf(source));
+    for (const doc of [source, ordered, merged.document]) doc.destroy();
+  });
+
   it("merges concurrent updates deterministically while leaving the live document isolated", () => {
     const base = new Y.Doc();
     base.getText("title").insert(0, "BrainVault");

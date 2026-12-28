@@ -99,8 +99,13 @@ async function rename(body: any) {
 }
 it("rename requires the current password", async () => {
   await expect(rename({ name: "Renamed" })).rejects.toThrow();
-  await expect(rename({ name: "Renamed", currentPassword: "wrong" })).rejects.toMatchObject({ code: "CURRENT_PASSWORD_INCORRECT" });
   expect(state.execute).not.toHaveBeenCalled();
+  await expect(rename({ name: "Renamed", currentPassword: "wrong" })).rejects.toMatchObject({ code: "CURRENT_PASSWORD_INCORRECT" });
+  expect(state.execute).toHaveBeenCalledWith(expect.stringContaining("SET failed_login_attempts = ?"),
+    [1, expect.any(Date), null, "usr_test"]);
+  expect(state.execute).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO user_login_attempts"),
+    [expect.any(String), "198.51.100.100", "FAILURE", "usr_test"]);
+  expect(state.execute).not.toHaveBeenCalledWith(expect.stringContaining("user_passkeys"), expect.anything());
 });
 it.each(["session", "version"])("rename rejects a stale %s before writing", async (boundary) => {
   if (boundary === "session") state.session = false;
@@ -121,5 +126,7 @@ it("rename updates only an owned credential inside a transaction", async () => {
 it("rename rejects foreign or missing credentials", async () => {
   state.owned = false;
   await expect(rename({ name: "Renamed", currentPassword: "current-password" })).rejects.toMatchObject({ code: "PASSKEY_NOT_FOUND" });
-  expect(state.execute).not.toHaveBeenCalled();
+  // Password bookkeeping is attempted in the transaction before the ownership check.
+  expect(state.execute).toHaveBeenCalledTimes(1);
+  expect(state.execute).toHaveBeenCalledWith(expect.stringContaining("SET failed_login_attempts = 0"), ["usr_test"]);
 });

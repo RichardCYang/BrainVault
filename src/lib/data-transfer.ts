@@ -1513,8 +1513,9 @@ function customIconValueHash(value: string) {
 }
 
 function localCustomIconPublicPath(value: string | null) {
-  if (!value?.startsWith(imageIconPrefix)) return null;
-  const publicPath = value.slice(imageIconPrefix.length).trim();
+  const normalized = value?.trim();
+  if (!normalized?.startsWith(imageIconPrefix)) return null;
+  const publicPath = normalized.slice(imageIconPrefix.length).trim();
   return isServerCustomIconPath(publicPath) ? publicPath : null;
 }
 

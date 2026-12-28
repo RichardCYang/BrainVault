@@ -215,7 +215,7 @@ function totpHarness(threshold=3, {enabled=true,reused=false}={}) {
   const ip=factory(erase('src/lib/totp-ip-block.ts'),globals,['isPermanentlyBlockedTotpIp','recordTotpIpFailure','clearTotpIpFailures']);
   const code=erase('src/routes/mfa.routes.ts');
   const functions=section(code,'async function reserveMfaAttempt(', 'async function recordReservedMfaFailure(')
-    +section(code,'async function getLoginUserForUpdate(', 'function createMfaLoginResult(');
+    +section(code,'async function getLoginUserForUpdate(', 'async function createMfaLoginResult(');
   let handler;
   const route=section(code,'mfaRouter.post(\n  "/login/totp",','mfaRouter.post(\n  "/login/passkey/options",');
   const noop=()=>{};
@@ -278,7 +278,7 @@ function authHarness() {
     loginIpRateLimit:noop,loginAccountRateLimit:noop,validate:noop,registerSchema:{},loginSchema:{},
     padRegistrationResponse:async()=>{},padLoginResponse:async()=>{},getClientIpAddress:()=> '8.8.8.8',enforceCountryLoginPolicy:async()=>{},isPreAuthLoginPolicyDenial:()=>false,
     getMfaMethods:async()=>({totp:false,passkey:false}),normalizeAuthVersion:()=>1,
-    clearMfaCeremonyBinding:noop,setAuthSessionCookie:noop,signAuthToken:()=> 'token',toPublicUser:u=>({id:u.id})
+    clearMfaCeremonyBinding:noop,setAuthSessionCookie:noop,createAuthSession:async()=> 'token',toPublicUser:u=>({id:u.id})
   };
   factory(section(source,'authRouter.post(\n  "/register",','authRouter.post("/logout",'),globals,[]);
   const invoke=async(route,body)=>{

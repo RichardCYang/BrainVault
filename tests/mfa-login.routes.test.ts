@@ -15,7 +15,7 @@ vi.mock("../src/lib/db.js", () => ({
 }));
 
 import { createApp } from "../src/app.js";
-import { hashPassword } from "../src/lib/auth.js";
+import { getAuthTokenExpiresAt, hashPassword, verifyAuthToken } from "../src/lib/auth.js";
 
 let user: Record<string, unknown>;
 
@@ -75,6 +75,7 @@ describe("MFA login gate", () => {
   it("keeps TOTP available when only legacy passkeys are registered", async () => {
     const response = await login(true, [createPasskeyFixture("ec").publicKey]).expect(200);
     expect(response.body).toMatchObject({ mfaRequired: true, methods: { totp: true, passkey: false } });
+    expect(database.execute).not.toHaveBeenCalledWith(expect.stringContaining("INTO user_auth_sessions"), expect.anything());
   });
 
   it("never turns legacy-only MFA into password-only access", async () => {
@@ -84,6 +85,15 @@ describe("MFA login gate", () => {
       ? "PASSKEY_REENROLLMENT_REQUIRED" : "PASSKEY_ML_DSA_UNAVAILABLE");
     expect(response.body.user).toBeUndefined();
     expect(response.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("withholds the cookie if the new device session could not be registered", async () => {
+    database.execute.mockImplementation(async (sql: string) => ({
+      affectedRows: sql.includes("INTO user_auth_sessions") ? 0 : 1
+    }));
+    const response = await login(false, []).expect(500);
+    expect(response.headers["set-cookie"]).toBeUndefined();
+    expect(response.body.user).toBeUndefined();
   });
 
   it("issues a cookie-only session when no MFA method is configured", async () => {
@@ -96,5 +106,11 @@ describe("MFA login gate", () => {
     expect(joinedSetCookie).toContain("brainvault_session=");
     expect(joinedSetCookie).toContain("HttpOnly");
     expect(joinedSetCookie).toContain("SameSite=Strict");
+    const token = joinedSetCookie.match(/brainvault_session=([^;]+)/)![1];
+    const payload = verifyAuthToken(token);
+    const inserts = database.execute.mock.calls.filter(([sql]) => sql.includes("INTO user_auth_sessions"));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0][1].slice(0, 3)).toEqual([payload.sessionId, user.id, user.auth_version]);
+    expect(inserts[0][1][9]).toEqual(getAuthTokenExpiresAt(token));
   });
 });

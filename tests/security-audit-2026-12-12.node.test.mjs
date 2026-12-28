@@ -96,7 +96,7 @@ test("F-02: all password-reauthenticated endpoints run bcrypt outside FOR UPDATE
     const precheckIndex = route.indexOf("await precheckMfaReauthenticationPassword(");
     const txIndex = route.indexOf("await transaction(async (client) =>");
     const stepUpIndex = route.indexOf(`consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "${stepUpAction}"`);
-    const decisionIndex = route.indexOf("assertLockedPasswordDecision(lockedUser, precheck)");
+    const decisionIndex = route.indexOf("await mfaReauthenticationFailure(client, lockedUser, precheck, req)");
     assert.ok(precheckIndex > 0 && txIndex > precheckIndex, `${routePath}: bcrypt precheck must run before transaction`);
     assert.ok(stepUpIndex > txIndex && decisionIndex > stepUpIndex, `${routePath}: MFA step-up must precede password decision`);
     assert.doesNotMatch(route.slice(txIndex), /await verifyPassword\(/);

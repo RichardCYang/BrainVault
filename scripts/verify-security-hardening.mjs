@@ -109,7 +109,8 @@ const authRoutesSource = contains("src/routes/auth.routes.ts", [
   "DELETE FROM mfa_totp_setups WHERE user_id = ?",
   "accountReauthenticationRateLimit",
   'authRouter.post("/logout", requireAuth',
-  "disconnectUserCollaborators(updatedUser.id",
+  "disconnectUserCollaborators(outcome.userId",
+  "await createAuthSession(req, user)",
   "res.locals.authenticationPending = true",
   "res.status(202).json({ ok: true })",
   "same status, response shape",
@@ -140,7 +141,8 @@ const mfaRoutesSource = contains("src/routes/mfa.routes.ts", [
   "async function reserveMfaAttempt",
   "SET failed_attempts = failed_attempts + 1",
   "FROM user_totp_credentials WHERE user_id = ? FOR UPDATE",
-  "return createMfaLoginResult(loginUser)",
+  "return createMfaLoginResult(loginUser, req, client)",
+  "await createAuthSession(req, user, client)",
   'res.setHeader("Cache-Control", "private, no-store")',
   "currentPassword: passwordInputSchema(1)"
 ]);

@@ -96,7 +96,17 @@ function assertUpdatePreflight(update: Uint8Array, maxStateBytes: number) {
   }
 }
 
+// Yjs retains out-of-order operations and re-encodes them even though the
+// visible document does not yet reflect them. Each authorized write must be
+// complete on its own, before any later writer can supply dependencies.
+function assertFullyIntegrated(document: Y.Doc) {
+  if (document.store.pendingStructs !== null || document.store.pendingDs !== null) {
+    throw new InvalidYjsUpdateError("The collaboration update has unresolved edits or deletions");
+  }
+}
+
 function encodeBoundedState(document: Y.Doc, maxStateBytes: number) {
+  assertFullyIntegrated(document);
   const stateUpdate = Y.encodeStateAsUpdate(document);
   if (stateUpdate.byteLength > maxStateBytes) {
     throw new InvalidYjsUpdateError("The resulting collaboration document is too large");
@@ -116,10 +126,7 @@ function rebuildValidatedYjsHistory(
   for (const update of updates) {
     assertUpdatePreflight(update, maxStateBytes);
     Y.applyUpdate(document, update);
-    // Individually bounded delete-only updates can accumulate in pendingDs.
-    // Check their combined canonical encoding before applying another history
-    // row. Ordinary, fully integrated histories avoid this extra encoding.
-    if (document.store.pendingDs !== null) encodeBoundedState(document, maxStateBytes);
+    assertFullyIntegrated(document);
   }
   return encodeBoundedState(document, maxStateBytes);
 }
@@ -185,12 +192,12 @@ export function applyValidatedYjsStateUpdate(
     assertUpdatePreflight(update, maxStateBytes);
     assertUpdatePreflight(currentState, maxStateBytes);
     Y.applyUpdate(candidate, currentState);
+    assertFullyIntegrated(candidate);
     const currentStateVector = Y.encodeStateVector(candidate);
     Y.applyUpdate(candidate, update);
     const stateUpdate = encodeBoundedState(candidate, maxStateBytes);
     const incrementalUpdate = Y.encodeStateAsUpdate(candidate, currentStateVector);
-    // Pending Yjs structs can be re-emitted when an incremental encoding is
-    // generated. Validate the exact row candidate before callers persist it.
+    // Validate the exact row candidate before callers persist it.
     assertUpdatePreflight(incrementalUpdate, maxStateBytes);
     return {
       document: candidate,

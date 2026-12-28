@@ -684,6 +684,7 @@ describe("Complete data transfer routes", () => {
       pageVersions: 1, navigationCollapsedPages: 1, navigationOrderedPages: 1, collectionShares: 0, pageComments: 0
     });
     expect(restored.body.sharing).toEqual({ mode: "backup", count: 1 });
+    expect(restored.body.collectionSharing).toEqual({ mode: "backup", count: 0 });
     expect(store.pages.get(pageId)?.title).toBe("Original Page");
     expect(Number(store.pages.get(pageId)?.edit_version)).toBeGreaterThan(stalePageVersion);
     expect(Number(store.blocks.get(blockId)?.edit_version)).toBeGreaterThan(staleBlockVersion);

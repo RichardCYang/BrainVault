@@ -92,7 +92,8 @@ describe("reported security reproductions are now blocked", () => {
   it("P10 signs MFA login tokens while holding the revocation lock", async () => {
     const routes = await source("src/routes/mfa.routes.ts");
     expect(routes).toContain("SELECT * FROM users WHERE id = ? FOR UPDATE");
-    expect(routes).toContain("return createMfaLoginResult(loginUser)");
+    expect(routes).toContain("return createMfaLoginResult(loginUser, req, client)");
+    expect(routes).toContain("token: await createAuthSession(req, user, client)");
     expect(routes).not.toContain("finishLogin");
   });
 

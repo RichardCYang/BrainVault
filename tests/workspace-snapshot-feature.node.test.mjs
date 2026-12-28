@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { setLanguage, supportedLanguages, t } from "../public/i18n.js";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+
+test("restore warnings and grant diffs are translated and both grant counts are visible", () => {
+  for (const { code } of supportedLanguages) {
+    setLanguage(code, { persist: false });
+    for (const key of [
+      "account.restorePermissionsWarning",
+      "account.snapshotFieldCollectionShares",
+      "account.snapshotFieldCustomIconPublications"
+    ]) assert.notEqual(t(key), key);
+    for (const key of ["account.snapshotRestored", "account.importComplete"]) {
+      const message = t(key, { shares: 123, collectionShares: 456 });
+      assert.match(message, /123/);
+      assert.match(message, /456/);
+    }
+  }
+});
 
 test("workspace snapshots stay owner-scoped, private, checksummed, and bounded at creation", async () => {
   const [snapshotLib, snapshotRoute, env, migration, app, dataRoute] = await Promise.all([

@@ -294,6 +294,12 @@ function toSafeHistoryMetric(value: unknown, label: string) {
 }
 
 
+function isAdmittedClient(room: Room, client: ClientContext) {
+  // Both states are entered only after the post-registration access checks.
+  // Bootstrap waiters must receive the first update before sync-complete.
+  return client.synced || room.waitingForBootstrap.has(client.id);
+}
+
 function publicPresence(client: ClientContext, includeIdentity = true) {
   const presence = {
     connectionId: client.id,
@@ -770,10 +776,8 @@ export class PageCollaborationHub {
         rateWindowStartedAt: Date.now(),
         frameCount: 0,
         byteCount: 0,
-        // Upgrade admission just performed the same durable credential, policy,
-        // and page-access checks. Cache only successful verdicts for a very short
-        // interval; mutation transactions still re-authorize under locks.
-        accessValidatedAt: Date.now(),
+        // A revocation before registration could have missed this connection.
+        accessValidatedAt: 0,
         accessValidationPromise: null
       };
       room.clients.set(client.id, client);
@@ -862,7 +866,7 @@ export class PageCollaborationHub {
           connection.close(4003, "Access from this IP country is blocked");
           return;
         }
-        if (error instanceof ApiError && error.statusCode === 404) {
+        if (error instanceof ApiError && (error.statusCode === 403 || error.statusCode === 404)) {
           connection.close(4003, "Page access was removed");
           return;
         }
@@ -875,6 +879,7 @@ export class PageCollaborationHub {
         || !room.clients.has(client.id)
       ) return;
 
+      client.accessValidatedAt = Date.now();
       if (room.maxUpdateId > 0) {
         // A reconnect needs the canonical state and durable cursor, not every
         // historical frame. This keeps synchronization work bounded even when
@@ -884,7 +889,7 @@ export class PageCollaborationHub {
       connection.sendJson({
         type: "presence",
         clients: [...room.clients.values()]
-          .filter((item) => item.id !== client.id)
+          .filter((item) => item.id !== client.id && isAdmittedClient(room, item))
           .map((item) => publicPresence(item, true))
       });
 
@@ -1313,6 +1318,7 @@ export class PageCollaborationHub {
       || this.rooms.get(room.pageId) !== room
       || !room.clients.has(client.id)
       || !client.socket.isOpen
+      || !isAdmittedClient(room, client)
     ) return false;
 
     const now = Date.now();
@@ -1991,7 +1997,7 @@ export class PageCollaborationHub {
     if (!room.clients.delete(client.id)) return;
     this.untrackClient(room.pageId, client.user.id, client.ipAddress);
     room.waitingForBootstrap.delete(client.id);
-    this.broadcastPresenceUpdate(room, client, { removed: true });
+    if (client.accessValidatedAt > 0) this.broadcastPresenceUpdate(room, client, { removed: true });
 
     if (
       room.bootstrapLeaderId === client.id
@@ -2032,6 +2038,7 @@ export class PageCollaborationHub {
       };
       for (const room of this.rooms.values()) {
         for (const client of room.clients.values()) {
+          if (!isAdmittedClient(room, client)) continue;
           tasks.push(async () => {
             try {
               const currentUser = await db.queryOne<{

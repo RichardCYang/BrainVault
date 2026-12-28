@@ -28,7 +28,7 @@ server {
     listen [::]:80;
     server_name notes.example.com;
     access_log /var/log/nginx/brainvault.access.log brainvault_safe;
-    return 308 https://$host$request_uri;
+    return 308 https://$server_name$request_uri;
 }
 
 server {

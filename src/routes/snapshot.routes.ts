@@ -10,6 +10,9 @@ import {
   wantsRestoreWithoutSafetySnapshot
 } from "../lib/workspace-snapshots.js";
 import { getWorkspaceBackupCapacity } from "../lib/data-transfer.js";
+import { registerActiveBackupExport } from "../lib/active-backup-exports.js";
+import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
+import { transaction } from "../lib/db.js";
 import { toPublicUser } from "../lib/mappers.js";
 import { requireRestoreOperationId } from "../lib/data-restore-operation.js";
 import { requireRecentAuthentication, requireAuth, requireRequestAuthScope } from "../middleware/auth.js";
@@ -47,15 +50,29 @@ snapshotRouter.post("/", requireRecentAuthentication, dataExportRateLimit, async
   res.status(201).json({ snapshot });
 });
 
-snapshotRouter.get<SnapshotRouteParams>("/:snapshotId/diff", requireRecentAuthentication, dataExportRateLimit, dataExportConcurrencyLimit, requireSameOriginCookieRequest, validate({ params: snapshotParamsSchema }), async (req, res) => {
-  try {
-    const user = requireUser(req.user);
-    const diff = await diffWorkspaceSnapshot(user.id, req.params.snapshotId);
-    res.json({ diff });
-  } finally {
-    finishDataExportProcessing(res);
+snapshotRouter.get<SnapshotRouteParams>("/:snapshotId/diff",
+  requireRecentAuthentication,
+  requireSameOriginCookieRequest,
+  dataExportRateLimit,
+  validate({ params: snapshotParamsSchema }),
+  dataExportConcurrencyLimit,
+  async (req, res) => {
+    try {
+      const user = requireUser(req.user);
+      const authScope = requireRequestAuthScope(req);
+      const unregister = registerActiveBackupExport(user.id, authScope.sessionId, () => res.destroy());
+      // Keep cancellation active until the response has actually drained.
+      res.once("finish", unregister);
+      res.once("close", unregister);
+      const diff = await diffWorkspaceSnapshot(user.id, req.params.snapshotId);
+      if (res.destroyed) return;
+      await transaction((client) => assertCurrentAuthSessionBoundary(user.id, authScope, client));
+      if (!res.destroyed) res.json({ diff });
+    } finally {
+      finishDataExportProcessing(res);
+    }
   }
-});
+);
 
 snapshotRouter.post<SnapshotRouteParams>(
   "/:snapshotId/restore",
@@ -78,6 +95,7 @@ snapshotRouter.post<SnapshotRouteParams>(
         user: toPublicUser(result.user),
         counts: result.counts,
         sharing: result.sharing,
+        collectionSharing: result.collectionSharing,
         safetySnapshotId: "safetySnapshotId" in result ? result.safetySnapshotId : null
       });
     } finally {

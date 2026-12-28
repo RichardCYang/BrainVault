@@ -308,7 +308,13 @@ dataRouter.post(
       if (safetySnapshotId) {
         await pruneAutomaticSnapshots(user.id, authScopeAfterRestore(authScope, result.user), [safetySnapshotId]);
       }
-      res.json({ user: toPublicUser(result.user), counts: result.counts, sharing: result.sharing, safetySnapshotId });
+      res.json({
+        user: toPublicUser(result.user),
+        counts: result.counts,
+        sharing: result.sharing,
+        collectionSharing: result.collectionSharing,
+        safetySnapshotId
+      });
     } catch (error) {
       next(error);
     } finally {

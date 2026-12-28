@@ -21,12 +21,13 @@ import {
 import { env } from "../config/env.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { disconnectUserCollaborators } from "../lib/collaboration-server.js";
-import { normalizeAuthVersion, signAuthToken, verifyPassword } from "../lib/auth.js";
+import { normalizeAuthVersion, verifyPassword } from "../lib/auth.js";
 import { ApiError } from "../lib/http.js";
-import { assertCurrentAuthSession } from "../lib/auth-sessions.js";
+import { assertCurrentAuthSession, createAuthSession } from "../lib/auth-sessions.js";
 import { clearMfaCeremonyBinding, readMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress, recordLoginAttempt, type LoginAttemptOutcome } from "../lib/login-history.js";
+import { evaluatePasswordLogin } from "../lib/login-lockout.js";
 import {
   clearTotpIpFailures,
   isPermanentlyBlockedTotpIp,
@@ -445,29 +446,26 @@ async function precheckMfaReauthenticationPassword(
   return { snapshotHash: user.password_hash, matches };
 }
 
-function isUserAccountPasswordLocked(
-  user: UserRow & { login_locked_until?: string | Date | null },
-  nowMs = Date.now()
-) {
-  const value = user.login_locked_until;
-  if (value instanceof Date) return value.getTime() > nowMs;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) && parsed > nowMs;
-  }
-  return false;
-}
-
-function assertLockedPasswordDecision(
+// Return failures so the caller commits the consumed proof and lockout state
+// before reporting the error. Other transaction errors must still roll back.
+async function mfaReauthenticationFailure(
+  client: DbClient,
   lockedUser: UserRow,
-  precheck: { snapshotHash: string; matches: boolean }
+  precheck: { snapshotHash: string; matches: boolean },
+  req: Request
 ) {
-  if (isUserAccountPasswordLocked(lockedUser)) {
-    throw new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.");
-  }
-  if (lockedUser.password_hash !== precheck.snapshotHash || !precheck.matches) {
-    throw new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect");
-  }
+  const passwordMatches = lockedUser.password_hash === precheck.snapshotHash && precheck.matches;
+  const decision = await evaluatePasswordLogin(client, lockedUser.id, passwordMatches);
+  if (passwordMatches && decision === "ALLOWED") return null;
+
+  const locked = decision === "LOCKED";
+  await recordLoginAttempt(lockedUser.id, getClientIpAddress(req), locked ? "LOCKED" : "FAILURE", client);
+  return {
+    ok: false as const,
+    error: locked
+      ? new ApiError(429, "ACCOUNT_TEMPORARILY_LOCKED", "Too many incorrect password attempts. Try again later.")
+      : new ApiError(400, "CURRENT_PASSWORD_INCORRECT", "Current password is incorrect")
+  };
 }
 
 function normalizeMfaStepUpResourceId(action: MfaStepUpAction, resourceId: string | undefined) {
@@ -580,24 +578,20 @@ export async function consumeMfaStepUpIfRequired(
   }
 }
 
-async function rotateAuthenticationCredentials(client: DbClient, user: UserRow) {
+async function rotateAuthenticationCredentials(client: DbClient, user: UserRow, req: Request) {
   const authVersion = normalizeAuthVersion(user.auth_version) + 1;
   await client.execute("UPDATE users SET auth_version = ? WHERE id = ?", [authVersion, user.id]);
   await client.execute("DELETE FROM mfa_login_sessions WHERE user_id = ?", [user.id]);
   await client.execute("DELETE FROM webauthn_challenges WHERE user_id = ?", [user.id]);
   await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [user.id]);
   await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
-  return { ...user, auth_version: authVersion };
+  const token = await createAuthSession(req, { ...user, auth_version: authVersion }, client);
+  return { id: user.id, token };
 }
 
-function issueRotatedAuthenticationSession(res: Response, user: UserRow) {
+function issueRotatedAuthenticationSession(res: Response, user: { id: string; token: string }) {
   disconnectUserCollaborators(user.id, "Authentication credentials changed");
-  const token = signAuthToken({
-    sub: user.id,
-    username: user.username,
-    authVersion: normalizeAuthVersion(user.auth_version)
-  });
-  setAuthSessionCookie(res, token);
+  setAuthSessionCookie(res, user.token);
 }
 
 async function usableMfaMethods(client: DbClient, userId: string, context: "login" | "removal"): Promise<MfaMethods> {
@@ -854,10 +848,10 @@ async function getLoginUserForUpdate(client: DbClient, userId: string) {
   return user;
 }
 
-function createMfaLoginResult(user: UserRow) {
+async function createMfaLoginResult(user: UserRow, req: Request, client: DbClient) {
   return {
     user: toPublicUser(user),
-    token: signAuthToken({ sub: user.id, username: user.username, authVersion: normalizeAuthVersion(user.auth_version) })
+    token: await createAuthSession(req, user, client)
   };
 }
 
@@ -1158,11 +1152,12 @@ mfaRouter.post(
         width: 240
       });
 
-      await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "totp-setup");
-        assertLockedPasswordDecision(lockedUser, precheck);
+        const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
+        if (failure) return failure;
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
         await client.execute(
           `INSERT INTO mfa_totp_setups
@@ -1177,7 +1172,9 @@ mfaRouter.post(
             expiresAt(totpSetupLifetimeMs)
           ]
         );
+        return { ok: true as const };
       });
+      if (!outcome.ok) throw outcome.error;
 
       res.json({ setupToken, secret, otpauthUri: uri, qrCodeDataUrl });
     } catch (error) {
@@ -1267,12 +1264,11 @@ mfaRouter.post(
         );
         await client.execute("DELETE FROM mfa_totp_setups WHERE token_hash = ?", [setupTokenHash]);
         await clearTotpIpFailures(lockedUser.id, sourceIp, client);
-        return { ok: true as const, updatedUser: await rotateAuthenticationCredentials(client, lockedUser) };
+        return { ok: true as const, session: await rotateAuthenticationCredentials(client, lockedUser, req) };
       });
       if (!outcome.ok) throw outcome.error;
-      const { updatedUser } = outcome;
 
-      issueRotatedAuthenticationSession(res, updatedUser);
+      issueRotatedAuthenticationSession(res, outcome.session);
       res.json({ ok: true });
     } catch (error) {
       next(error);
@@ -1292,18 +1288,20 @@ mfaRouter.delete(
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
-      const updatedUser = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "totp-disable");
-        assertLockedPasswordDecision(lockedUser, precheck);
+        const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
+        if (failure) return failure;
         await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [lockedUser.id]);
         await usableMfaMethods(client, lockedUser.id, "removal");
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
-        return rotateAuthenticationCredentials(client, lockedUser);
+        return { ok: true as const, session: await rotateAuthenticationCredentials(client, lockedUser, req) };
       });
+      if (!outcome.ok) throw outcome.error;
 
-      issueRotatedAuthenticationSession(res, updatedUser);
+      issueRotatedAuthenticationSession(res, outcome.session);
       res.json({ ok: true });
     } catch (error) {
       next(error);
@@ -1324,11 +1322,12 @@ mfaRouter.post(
       const { currentPassword, stepUpToken, name, registrationTarget } = req.body as z.infer<typeof passkeyOptionsSchema>;
       requireMlDsaSupport();
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
-      const result = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-register");
-        assertLockedPasswordDecision(lockedUser, precheck);
+        const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
+        if (failure) return failure;
         const existingPasskeys = await client.query<PasskeyRow>(
           `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
                   device_type, backed_up, aaguid, name, created_at, updated_at, last_used_at
@@ -1380,10 +1379,11 @@ mfaRouter.post(
             registrationTarget
           }
         );
-        return { options, challengeToken };
+        return { ok: true as const, options, challengeToken };
       });
+      if (!outcome.ok) throw outcome.error;
 
-      res.json(result);
+      res.json({ options: outcome.options, challengeToken: outcome.challengeToken });
     } catch (error) {
       next(error);
     }
@@ -1484,11 +1484,11 @@ mfaRouter.post(
           [id, lockedUser.id]
         );
         if (!passkey) throw new ApiError(500, "PASSKEY_CREATE_FAILED", "The passkey was not saved");
-        const updatedUser = await rotateAuthenticationCredentials(client, lockedUser);
-        return { passkey, updatedUser };
+        const session = await rotateAuthenticationCredentials(client, lockedUser, req);
+        return { passkey, session };
       });
 
-      issueRotatedAuthenticationSession(res, result.updatedUser);
+      issueRotatedAuthenticationSession(res, result.session);
       res.status(201).json({ passkey: toPublicPasskey(result.passkey) });
     } catch (error) {
       next(error);
@@ -1508,11 +1508,12 @@ mfaRouter.patch(
       const authScope = requireRequestAuthScope(req);
       const { name, currentPassword, stepUpToken } = req.body as z.infer<typeof passkeyRenameSchema>;
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
-      await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, authScope.authVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-rename", id);
-        assertLockedPasswordDecision(lockedUser, precheck);
+        const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
+        if (failure) return failure;
         const passkey = await client.queryOne<{ id: string }>(
           "SELECT id FROM user_passkeys WHERE id = ? AND user_id = ? FOR UPDATE",
           [id, lockedUser.id]
@@ -1522,7 +1523,9 @@ mfaRouter.patch(
           "UPDATE user_passkeys SET name = ? WHERE id = ? AND user_id = ?",
           [name, id, lockedUser.id]
         );
+        return { ok: true as const };
       });
+      if (!outcome.ok) throw outcome.error;
       res.json({ ok: true });
     } catch (error) {
       next(error);
@@ -1543,11 +1546,12 @@ mfaRouter.delete(
       const { id } = req.params as z.infer<typeof passkeyIdParamsSchema>;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
-      const updatedUser = await transaction(async (client) => {
+      const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
         const lockedUser = await getAuthenticationUserForUpdate(client, user.id, expectedAuthVersion);
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-delete", id);
-        assertLockedPasswordDecision(lockedUser, precheck);
+        const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
+        if (failure) return failure;
         const result = await client.execute<{ affectedRows: number }>(
           "DELETE FROM user_passkeys WHERE id = ? AND user_id = ?",
           [id, lockedUser.id]
@@ -1556,10 +1560,11 @@ mfaRouter.delete(
           throw new ApiError(404, "PASSKEY_NOT_FOUND", "Passkey not found");
         }
         await usableMfaMethods(client, lockedUser.id, "removal");
-        return rotateAuthenticationCredentials(client, lockedUser);
+        return { ok: true as const, session: await rotateAuthenticationCredentials(client, lockedUser, req) };
       });
+      if (!outcome.ok) throw outcome.error;
 
-      issueRotatedAuthenticationSession(res, updatedUser);
+      issueRotatedAuthenticationSession(res, outcome.session);
       res.json({ ok: true });
     } catch (error) {
       next(error);
@@ -1647,7 +1652,7 @@ mfaRouter.post(
         await clearTotpIpFailures(activeSession.user_id, activeSession.source_ip, client);
         await recordLoginAttempt(activeSession.user_id, activeSession.source_ip, "SUCCESS", client);
         await completeMfaSession(client, mfaToken, activeSession.user_id, binding);
-        return createMfaLoginResult(loginUser);
+        return createMfaLoginResult(loginUser, req, client);
       });
 
       if ("error" in result) throw result.error;
@@ -1784,7 +1789,7 @@ mfaRouter.post(
         }
         await recordLoginAttempt(activeSession.user_id, activeSession.source_ip, "SUCCESS", client);
         await completeMfaSession(client, mfaToken, activeSession.user_id, binding);
-        return createMfaLoginResult(loginUser);
+        return createMfaLoginResult(loginUser, req, client);
       });
 
       clearMfaCeremonyBinding(res);

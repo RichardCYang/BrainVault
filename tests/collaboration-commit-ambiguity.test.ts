@@ -45,7 +45,7 @@ describe("collaboration commit ambiguity recovery", () => {
       socket: secondSocket,
       user: { id: "usr_second", username: "second", name: "Second", avatar_data: null }
     };
-    const destroy = vi.fn();
+    const release = vi.fn();
     const room = {
       pageId: "pag_commit_unknown",
       clients: new Map([[firstClient.id, firstClient], [secondClient.id, secondClient]]),
@@ -61,7 +61,7 @@ describe("collaboration commit ambiguity recovery", () => {
       pendingWrites: 0,
       pendingWriteBytes: 0,
       bootstrapWritePending: false,
-      document: { destroy }
+      memoryReservation: { release }
     };
 
     const internalHub = hub as unknown as {
@@ -92,7 +92,7 @@ describe("collaboration commit ambiguity recovery", () => {
       1011,
       "Collaboration state is reloading after an uncertain database commit"
     );
-    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
 
     await hub.close();
   });

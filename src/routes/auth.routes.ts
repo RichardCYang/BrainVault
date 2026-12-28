@@ -49,6 +49,7 @@ import { clearAuthSessionCookie, setAuthSessionCookie } from "../lib/session-coo
 import {
   assertCurrentAuthSession,
   assertCurrentAuthSessionBoundary,
+  createAuthSession,
   extendAuthSession,
   listActiveAuthSessions,
   revokeAuthSession
@@ -372,8 +373,8 @@ authRouter.post(
         return;
       }
 
+      const token = await createAuthSession(req, user);
       await recordLoginAttempt(user.id, sourceIp, "SUCCESS");
-      const token = signAuthToken({ sub: user.id, username: user.username, authVersion: normalizeAuthVersion(user.auth_version) });
       await padLoginResponse(startedAt);
       clearMfaCeremonyBinding(res);
       setAuthSessionCookie(res, token);
@@ -881,26 +882,13 @@ authRouter.put(
         await client.execute("DELETE FROM webauthn_challenges WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
-        return {
-          ok: true as const,
-          updatedUser: {
-            ...user,
-            totp_ip_block_enabled: enabled ? 1 : 0,
-            totp_ip_block_threshold: maxAttempts,
-            auth_version: authVersion
-          }
-        };
+        const token = await createAuthSession(req, { ...user, auth_version: authVersion }, client);
+        return { ok: true as const, userId: user.id, token };
       });
       if (!outcome.ok) throw outcome.error;
-      const { updatedUser } = outcome;
 
-      disconnectUserCollaborators(updatedUser.id, "TOTP IP blocking policy changed");
-      const token = signAuthToken({
-        sub: updatedUser.id,
-        username: updatedUser.username,
-        authVersion: normalizeAuthVersion(updatedUser.auth_version)
-      });
-      setAuthSessionCookie(res, token);
+      disconnectUserCollaborators(outcome.userId, "TOTP IP blocking policy changed");
+      setAuthSessionCookie(res, outcome.token);
       res.setHeader("Cache-Control", "private, no-store");
       res.json({
         enabled,
@@ -1078,18 +1066,13 @@ authRouter.put(
         await client.execute("DELETE FROM webauthn_challenges WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM mfa_step_up_sessions WHERE user_id = ?", [user.id]);
-        return { ok: true as const, updatedUser: { ...user, country_login_mode: mode, auth_version: authVersion } };
+        const token = await createAuthSession(req, { ...user, auth_version: authVersion }, client);
+        return { ok: true as const, userId: user.id, token };
       });
       if (!outcome.ok) throw outcome.error;
-      const { updatedUser } = outcome;
 
-      disconnectUserCollaborators(updatedUser.id, "Country login access policy changed");
-      const token = signAuthToken({
-        sub: updatedUser.id,
-        username: updatedUser.username,
-        authVersion: normalizeAuthVersion(updatedUser.auth_version)
-      });
-      setAuthSessionCookie(res, token);
+      disconnectUserCollaborators(outcome.userId, "Country login access policy changed");
+      setAuthSessionCookie(res, outcome.token);
       res.setHeader("Cache-Control", "private, no-store");
       res.json({
         mode,
@@ -1218,18 +1201,13 @@ authRouter.post(
         await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM user_totp_ip_failures WHERE user_id = ?", [user.id]);
         await client.execute("DELETE FROM user_totp_ip_blocks WHERE user_id = ?", [user.id]);
-        return { ok: true as const, updatedUser: { ...user, password_hash: passwordHash, auth_version: authVersion } };
+        const token = await createAuthSession(req, { ...user, auth_version: authVersion }, client);
+        return { ok: true as const, userId: user.id, token };
       });
       if (!outcome.ok) throw outcome.error;
-      const { updatedUser } = outcome;
 
-      disconnectUserCollaborators(updatedUser.id, "Authentication credentials changed");
-      const token = signAuthToken({
-        sub: updatedUser.id,
-        username: updatedUser.username,
-        authVersion: normalizeAuthVersion(updatedUser.auth_version)
-      });
-      setAuthSessionCookie(res, token);
+      disconnectUserCollaborators(outcome.userId, "Authentication credentials changed");
+      setAuthSessionCookie(res, outcome.token);
       res.setHeader("Cache-Control", "private, no-store");
       res.json({ ok: true });
     } catch (error) {

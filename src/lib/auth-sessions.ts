@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
 import type { Request } from "express";
 import jwt from "jsonwebtoken";
-import type { AuthTokenPayload } from "./auth.js";
+import { normalizeAuthVersion, signAuthToken, type AuthTokenPayload } from "./auth.js";
+import { createId } from "./id.js";
 import { db, type DbClient } from "./db.js";
 import { ApiError } from "./http.js";
 import { getClientIpAddress } from "./login-history.js";
 import { parseUserAgent } from "./user-agent.js";
 
-// Retain revoked session tombstones until token expiry: authentication lazily
-// inserts missing sessions, so deleting an unexpired tombstone would revive it.
+// Older tokens still register on first use. Keep revocation tombstones until
+// expiry so that compatibility path cannot revive a revoked session.
 export async function pruneExpiredAuthSessions(client: DbClient = db) {
   return client.execute(
     `DELETE FROM user_auth_sessions
@@ -79,6 +80,42 @@ function publicSession(row: AuthSessionRow, currentSessionId: string | null) {
   };
 }
 
+function insertAuthSession(
+  client: DbClient,
+  payload: AuthTokenPayload,
+  sessionId: string,
+  ipAddress: string,
+  parsed: ReturnType<typeof parseUserAgent>,
+  issuedAt: Date,
+  expiresAt: Date
+) {
+  return client.execute<{ affectedRows: number }>(
+    `INSERT IGNORE INTO user_auth_sessions
+       (id, user_id, auth_version, ip_address, browser_name, browser_version, os_name, device_type, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [sessionId, payload.sub, payload.authVersion, ipAddress, parsed.browserName, parsed.browserVersion,
+      parsed.osName, parsed.deviceType, issuedAt, expiresAt]
+  );
+}
+
+// Register before releasing a new cookie so other devices can revoke it
+// immediately. Never reuse an existing session or revocation tombstone.
+export async function createAuthSession(
+  req: Request,
+  user: { id: string; username: string; auth_version?: number },
+  client: DbClient = db
+) {
+  const sessionId = createId("ses");
+  const payload = { sub: user.id, username: user.username, authVersion: normalizeAuthVersion(user.auth_version), sessionId };
+  const token = signAuthToken(payload);
+  const { issuedAt, expiresAt } = getTokenTimestamps(token);
+  const result = await insertAuthSession(
+    client, payload, sessionId, getClientIpAddress(req), parseUserAgent(req.header("user-agent")), issuedAt, expiresAt
+  );
+  if (Number(result.affectedRows) !== 1) throw new Error("Failed to register authentication session");
+  return token;
+}
+
 export async function ensureAuthSessionForRequest(
   token: string,
   payload: AuthTokenPayload,
@@ -108,23 +145,7 @@ export async function ensureAuthSessionForRequest(
   // for missing, revoked, expired and foreign rows is unchanged.
   let active = await findActiveSession();
   if (!active) {
-    await client.execute(
-      `INSERT IGNORE INTO user_auth_sessions
-         (id, user_id, auth_version, ip_address, browser_name, browser_version, os_name, device_type, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        sessionId,
-        payload.sub,
-        payload.authVersion,
-        ipAddress,
-        parsed.browserName,
-        parsed.browserVersion,
-        parsed.osName,
-        parsed.deviceType,
-        issuedAt,
-        expiresAt
-      ]
-    );
+    await insertAuthSession(client, payload, sessionId, ipAddress, parsed, issuedAt, expiresAt);
     active = await findActiveSession();
   }
   if (!active) {

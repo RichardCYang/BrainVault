@@ -8,7 +8,7 @@ import {
 } from "@simplewebauthn/server";
 import { maxPasskeySignatureChars, requireMlDsaSupport, verifyMlDsaAssertion } from "../lib/passkey-policy.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
-import { normalizeAuthVersion, signAuthToken } from "../lib/auth.js";
+import { createAuthSession } from "../lib/auth-sessions.js";
 import { ApiError } from "../lib/http.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress, recordLoginAttempt } from "../lib/login-history.js";
@@ -492,11 +492,7 @@ passkeyLoginRouter.post(
 
         return {
           user: toPublicUser(user),
-          token: signAuthToken({
-            sub: user.id,
-            username: user.username,
-            authVersion: normalizeAuthVersion(user.auth_version)
-          })
+          token: await createAuthSession(req, user, client)
         };
       });
 

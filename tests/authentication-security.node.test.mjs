@@ -137,7 +137,7 @@ test("authentication route source retains all hardened ordering guarantees", asy
   assert.match(mfaRoutes, /last_used_step = VALUES\(last_used_step\)/);
   assert.doesNotMatch(mfaRoutes, /last_used_step = NULL/);
   assert.match(mfaRoutes, /SELECT \* FROM users WHERE id = \? FOR UPDATE/);
-  assert.match(mfaRoutes, /return createMfaLoginResult\(loginUser\)/);
+  assert.equal(mfaRoutes.match(/return createMfaLoginResult\(loginUser, req, client\)/g)?.length, 2);
   assert.doesNotMatch(mfaRoutes, /finishLogin/);
   assert.match(mfaRoutes, /mfaRouter\.use\([\s\S]{0,180}Cache-Control", "private, no-store"/);
 

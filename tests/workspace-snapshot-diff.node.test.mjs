@@ -110,6 +110,78 @@ test("identical canonical manifests compare as identical even when export timest
   assert.equal(result.summary.workspace, 0);
 });
 
+function sharedCollection() {
+  const collection = page({ is_collection: 1 });
+  return manifest({
+    data: {
+      pages: [collection],
+      collectionShares: ["alice", "bruno"].map((username) => ({
+        collection_id: collection.id,
+        shared_user_id: `user_${username}`,
+        shared_username: username,
+        permission: "ADMIN",
+        created_at: ts,
+        updated_at: ts
+      }))
+    },
+    customIconPublications: ["one.png", "two.png"].map((fileName) => ({
+      page_id: collection.id, fileName, created_at: ts
+    }))
+  });
+}
+
+test("snapshot diff shows exact changed collection privileges without unchanged collaborators", () => {
+  const before = sharedCollection();
+  const current = structuredClone(before);
+  current.data.collectionShares[1].permission = "READ";
+  const result = diffWorkspaceManifests(before, current);
+  assert.equal(result.identical, false);
+  assert.equal(result.summary.pages.modified, 1);
+  const [change] = result.pages[0].fields;
+  assert.equal(change.field, "collectionShares");
+  assert.equal(change.snapshot.length, 1);
+  assert.match(change.snapshot[0], /bruno.*ADMIN.*user_bruno/);
+  assert.match(change.current[0], /bruno.*READ.*user_bruno/);
+
+  for (const [key, value] of [["shared_user_id", "user_other"], ["updated_at", "2026-08-16 12:00:00.000000"]]) {
+    const changed = structuredClone(before);
+    changed.data.collectionShares[0][key] = value;
+    assert.equal(diffWorkspaceManifests(before, changed).identical, false);
+  }
+});
+
+test("snapshot diff detects changes confined to icon grants and grants on a whole missing page", () => {
+  const before = sharedCollection();
+  const current = structuredClone(before);
+  current.customIconPublications.pop();
+  const result = diffWorkspaceManifests(before, current);
+  assert.equal(result.identical, false);
+  assert.deepEqual(result.pages[0].fields, [
+    { field: "customIconPublications", snapshot: [`two.png · ${ts}`], current: [] }
+  ]);
+
+  const empty = manifest({ data: { pages: [], blocks: [], pageShares: [] }, attachments: [] });
+  for (const diff of [diffWorkspaceManifests(before, empty), diffWorkspaceManifests(empty, before)]) {
+    assert.deepEqual(diff.pages[0].fields.map(({ field }) => field), ["collectionShares", "customIconPublications"]);
+  }
+});
+
+test("grant comparison ignores row order and distinguishes preserved legacy grants from explicit revocation", () => {
+  const current = sharedCollection();
+  const before = structuredClone(current);
+  before.data.collectionShares.reverse();
+  before.customIconPublications.reverse();
+  delete before.data.collectionShares[0].updated_at;
+  assert.equal(diffWorkspaceManifests(before, current).identical, true);
+  delete before.data.collectionShares;
+  assert.equal(diffWorkspaceManifests(before, current).identical, true);
+  before.data.collectionShares = [];
+  const revoked = diffWorkspaceManifests(before, current);
+  assert.equal(revoked.identical, false);
+  assert.deepEqual(revoked.pages[0].fields[0].snapshot, []);
+  assert.equal(revoked.pages[0].fields[0].current.length, 2);
+});
+
 test("restore-only concurrency rebasing and regenerated HTML cache do not modify unchanged pages", () => {
   const before = manifest();
   const current = structuredClone(before);

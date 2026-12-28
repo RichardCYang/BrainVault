@@ -74,7 +74,8 @@ test("Yjs update, canonical state, incremental row, and pending-history paths us
   assert.match(source, /Y\.parseUpdateMetaV2\(update, PreflightDecoderV1\)/);
   assert.match(source, /assertYjsDeleteSetBudget\(decoderHolder\.value\.restDecoder\)/);
   assert.match(source, /assertUpdatePreflight\(update, maxStateBytes\);\s*Y\.applyUpdate\(document, update\)/);
-  assert.match(source, /document\.store\.pendingDs !== null\) encodeBoundedState\(document, maxStateBytes\)/);
+  assert.match(source, /Y\.applyUpdate\(document, update\);\s*assertFullyIntegrated\(document\)/);
+  assert.match(source, /document\.store\.pendingStructs !== null \|\| document\.store\.pendingDs !== null/);
   assert.match(source, /assertUpdatePreflight\(stateUpdate, maxStateBytes\)/);
   assert.match(source, /assertUpdatePreflight\(incrementalUpdate, maxStateBytes\)/);
 });

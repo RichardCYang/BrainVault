@@ -208,14 +208,16 @@ encryptedCollectionRouter.post("/", parseEncryptedJson, validate({ body: createS
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const existing = await readCollection(client, ownerId, id);
     const keySlotsJson = JSON.stringify(keySlots);
-    if (existing) {
-      if (existing.revision === 1 && existing.key_slots === keySlotsJson
-        && existing.document_iv.toString("base64url") === document.iv
-        && existing.document_ciphertext.toString("base64url") === document.ciphertext) return existing;
+    if (existing && (existing.revision !== 1 || existing.key_slots !== keySlotsJson
+      || existing.document_iv.toString("base64url") !== document.iv
+      || existing.document_ciphertext.toString("base64url") !== document.ciphertext)) {
       throw conflict();
     }
+    // Even an exact retry returns a new write grant. Matching sealed bytes
+    // establishes idempotency, but does not authorize issuing that grant.
     await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-create", id);
+    if (existing) return existing;
     const usage = await client.queryOne<{ total: number }>(
       "SELECT COUNT(*) AS total FROM encrypted_collections WHERE owner_id = ?", [ownerId]
     );

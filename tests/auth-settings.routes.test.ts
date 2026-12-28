@@ -16,7 +16,7 @@ vi.mock("../src/lib/db.js", () => ({
 }));
 
 import { createApp } from "../src/app.js";
-import { hashPassword, signAuthToken, verifyPassword } from "../src/lib/auth.js";
+import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from "../src/lib/auth.js";
 
 let user: Record<string, unknown>;
 let token: string;
@@ -166,6 +166,10 @@ describe("Account settings routes", () => {
 
     const sessionCookie = changed.headers["set-cookie"]?.[0]?.split(";")[0];
     expect(sessionCookie).toContain("brainvault_session=");
+    const replacement = verifyAuthToken(sessionCookie!.split("=")[1]);
+    const registrations = database.execute.mock.calls.filter(([sql]) => sql.includes("INTO user_auth_sessions"));
+    expect(registrations).toHaveLength(1);
+    expect(registrations[0][1].slice(0, 3)).toEqual([replacement.sessionId, user.id, 2]);
     await request(createApp())
       .get("/api/auth/me")
       .set("Cookie", sessionCookie as string)

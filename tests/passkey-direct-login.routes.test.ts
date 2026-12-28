@@ -293,6 +293,8 @@ describe.skipIf(!SettingsService.runtimeSupportsPQC())("direct discoverable-pass
     const verifySetCookie = verifyResponse.headers["set-cookie"];
     const joinedVerifySetCookie = Array.isArray(verifySetCookie) ? verifySetCookie.join(";") : verifySetCookie;
     expect(joinedVerifySetCookie).toContain("brainvault_session=");
+    expect(database.execute).toHaveBeenCalledWith(expect.stringContaining("INTO user_auth_sessions"),
+      expect.arrayContaining([user.id, user.auth_version]));
     expect(joinedVerifySetCookie).toContain("HttpOnly");
     expect(passkey?.counter).toBe(1);
     expect(user.failed_login_attempts).toBe(0);

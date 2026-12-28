@@ -92,6 +92,8 @@ type WorkspaceDiffIndex = {
   attachmentByBlockId: Map<string, BrainVaultBackup["attachments"][number]>;
   tagsByPageId: Map<string, BrainVaultBackup["data"]["tags"][number][]>;
   sharesByPageId: Map<string, NonNullable<BrainVaultBackup["data"]["pageShares"]>[number][]>;
+  collectionShares: Map<string, Set<string>>;
+  customIconPublications: Map<string, Set<string>>;
   commentsByPageId: Map<string, NonNullable<BrainVaultBackup["data"]["pageComments"]>[number][]>;
   versionsByPageId: Map<string, NonNullable<BrainVaultBackup["data"]["pageVersions"]>[number][]>;
   navigationOrderByPageId: Map<string, number>;
@@ -107,6 +109,21 @@ function rowsByPage<T extends { page_id: string }>(rows: T[] | undefined) {
   return byPage;
 }
 
+function addGrant(byPage: Map<string, Set<string>>, pageId: string, record: string) {
+  const grants = byPage.get(pageId);
+  if (grants) grants.add(record);
+  else byPage.set(pageId, new Set([record]));
+}
+
+// Show every changed grant, even when a long list of unchanged collaborators
+// would push a privilege change past the text excerpt shown by the UI.
+function grantDifference(field: string, before?: Set<string>, after?: Set<string>): FieldDifference | null {
+  if (!before && !after) return null;
+  const snapshot = [...(before ?? [])].filter((grant) => !after?.has(grant)).sort();
+  const current = [...(after ?? [])].filter((grant) => !before?.has(grant)).sort();
+  return snapshot.length || current.length ? { field, snapshot, current } : null;
+}
+
 function buildWorkspaceDiffIndex(manifest: BrainVaultBackup): WorkspaceDiffIndex {
   const tagById = new Map(manifest.data.tags.map((tag) => [tag.id, tag]));
   const tagsByPageId = new Map<string, BrainVaultBackup["data"]["tags"][number][]>();
@@ -119,6 +136,16 @@ function buildWorkspaceDiffIndex(manifest: BrainVaultBackup): WorkspaceDiffIndex
   }
   for (const tags of tagsByPageId.values()) {
     tags.sort((left, right) => left.id.localeCompare(right.id));
+  }
+
+  const collectionShares = new Map<string, Set<string>>();
+  for (const share of manifest.data.collectionShares ?? []) {
+    addGrant(collectionShares, share.collection_id,
+      `${share.shared_username} (${share.permission}) · ${share.shared_user_id} · ${share.created_at} → ${share.updated_at ?? share.created_at}`);
+  }
+  const customIconPublications = new Map<string, Set<string>>();
+  for (const publication of manifest.customIconPublications ?? []) {
+    addGrant(customIconPublications, publication.page_id, `${publication.fileName} · ${publication.created_at}`);
   }
 
   const commentsByPageId = rowsByPage(manifest.data.pageComments);
@@ -136,6 +163,8 @@ function buildWorkspaceDiffIndex(manifest: BrainVaultBackup): WorkspaceDiffIndex
     attachmentByBlockId: new Map(manifest.attachments.map((attachment) => [attachment.blockId, attachment])),
     tagsByPageId,
     sharesByPageId: rowsByPage(manifest.data.pageShares),
+    collectionShares,
+    customIconPublications,
     commentsByPageId,
     versionsByPageId,
     navigationOrderByPageId: new Map(
@@ -372,6 +401,16 @@ export function diffWorkspaceManifests(snapshot: BrainVaultBackup, current: Brai
       }
     }
 
+    // Legacy backups preserve existing grants for surviving collections.
+    // An explicit empty list, however, revokes them on restore.
+    const grantFields = compactFieldDifferences([
+      !snapshot.data.collectionShares && beforePage?.is_collection ? null : grantDifference(
+        "collectionShares", snapshotIndex.collectionShares.get(pageId), currentIndex.collectionShares.get(pageId)
+      ),
+      grantDifference(
+        "customIconPublications", snapshotIndex.customIconPublications.get(pageId), currentIndex.customIconPublications.get(pageId)
+      )
+    ]);
     let pageDifference: PageDifference | null = null;
     if (!beforePage && afterPage) {
       pageSummary.added += 1;
@@ -380,7 +419,7 @@ export function diffWorkspaceManifests(snapshot: BrainVaultBackup, current: Brai
         status: "added",
         snapshotTitle: null,
         currentTitle: afterPage.title,
-        fields: [],
+        fields: grantFields,
         blocks: blockDifferences,
         blockSummary: localBlockSummary
       };
@@ -391,7 +430,7 @@ export function diffWorkspaceManifests(snapshot: BrainVaultBackup, current: Brai
         status: "removed",
         snapshotTitle: beforePage.title,
         currentTitle: null,
-        fields: [],
+        fields: grantFields,
         blocks: blockDifferences,
         blockSummary: localBlockSummary
       };
@@ -425,6 +464,7 @@ export function diffWorkspaceManifests(snapshot: BrainVaultBackup, current: Brai
         longTextFieldDifference("tagState", stableJson(tagStateForPage(beforeTags)), stableJson(tagStateForPage(afterTags))),
         fieldDifference("sharedWith", sharedUsernamesForPage(beforeShares), sharedUsernamesForPage(afterShares)),
         longTextFieldDifference("sharingState", stableJson(sharingStateForPage(beforeShares)), stableJson(sharingStateForPage(afterShares))),
+        ...grantFields,
         fieldDifference("commentCount", beforeComments.length, afterComments.length),
         longTextFieldDifference("commentState", stableJson(beforeComments), stableJson(afterComments)),
         fieldDifference("navigationCollapsed", snapshotCollapsed.has(pageId), currentCollapsed.has(pageId)),

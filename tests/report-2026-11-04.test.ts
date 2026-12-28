@@ -127,6 +127,22 @@ describe("extended sharing and tag shards", () => {
 });
 
 describe("BV-2026-01 backup validation", () => {
+  it.each([
+    ["usr_other", "belongs to another account"],
+    ["usr_report", "file is missing from the backup"]
+  ])("checks padded accordion icon paths for %s before restore", async (owner, reason) => {
+    const value = manifest();
+    const timestamps = { created_at: "2026-11-04 00:00:00", updated_at: "2026-11-04 00:00:00" };
+    const page = { id: "page", title: "Test", parent_page_id: null, icon: null, cover_url: null,
+      cover_position_x: 50, cover_position_y: 50, is_archived: 0, is_collection: 0, ...timestamps };
+    const item = { id: "item", title: "Q", content: "A", open: true, icon: `  image:/upload/icons/${owner}/example.png  ` };
+    const block = { id: "block", page_id: page.id, parent_block_id: null, type: "ACCORDION",
+      markdown: "", html_cache: null, checked: 0, sort_order: 1, ...timestamps,
+      metadata: JSON.stringify({ accordion: { title: "FAQ", showOrder: false, items: [item] } }) };
+    const zip = await zipManifest({ ...value, data: { ...value.data, pages: [page], blocks: [block] } });
+    await expect(readUserDataBackupManifest(zip)).rejects.toThrow(reason);
+  });
+
   it.each([1, 2, 3, 4, 5, 6])("preserves supported backup version %i", async (version) => {
     const value = manifest(version);
     expect(await readUserDataBackupManifest(await zipManifest(value))).toEqual(value);

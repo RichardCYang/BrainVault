@@ -3975,8 +3975,12 @@ function getUserInitials(user = state.user) {
   return (parts.length > 1 ? `${parts[0][0]}${parts.at(-1)[0]}` : source.slice(0, 2)).toUpperCase();
 }
 
+function isAvatarDataUrl(value) {
+  return typeof value === "string" && value.startsWith("data:image/");
+}
+
 function renderUserAvatar(image, fallback, avatarData = state.user?.avatarData, initials = getUserInitials()) {
-  const hasAvatar = typeof avatarData === "string" && avatarData.startsWith("data:image/");
+  const hasAvatar = isAvatarDataUrl(avatarData);
   image.classList.toggle("hidden", !hasAvatar);
   if (hasAvatar) image.src = avatarData;
   else image.removeAttribute("src");
@@ -13085,7 +13089,7 @@ function renderCollaborationPresence() {
     setRemoteCaretColor(avatar, color);
     avatar.title = name;
     avatar.setAttribute("aria-label", name);
-    if (client.user?.avatarData) {
+    if (isAvatarDataUrl(client.user?.avatarData)) {
       const image = document.createElement("img");
       image.src = client.user.avatarData;
       image.alt = "";
@@ -13570,7 +13574,7 @@ function collaborationIdentityLabel(user) {
 
 function renderPageCommentAvatar(container, user) {
   container.replaceChildren();
-  if (user?.avatarData) {
+  if (isAvatarDataUrl(user?.avatarData)) {
     const image = document.createElement("img");
     image.src = user.avatarData;
     image.alt = "";
@@ -14170,7 +14174,7 @@ function renderSharePageList() {
     item.className = "share-page-list-item";
     const avatar = document.createElement("span");
     avatar.className = "share-page-user-avatar";
-    if (share.user?.avatarData) {
+    if (isAvatarDataUrl(share.user?.avatarData)) {
       const image = document.createElement("img");
       image.src = share.user.avatarData;
       image.alt = "";
@@ -14331,7 +14335,7 @@ function renderShareCollectionList() {
     item.className = "share-page-list-item";
     const avatar = document.createElement("span");
     avatar.className = "share-page-user-avatar";
-    if (share.user?.avatarData) {
+    if (isAvatarDataUrl(share.user?.avatarData)) {
       const image = document.createElement("img");
       image.src = share.user.avatarData;
       image.alt = "";
@@ -23980,9 +23984,10 @@ elements.accountDataInput.addEventListener("change", () => {
 // not cover it, so say it before they are affected.
 function withSharedPagesRestoreWarning(message) {
   const sharedPages = (state.allPages ?? []).filter((page) => isPageOwner(page) && isCollaborativePage(page)).length;
+  const warning = `${message} ${t("account.restorePermissionsWarning")}`;
   return sharedPages > 0
-    ? `${message} ${t("account.restoreSharedPagesWarning", { count: formatNumber(sharedPages) })}`
-    : message;
+    ? `${warning} ${t("account.restoreSharedPagesWarning", { count: formatNumber(sharedPages) })}`
+    : warning;
 }
 
 elements.accountDataImport.addEventListener("click", async () => {
@@ -24010,6 +24015,7 @@ elements.accountDataImport.addEventListener("click", async () => {
       blocks: formatNumber(counts.blocks),
       attachments: formatNumber(counts.attachments),
       shares: formatNumber(counts.shares ?? 0),
+      collectionShares: formatNumber(counts.collectionShares ?? 0),
       pageVersions: formatNumber(counts.pageVersions ?? 0),
       navigationCollapsedPages: formatNumber(counts.navigationCollapsedPages ?? 0)
     }) + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
@@ -24109,6 +24115,8 @@ elements.accountSnapshotList.addEventListener("click", async (event) => {
         pages: formatNumber(counts.pages ?? 0),
         blocks: formatNumber(counts.blocks ?? 0),
         attachments: formatNumber(counts.attachments ?? 0),
+        shares: formatNumber(counts.shares ?? 0),
+        collectionShares: formatNumber(counts.collectionShares ?? 0),
         pageVersions: formatNumber(counts.pageVersions ?? 0)
       }) + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
       setAccountMessage(message);
