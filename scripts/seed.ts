@@ -29,10 +29,10 @@ async function loadDemoWorkspace(): Promise<DemoWorkspace> {
   return JSON.parse(raw) as DemoWorkspace;
 }
 
-async function attachTags(client: DbClient, pageId: string, tagNames: string[]) {
+async function attachTags(client: DbClient, ownerId: string, pageId: string, tagNames: string[]) {
   for (const name of tagNames) {
-    await client.execute("INSERT IGNORE INTO tags (id, name) VALUES (?, ?)", [createId("tag"), name]);
-    const tag = await client.queryOne<TagRow>("SELECT * FROM tags WHERE name = ?", [name]);
+    await client.execute("INSERT IGNORE INTO tags (id, owner_id, name) VALUES (?, ?, ?)", [createId("tag"), ownerId, name]);
+    const tag = await client.queryOne<TagRow>("SELECT * FROM tags WHERE owner_id = ? AND name = ? FOR UPDATE", [ownerId, name]);
     if (tag) {
       await client.execute("INSERT IGNORE INTO page_tags (page_id, tag_id) VALUES (?, ?)", [pageId, tag.id]);
     }
@@ -82,7 +82,7 @@ async function createPageIfMissing(
       page.icon
     ]);
     await insertBlocks(client, userId, pageId, blocks);
-    await attachTags(client, pageId, page.tags);
+    await attachTags(client, userId, pageId, page.tags);
     await checkPageStorageGrowth(client, pageId);
   });
 

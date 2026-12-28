@@ -42,7 +42,9 @@ test("URL preview hydration changes presentation only and preserves the source d
     replaceChildren(child) { this.child = child ?? null; },
     append(child) { this.child = child ?? null; }
   };
+  let activate;
   const preview = {
+    addEventListener(name, handler) { assert.equal(name, "click"); activate = handler; },
     dataset: { url: sourceUrl, previewState: "pending" },
     isConnected: true,
     querySelector(selector) {
@@ -78,6 +80,9 @@ test("URL preview hydration changes presentation only and preserves the source d
         faviconUrl: faviconDataUrl
       };
     });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(requests, 0);
+    activate();
     await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
     if (originalDocument === undefined) delete globalThis.document;

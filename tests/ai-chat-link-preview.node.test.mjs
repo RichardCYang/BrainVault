@@ -286,6 +286,9 @@ test("AI read mode turns only paragraph-end numeric HTTP(S) citations into compa
 
     const citation = citationParagraph.querySelector(".rendered-ai-chat-link-preview");
     assert.ok(citation);
+    assert.equal(requests, 0);
+    citation.dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(requests, 1);
     assert.equal(citation.tagName, "BUTTON");
     assert.equal(citation.dataset.aiChatLinkUrl, sourceUrl);
@@ -304,7 +307,6 @@ test("AI read mode turns only paragraph-end numeric HTTP(S) citations into compa
     assert.equal(ordinaryLink.href, ordinaryUrl);
     assert.equal(ordinaryParagraph.querySelectorAll(".rendered-ai-chat-link-preview").length, 0);
 
-    citation.dispatch("click");
     const popover = body.children.find((child) => child.className === "rendered-ai-chat-link-tooltip");
     assert.ok(popover);
     assert.equal(popover.hidden, false);
@@ -372,6 +374,8 @@ test("citation chips handle bracketed references and country-code domains while 
       requests += 1;
       return url === sourceUrl ? { title: "Example Korea", faviconUrl: "" } : null;
     });
+    assert.equal(requests, 0);
+    citationParagraph.querySelector(".rendered-ai-chat-link-preview").dispatch("click");
     await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
     if (originalDocument === undefined) delete globalThis.document;
@@ -430,6 +434,8 @@ test("AI read mode treats wrapper parentheses around a normalized numeric refere
     assert.ok(chip);
     assert.equal(chip.dataset.aiChatReference, "1");
     assert.equal(chip.dataset.aiChatLinkDomain, "github");
+    chip.dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(chip.querySelector(".rendered-ai-chat-link-favicon").children[0]?.src, faviconDataUrl);
     assert.equal(paragraph.textContent, "Claim github.");
     assert.doesNotMatch(paragraph.textContent, /[()]/);
@@ -707,6 +713,8 @@ test("partially classified tail sources complete grouped [1, 2] citations instea
     assert.equal(sourceOne.isConnected, false);
     assert.equal(sourceTwo.isConnected, false);
   } finally {
+    // Settle click-triggered preview work before tearing down this DOM.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
     if (originalIntersectionObserver === undefined) delete globalThis.IntersectionObserver;
@@ -999,6 +1007,8 @@ test("directly linked [1, 2] and [2, 3] citation clusters collapse into one chip
     assert.equal(previousButton.disabled, false);
     assert.equal(nextButton.disabled, true);
   } finally {
+    // Settle click-triggered preview work before tearing down this DOM.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
     if (originalIntersectionObserver === undefined) delete globalThis.IntersectionObserver;
@@ -1051,6 +1061,9 @@ test("server-marked numeric reference links hydrate mid-prose while arbitrary nu
     const chips = paragraph.querySelectorAll(".rendered-ai-chat-link-preview");
     assert.equal(chips.length, 1);
     assert.equal(chips[0].dataset.aiChatReference, "1");
+    assert.deepEqual(requestedUrls, []);
+    chips[0].dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(requestedUrls, ["https://citation-mid.example.net/source-one"]);
     assert.equal(ordinaryNumericLink.isConnected, true);
     assert.equal(ordinaryNumericLink.parentElement, paragraph);
@@ -1159,6 +1172,9 @@ test("unmarked numeric links in the middle of prose stay ordinary while paragrap
     const chips = paragraph.querySelectorAll(".rendered-ai-chat-link-preview");
     assert.equal(chips.length, 1);
     assert.equal(chips[0].dataset.aiChatReference, "2");
+    assert.deepEqual(requestedUrls, []);
+    chips[0].dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(requestedUrls, ["https://example.org/final"]);
     assert.equal(middleCitationLikeLink.isConnected, true);
     assert.equal(middleCitationLikeLink.parentElement, paragraph);

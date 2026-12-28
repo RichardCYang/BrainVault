@@ -1506,6 +1506,7 @@ const elements = {
   collectionViewTitle: $("#collection-view-title"),
   collectionViewList: $("#collection-view-list"),
   collectionAddPageButton: $("#collection-add-page-button"),
+  leaveCollectionButton: $("#leave-collection-button"),
   shareCollectionButton: $("#share-collection-button"),
   collectionRenameButton: $("#collection-rename-button"),
   collectionEncryptCopyButton: $("#collection-encrypt-copy-button"),
@@ -1578,6 +1579,7 @@ const elements = {
   collaborationStatusDot: $("#collaboration-status-dot"),
   collaborationStatusLabel: $("#collaboration-status-label"),
   collaborationPresence: $("#collaboration-presence"),
+  leavePageButton: $("#leave-page-button"),
   sharePageButton: $("#share-page-button"),
   exportPdfButton: $("#export-pdf-button"),
   copyPageLinkButton: $("#copy-page-link-button"),
@@ -4686,8 +4688,10 @@ async function saveTotpIpBlockPolicy() {
         ...(stepUpToken ? { stepUpToken } : {})
       }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpIpPolicy, operation)) return;
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpIpPolicy, operation)) return;
     applyTotpIpBlockPolicyResponse(data);
     state.totpIpBlockPolicy.loaded = true;
     state.blockHistory.loadedMonths = null;
@@ -4979,8 +4983,10 @@ async function saveCountryLoginPolicy() {
         ...(stepUpToken ? { stepUpToken } : {})
       }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.countryPolicy, operation)) return;
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.countryPolicy, operation)) return;
     const validCountries = new Set(isoCountryCodes);
     state.countryLoginPolicy.mode = normalizeCountryLoginMode(data?.mode);
     state.countryLoginPolicy.countries = Array.isArray(data?.countries)
@@ -5194,7 +5200,6 @@ function renderPasskeyList() {
             body: { name: nextName, currentPassword, ...(stepUpToken ? { stepUpToken } : {}) }
           });
           if (!state.accountSettingsOpen || getAccountAvatarTargetKey(state.user) !== targetKey) return;
-          acceptRotatedAuthenticationSession();
           await loadMfaSettings({ showLoading: false });
           setAccountMessage(t("mfa.passkeyRenamed"));
         } catch (error) {
@@ -5222,8 +5227,10 @@ function renderPasskeyList() {
             method: "DELETE",
             body: { currentPassword, ...(stepUpToken ? { stepUpToken } : {}) }
           });
-          if (!state.accountSettingsOpen || getAccountAvatarTargetKey(state.user) !== targetKey) return;
+          if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
           acceptRotatedAuthenticationSession();
+          await encryptedCollections.forgetAccount(targetKey);
+          if (!state.accountSettingsOpen || getAccountAvatarTargetKey(state.user) !== targetKey) return;
           await loadMfaSettings({ showLoading: false });
           setAccountMessage(t("mfa.passkeyRemoved"));
         } catch (error) {
@@ -9059,6 +9066,8 @@ function syncPageModeUi({ contentRebuilt = false, focusPending = false } = {}) {
   elements.archivePageButton.classList.toggle("hidden", !manager);
   elements.sharePageButton.classList.toggle("hidden", !state.selectedPage || !canManagePageSharing());
   elements.sharePageButton.disabled = interactionLocked;
+  elements.leavePageButton.classList.toggle("hidden", state.selectedPage?.access?.scope !== "PAGE");
+  elements.leavePageButton.disabled = interactionLocked;
   const owner = Boolean(state.selectedPage && isPageOwner(state.selectedPage));
   elements.pageVersionHistoryButton.classList.toggle("hidden", !state.selectedPage || !owner);
   elements.pageVersionHistoryButton.disabled = interactionLocked || !owner;
@@ -11867,6 +11876,7 @@ function renderCollectionView() {
   elements.collectionRenameButton.disabled = !collection || !canManageCollection;
   elements.shareCollectionButton.classList.toggle("hidden", !collection || !canManagePageSharing(collection));
   elements.shareCollectionButton.disabled = !collection || !canManagePageSharing(collection);
+  elements.leaveCollectionButton.classList.toggle("hidden", collection?.access?.scope !== "COLLECTION");
   const collectionViewFragment = document.createDocumentFragment();
 
   const groups = buildPageTree(pages);
@@ -24018,7 +24028,8 @@ elements.accountDataImport.addEventListener("click", async () => {
       collectionShares: formatNumber(counts.collectionShares ?? 0),
       pageVersions: formatNumber(counts.pageVersions ?? 0),
       navigationCollapsedPages: formatNumber(counts.navigationCollapsedPages ?? 0)
-    }) + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
+    }) + (counts.skippedShares ? ` ${t("account.skippedShares", { count: formatNumber(counts.skippedShares) })}` : "")
+      + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
     setAccountMessage(message);
     setStatus(message);
     if (result.safetySnapshotId && state.snapshots.loaded) {
@@ -24287,11 +24298,10 @@ elements.accountPasswordForm.addEventListener("submit", async (event) => {
       method: "POST",
       body: { currentPassword, newPassword, ...(stepUpToken ? { stepUpToken } : {}) }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.password, operation)) return;
-    // The server rotated the authentication cookie. Fence every response that began
-    // under the previous credential generation, even though the account ID is unchanged.
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
-    void encryptedCollections.forgetAccount(targetKey);
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.password, operation)) return;
     elements.accountPasswordForm.reset();
     // The old password no longer works, so no field may keep it.
     clearSecurityPasswordInputs();
@@ -24368,9 +24378,10 @@ elements.accountTotpVerifyForm.addEventListener("submit", async (event) => {
         code: elements.accountTotpCode.value.trim()
       }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpVerify, operation)) return;
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
-    void encryptedCollections.forgetAccount(targetKey);
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpVerify, operation)) return;
     hideTotpSetup();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpVerify, operation)) {
@@ -24417,9 +24428,10 @@ elements.accountTotpDisable.addEventListener("click", async (event) => {
       method: "DELETE",
       body: { currentPassword, ...(stepUpToken ? { stepUpToken } : {}) }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpDisable, operation)) return;
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
-    void encryptedCollections.forgetAccount(targetKey);
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpDisable, operation)) return;
     hideTotpSetup();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.totpDisable, operation)) {
@@ -24472,8 +24484,10 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
       method: "POST",
       body: { challengeToken: optionsData.challengeToken, response }
     });
-    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
+    if (getAccountAvatarTargetKey(state.user) !== targetKey) return;
     acceptRotatedAuthenticationSession();
+    await encryptedCollections.forgetAccount(targetKey);
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
     elements.accountPasskeyRegisterForm.reset();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) {
@@ -25412,6 +25426,45 @@ elements.pageCommentsList.addEventListener("click", (event) => {
 
   if (action === "delete") void deletePageComment(commentId);
 });
+
+async function leaveSharedItem(collection) {
+  const currentItem = () => collection ? getActiveCustomCollection() : state.selectedPage;
+  const item = currentItem();
+  const userId = state.user?.id;
+  const auth = captureAuthenticatedSessionScope();
+  const navigation = workspaceNavigationGeneration;
+  const current = () => isCurrentAuthenticatedSessionScope(auth) && isCurrentWorkspaceNavigation(navigation)
+    && currentItem()?.id === item.id;
+  if (!item || !userId || item.access?.scope !== (collection ? "COLLECTION" : "PAGE")) return;
+  const expectedGeneration = item.access.shareGeneration;
+  if (!expectedGeneration) return setStatus(t("errors.unknown"), true);
+  if (!await showConfirmDialog({
+    title: t("sharing.leave"), message: t("sharing.leaveConfirm", { title: item.title }),
+    confirmLabel: t("sharing.leave"), danger: true
+  }) || !current()) return;
+  try {
+    const removed = await withWorkspacePersistenceTransitionForOwner(item.ownerId, "share-remove", async () => {
+      if (!current()) return false;
+      if (!collection) await flushPendingPageEdits({ allowLocked: true, collaborationCompact: false });
+      if (!current()) return false;
+      const ids = collection ? getCollectionPages(item.id).map((page) => page.id) : [item.id];
+      assertNoPendingLocalCollaborationRecoveryForPages(ids);
+      const result = await api(
+        `/api/${collection ? "collections" : "pages"}/${encodeURIComponent(item.id)}/shares/${encodeURIComponent(userId)}`,
+        { method: "DELETE", body: { expectedGeneration }, beforeFetch: current }
+      );
+      return result !== skippedApiRequest;
+    });
+    if (!removed || !current()) return;
+    await withPageEditLock(() => showHome({ skipFlush: true }), { flush: false });
+    if (isCurrentAuthenticatedSessionScope(auth)) await loadPages();
+  } catch (error) {
+    if (isCurrentAuthenticatedSessionScope(auth)) setStatus(error.message, true);
+  }
+}
+
+elements.leavePageButton.addEventListener("click", () => { void leaveSharedItem(false); });
+elements.leaveCollectionButton.addEventListener("click", () => { void leaveSharedItem(true); });
 
 elements.sharePageButton.addEventListener("click", () => {
   openSharePageDialog().catch((error) => setSharePageMessage(error.message, true));

@@ -1218,11 +1218,13 @@ type PageListAccessMetadataRow = {
   page_id: string;
   collection_id: string;
   collection_permission: CollectionSharePermission | null;
+  collection_generation: string | null;
   collection_archived?: number | boolean | null;
 };
 
 type PageListShareCountRow = {
   page_id: string;
+  direct_generation: string | null;
   share_count: number | bigint | string;
 };
 
@@ -1257,6 +1259,7 @@ async function buildPageListSummaries(
   // so a non-owner without a collection grant is necessarily a direct editor.
   const accessRows = await client.query<PageListAccessMetadataRow>(
     `SELECT pcm.page_id, pcm.collection_id, cs.permission AS collection_permission,
+            cs.generation AS collection_generation,
             COALESCE(col.is_archived, 0) AS collection_archived
      FROM page_collection_memberships pcm
      LEFT JOIN pages col ON col.id = pcm.collection_id
@@ -1271,22 +1274,23 @@ async function buildPageListSummaries(
   // members. Aggregate it for the complete page batch instead of issuing one
   // COUNT query per page.
   const shareCountRows = await client.query<PageListShareCountRow>(
-    `SELECT effective_shares.page_id, COUNT(DISTINCT effective_shares.user_id) AS share_count
+    `SELECT effective_shares.page_id, COUNT(DISTINCT effective_shares.user_id) AS share_count,
+            MAX(effective_shares.direct_generation) AS direct_generation
      FROM (
-       SELECT ps.page_id, ps.user_id
+       SELECT ps.page_id, ps.user_id, IF(ps.user_id = ?, ps.generation, NULL) AS direct_generation
        FROM page_shares ps
        WHERE ps.permission = 'EDIT' AND ps.page_id IN (${placeholders})
        UNION ALL
-       SELECT pcm.page_id, cs.user_id
+       SELECT pcm.page_id, cs.user_id, NULL AS direct_generation
        FROM page_collection_memberships pcm
        INNER JOIN collection_shares cs ON cs.collection_id = pcm.collection_id
        WHERE pcm.page_id IN (${placeholders})
      ) effective_shares
      GROUP BY effective_shares.page_id`,
-    [...pageIds, ...pageIds]
+    [userId, ...pageIds, ...pageIds]
   );
   const shareCountByPageId = new Map(
-    shareCountRows.map((row) => [row.page_id, Number(row.share_count ?? 0)])
+    shareCountRows.map((row) => [row.page_id, row])
   );
 
   const tagsByPageId = new Map<string, ReturnType<typeof toTag>[]>();
@@ -1352,10 +1356,15 @@ async function buildPageListSummaries(
     const effectiveRow = Boolean(accessMetadata?.collection_archived) ? { ...row, is_archived: 1 as const } : row;
     const page = toPage(effectiveRow);
     if (scope === "PAGE") page.parentPageId = null;
-    const shareCount = shareCountByPageId.get(row.id) ?? 0;
+    const shares = shareCountByPageId.get(row.id);
+    const shareCount = Number(shares?.share_count ?? 0);
     const result = {
       ...page,
-      access: toAccessPayload({ page: row, role, scope, collectionId, collectionPermission }),
+      access: toAccessPayload({
+        page: row, role, scope, collectionId, collectionPermission,
+        shareGeneration: scope === "COLLECTION" ? accessMetadata?.collection_generation
+          : scope === "PAGE" ? shares?.direct_generation : null
+      }),
       collaboration: toCollaborationPayload({ shareCount }),
       tags: tagsByPageId.get(row.id) ?? []
     };
@@ -1374,16 +1383,16 @@ async function buildPageListSummaries(
   });
 }
 
-async function replaceTags(client: DbClient, pageId: string, tagNames: string[]) {
+async function replaceTags(client: DbClient, ownerId: string, pageId: string, tagNames: string[]) {
   const uniqueNames = [...new Set(tagNames.map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
   await client.execute("DELETE FROM page_tags WHERE page_id = ?", [pageId]);
 
   for (const name of uniqueNames) {
-    await client.execute("INSERT IGNORE INTO tags (id, name) VALUES (?, ?)", [createId("tag"), name]);
+    await client.execute("INSERT IGNORE INTO tags (id, owner_id, name) VALUES (?, ?, ?)", [createId("tag"), ownerId, name]);
     // INSERT IGNORE uses current duplicate-key checks, while an ordinary SELECT under
     // REPEATABLE READ can still be pinned to an older read view. Use a locking/current
     // read so a tag concurrently created after this transaction snapshot is not lost.
-    const tag = await client.queryOne<TagRow>("SELECT * FROM tags WHERE name = ? FOR UPDATE", [name]);
+    const tag = await client.queryOne<TagRow>("SELECT * FROM tags WHERE owner_id = ? AND name = ? FOR UPDATE", [ownerId, name]);
     if (tag) {
       await client.execute("INSERT IGNORE INTO page_tags (page_id, tag_id) VALUES (?, ?)", [pageId, tag.id]);
     }
@@ -1727,7 +1736,7 @@ pageRouter.post("/", admitPageProjection, validate({ body: createPageSchema }), 
         );
       }
 
-      if (creation.tags?.length) await replaceTags(client, id, creation.tags);
+      if (creation.tags?.length) await replaceTags(client, pageOwnerId, id, creation.tags);
       const createdPage = await client.queryOne<PageRow>("SELECT * FROM pages WHERE id = ?", [id]);
       if (!createdPage) throw new ApiError(500, "PAGE_CREATE_FAILED", "Page was not created");
       const createdTags = (await getPageTags(id, client)).map((tag) => tag.name);
@@ -2398,6 +2407,21 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
             );
           }
 
+          // Preserve recovery against the old grants first. The post-commit
+          // epoch disconnect retires all sessions for the old membership.
+          if (sourceCollectionId) {
+            for (let offset = 0; offset < documentRows.length; offset += 500) {
+              const ids = documentRows.slice(offset, offset + 500).map((row) => row.id);
+              await client.execute(
+                `DELETE ps FROM page_shares ps
+                 INNER JOIN collection_shares cs ON cs.user_id = ps.user_id
+                 WHERE cs.collection_id = ? AND cs.permission = 'READ'
+                   AND ps.permission = 'EDIT' AND ps.page_id IN (${ids.map(() => "?").join(", ")})`,
+                [sourceCollectionId, ...ids]
+              );
+            }
+          }
+
           await replacePageSubtreeCollectionMembership(
             client,
             subtreeRows.map((row) => row.id),
@@ -2485,7 +2509,7 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
           );
         }
       }
-      if (tags !== undefined) await replaceTags(client, pageId, tags);
+      if (tags !== undefined) await replaceTags(client, workspaceOwnerId, pageId, tags);
       const updatedPage = await client.queryOne<PageRow>("SELECT * FROM pages WHERE id = ?", [pageId]);
       if (!updatedPage) throw notFound("Page");
       const afterTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
@@ -2952,7 +2976,7 @@ pageRouter.put("/:pageId/tags", validate({ params: idParamSchema, body: tagSchem
           "This page was changed in another session. Your local edits were not overwritten."
         );
       }
-      await replaceTags(client, pageId, tags);
+      await replaceTags(client, workspaceOwnerId, pageId, tags);
       const updatedPage = await client.queryOne<PageRow>("SELECT * FROM pages WHERE id = ?", [pageId]);
       if (!updatedPage) throw notFound("Page");
       const afterTags = (await getPageTags(pageId, client)).map((tag) => tag.name);

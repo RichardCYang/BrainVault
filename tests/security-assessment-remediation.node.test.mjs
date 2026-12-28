@@ -126,7 +126,8 @@ test('BV-31: direct-grant mutation admission denies delegated ADMIN and retains 
   assert.equal((await admit('pag_child','usr_owner')).ownerWorkspaceGeneration,7);
   row=null; await assert.rejects(admit('missing','usr_admin'),{code:'NOT_FOUND'});
   const route=read('src/routes/collaboration.routes.ts');
-  assert.match(route,/Direct page shares can only be removed by the workspace owner/);
+  assert.match(route,/const leaving = actor.id === sharedUserId/);
+  assert.match(route,/Only the workspace owner can remove another user's direct share/);
 });
 
 function recoveryHarness({ownerId='usr_owner'}={}) {
@@ -211,7 +212,7 @@ function totpHarness(threshold=3, {enabled=true,reused=false}={}) {
       finally{activeClient=null;}
     });tail=result.catch(()=>{});return result;
   };
-  const globals={db,transaction,ApiError,net,recordCountryLoginBlockStrict:async(...a)=>assert.equal(a.at(-1),client)};
+  const globals={db,transaction,ApiError,net,...network,recordCountryLoginBlockStrict:async(...a)=>assert.equal(a.at(-1),client)};
   const ip=factory(erase('src/lib/totp-ip-block.ts'),globals,['isPermanentlyBlockedTotpIp','recordTotpIpFailure','clearTotpIpFailures']);
   const code=erase('src/routes/mfa.routes.ts');
   const functions=section(code,'async function reserveMfaAttempt(', 'async function recordReservedMfaFailure(')
@@ -230,7 +231,7 @@ function totpHarness(threshold=3, {enabled=true,reused=false}={}) {
     recordLoginAttempt:async(...a)=>assert.equal(a[3],activeClient),
     decryptMfaSecret:()=> 'test-secret',findMatchingTotpStep:(_s,value)=>{state.evaluations++;return value==='valid'?42:null;},
     completeMfaSession:async()=>{},createMfaLoginResult:()=>({token:'token',user:{id:'usr_owner'}}),
-    clearMfaCeremonyBinding:noop,setAuthSessionCookie:noop
+    upgradeTotpCredential:noop,clearPasswordLoginAccountLimit:noop,clearMfaCeremonyBinding:noop,setAuthSessionCookie:noop
   },[]);
   const invoke=async(token,code='invalid')=>{
     let error,body;await handler({body:{mfaToken:token,code}},{locals:{mfaLoginSession:session(token)},json:value=>{body=value;}},e=>{error=e;});return {error,body};

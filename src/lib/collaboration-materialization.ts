@@ -53,6 +53,7 @@ const collaborationBlockSchema = z.object({
   metadata: z.unknown()
 }).strict();
 
+const documentRoots = new Set(["title", "blocks", "deletedAttachments"]);
 const collaborationBlockKeys = new Set([
   "type",
   "markdown",
@@ -179,6 +180,9 @@ function readBlock(id: string, value: unknown, budget: DecodeBudget): Materializ
 
 export function readCollaborationMaterialization(document: Y.Doc): CollaborationMaterialization {
   try {
+    for (const key of document.share.keys()) {
+      if (!documentRoots.has(key)) return invalidDocument("Unsupported collaboration document root");
+    }
     const title = collaborationTitleSchema.safeParse(document.getText("title").toString());
     if (!title.success) {
       return invalidDocument("The collaboration document contains an invalid page title");
@@ -195,7 +199,7 @@ export function readCollaborationMaterialization(document: Y.Doc): Collaboration
 
     const deletedAttachmentIds = [...deletedAttachments.keys()];
     for (const id of deletedAttachmentIds) {
-      if (!collaborationBlockIdSchema.safeParse(id).success) {
+      if (!collaborationBlockIdSchema.safeParse(id).success || deletedAttachments.get(id) !== true) {
         return invalidDocument("The collaboration document contains an invalid attachment tombstone");
       }
     }
@@ -205,11 +209,16 @@ export function readCollaborationMaterialization(document: Y.Doc): Collaboration
     const budget: DecodeBudget = { nodes: 0 };
     const materializedBlocks: MaterializedCollaborationBlock[] = [];
     const pageUsage = emptyPageResourceUsage();
+    const storageIds = new Set<string>();
     for (const [id, value] of blocks.entries()) {
       // Tombstone presence is the protocol's deletion signal. It wins over a
       // concurrently retained map entry, matching the browser's CRDT view.
+      // New writes remove these entries before persistence. Historical
+      // tombstones may contain partial attachment data from older clients.
       if (deletedAttachmentIdSet.has(id)) continue;
       const block = readBlock(id, value, budget);
+      if (storageIds.has(id.toLowerCase())) return invalidDocument("Duplicate collaboration block identifier");
+      storageIds.add(id.toLowerCase());
       try {
         addPageBlockUsage(pageUsage, block);
       } catch (error) {
@@ -584,11 +593,25 @@ export function validateCollaborationCandidate(
   repaired: boolean;
   relocatedBlocks: number;
 } {
+  let removedRetained = false;
+  // Clear retained entries before persistence, even when no other merge
+  // repairs are necessary. Include the deletion in the incremental update.
+  if (allowRepair && candidate.changed) {
+    const blocks = candidate.document.getMap("blocks");
+    const retained = [...candidate.document.getMap("deletedAttachments").keys()].filter((id) => blocks.has(id));
+    if (retained.length) {
+      candidate.document.transact(() => {
+        for (const id of retained) blocks.delete(id);
+      });
+      removedRetained = true;
+    }
+  }
   try {
+    const materialization = readCollaborationMaterialization(candidate.document);
     return {
-      candidate,
-      materialization: readCollaborationMaterialization(candidate.document),
-      repaired: false,
+      candidate: removedRetained ? reencodeValidatedYjsCandidate(candidate, maxStateBytes) : candidate,
+      materialization,
+      repaired: removedRetained,
       relocatedBlocks: 0
     };
   } catch (error) {

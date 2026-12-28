@@ -371,7 +371,6 @@ async function resolveNat64Prefixes(deadline: number): Promise<readonly Nat64Pre
   if (discoveredNat64Prefixes && Date.now() - discoveredNat64PrefixesAt < nat64PrefixCacheTtlMs) {
     return mergePrefixes(discoveredNat64Prefixes);
   }
-  if (nat64PrefixResolution) return nat64PrefixResolution;
 
   const callerRemainingTime = deadline - Date.now();
   if (callerRemainingTime <= 0) {

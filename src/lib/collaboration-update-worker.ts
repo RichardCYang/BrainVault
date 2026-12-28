@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { changedAccordionImages } from "./accordion-image-references.js";
 import { parentPort } from "node:worker_threads";
 import {
@@ -5,7 +6,7 @@ import {
   validateCollaborationCandidate,
   type CollaborationMaterialization
 } from "./collaboration-materialization.js";
-import { CollaborationDocumentError } from "./collaboration-document.js";
+import { attachmentTombstoneBytes, CollaborationDocumentError } from "./collaboration-document.js";
 import { ApiError } from "./http.js";
 import { renderBlockHtml } from "./markdown.js";
 import { addPageBlockUsage, emptyPageResourceUsage } from "./page-resource-limits.js";
@@ -87,14 +88,14 @@ type CollaborationUpdateValidationSuccess = {
   workspaceChange: {
     contentDelta: number;
     addedBlockIds: string[];
-    addedAttachmentBlockIds?: string[];
+    addedAttachments?: CollaborationMaterialization["blocks"];
   } | null;
   newAccordionImages: string[];
   materialization: CollaborationMaterialization | null;
 };
 
 function documentStorageBytes(document: CollaborationMaterialization) {
-  let bytes = Buffer.byteLength(document.title);
+  let bytes = Buffer.byteLength(document.title) + attachmentTombstoneBytes(document.deletedAttachmentIds);
   for (const block of document.blocks) {
     bytes += 384 + Buffer.byteLength(JSON.stringify(block.markdown));
     if (block.metadata) bytes += Buffer.byteLength(JSON.stringify(JSON.stringify(block.metadata)));
@@ -218,7 +219,7 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
       assertCollaborationRenderedPageResourceBudget(materialization);
       const prior = materializeCollaborationUpdates([request.currentState]);
       const previous = new Map(prior.blocks.map((block) => [block.id, block]));
-      const addedAttachmentBlockIds: string[] = [];
+      const addedAttachments: CollaborationMaterialization["blocks"] = [];
       for (const block of materialization.blocks) {
         const previousBlock = previous.get(block.id);
         if (previousBlock && (previousBlock.type === "ATTACHMENT") !== (block.type === "ATTACHMENT")) {
@@ -227,18 +228,22 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
             "Attachment blocks cannot be converted to or from another block type"
           );
         }
-        if (!previousBlock && block.type === "ATTACHMENT") {
-          addedAttachmentBlockIds.push(block.id);
+        if (block.type === "ATTACHMENT") {
+          if (!previousBlock) addedAttachments.push(block);
+          else if (block.markdown !== previousBlock.markdown || block.checked !== previousBlock.checked
+            || !isDeepStrictEqual(block.metadata, previousBlock.metadata)) {
+            throw new CollaborationDocumentError("ATTACHMENT_READ_ONLY", "Attachment content is read-only");
+          }
         }
       }
       workspaceChange = {
         contentDelta: documentStorageBytes(materialization) - documentStorageBytes(prior),
         addedBlockIds: materialization.blocks.filter((block) => !previous.has(block.id)).map((block) => block.id),
-        ...(addedAttachmentBlockIds.length ? { addedAttachmentBlockIds } : {})
+        ...(addedAttachments.length ? { addedAttachments } : {})
       };
       for (const block of materialization.blocks) {
         for (const image of changedAccordionImages(block.type, block.metadata, previous.get(block.id)?.metadata)) {
-          if (/^image:data:/i.test(image)) throw new CollaborationDocumentError("INVALID_COLLABORATION_DOCUMENT", "Upload the accordion icon before using it");
+          if (!image.startsWith("image:/upload/icons/")) throw new CollaborationDocumentError("INVALID_COLLABORATION_DOCUMENT", "Upload the accordion icon before using it");
           images.add(image);
         }
       }

@@ -15,6 +15,8 @@ export type DataRestoreAdmission = Readonly<{
   operationId: string;
   sourceKey: string;
   fingerprint: string | null;
+  // Server-captured lock hints, verified against the workspace fingerprint.
+  collaboratorIds?: readonly string[];
 }>;
 export type DataRestoreReceipt = {
   source_key: string;

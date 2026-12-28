@@ -50,10 +50,10 @@ test("collection share mutations bind delegated ADMIN authority to its admitted 
   ];
 
   for (const routeSource of routes) {
-    const captureIndex = routeSource.indexOf("captureCollectionManagementAdmission(collectionId, actor.id)");
+    const captureIndex = routeSource.search(/captureCollectionManagementAdmission\(collectionId, actor.id(?:, leaving)?\)/);
     const transactionIndex = routeSource.indexOf("transaction(async (client)");
     const authFenceIndex = routeSource.indexOf("assertCurrentAuthSessionBoundary(actor.id, authScope, client)");
-    const accessIndex = routeSource.indexOf("getManageableCollection(collectionId, actor.id, client, true)");
+    const accessIndex = routeSource.search(/getManageableCollection\(collectionId, actor.id, client, true(?:, leaving)?\)/);
     const generationFenceIndex = routeSource.indexOf("assertCollectionManagementAdmission(managementAdmission, collectionAccess)");
     const mutationIndexes = ["INSERT INTO collection_shares", "UPDATE collection_shares", "DELETE FROM collection_shares"]
       .map((needle) => routeSource.indexOf(needle))

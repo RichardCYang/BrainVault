@@ -68,7 +68,7 @@ import {
   StructuredMetadataIntegrityError
 } from "../lib/structured-metadata-integrity.js";
 import { lockUserAttachmentGeneration, removeDeletedAttachmentFiles } from "../lib/attachments.js";
-import { CollaborationDocumentError } from "../lib/collaboration-document.js";
+import { attachmentTombstoneBytes, CollaborationDocumentError } from "../lib/collaboration-document.js";
 import type { CollaborationMaterialization } from "../lib/collaboration-materialization.js";
 import {
   diffPageVersionBlocks,
@@ -220,7 +220,8 @@ type PageShareAdministrationAdmission = Readonly<{
 
 async function capturePageShareAdministrationAdmission(
   pageId: string,
-  userId: string
+  userId: string,
+  leaving = false
 ): Promise<PageShareAdministrationAdmission> {
   // Direct grants are owner-controlled capabilities. Preserve the admission
   // snapshot and transaction-bound revalidation across workspace restores.
@@ -250,7 +251,7 @@ async function capturePageShareAdministrationAdmission(
   );
   if (!row) throw notFound("Page");
 
-  if (row.owner_id !== userId) {
+  if (row.owner_id !== userId && !(leaving && row.direct_share_user_id === userId)) {
     if (!row.collection_permission && !row.direct_share_user_id) throw notFound("Page");
     throw new ApiError(403, "PAGE_OWNER_REQUIRED", "Direct page shares can only be changed by the workspace owner");
   }
@@ -1269,7 +1270,7 @@ collaborationRouter.delete(
   "/pages/:pageId/shares/:userId",
   collaborationShareIpRateLimit,
   collaborationShareAccountRateLimit,
-  requireRecentAuthentication,
+  (req, res, next) => req.user?.id === req.params.userId ? next() : requireRecentAuthentication(req, res, next),
   validate({ params: shareParamsSchema, body: removeShareSchema }),
   async (req, res, next) => {
     try {
@@ -1278,7 +1279,10 @@ collaborationRouter.delete(
       const pageId = String(req.params.pageId);
       const sharedUserId = String(req.params.userId);
       const expectedGeneration = String(req.body.expectedGeneration);
-      const administrationAdmission = await capturePageShareAdministrationAdmission(pageId, actor.id);
+      const leaving = actor.id === sharedUserId;
+      const administrationAdmission = leaving
+        ? await capturePageShareAdministrationAdmission(pageId, actor.id, true)
+        : await capturePageShareAdministrationAdmission(pageId, actor.id);
       const result = await transaction(async (client) => {
         await lockCollaborationMutationUsers(client, [actor.id, administrationAdmission.ownerId, sharedUserId]);
         await assertCurrentAuthSessionBoundary(actor.id, authScope, client);
@@ -1289,9 +1293,14 @@ collaborationRouter.delete(
           client,
           { lockPage: true, lockAccess: true }
         );
-        assertPageCanAdminister(access);
-        assertDirectPageShareOwner(access, "Direct page shares can only be removed by the workspace owner");
-        assertPageShareAdministrationMutationAdmission(administrationAdmission, actor.id, access);
+        if (leaving) {
+          if (access.page.owner_id !== administrationAdmission.ownerId) throw notFound("Page");
+          // The locked direct grant below must still match the expected generation.
+        } else {
+          assertPageCanAdminister(access);
+          assertDirectPageShareOwner(access, "Only the workspace owner can remove another user's direct share");
+          assertPageShareAdministrationMutationAdmission(administrationAdmission, actor.id, access);
+        }
         const page = access.page;
         const workspaceOwnerId = page.owner_id;
         // Archiving is read-only storage, not access revocation. The owner must
@@ -2269,12 +2278,13 @@ collaborationRouter.put(
 
           const checkpoint = await client.execute<{ affectedRows: number }>(
             `UPDATE page_collaboration_state
-             SET materialized_update_id = ?, materialization_version = ?, pending_content_growth = 0,
+             SET materialized_update_id = ?, materialization_version = ?, pending_content_growth = ?,
                  materialized_at = CURRENT_TIMESTAMP(3)
              WHERE page_id = ? AND document_epoch = ?`,
             [
               latestUpdateId,
               currentCollaborationMaterializationVersion,
+              attachmentTombstoneBytes(materialization.deletedAttachmentIds),
               pageId,
               body.documentEpoch
             ]
@@ -2287,6 +2297,7 @@ collaborationRouter.put(
             );
           }
 
+          await client.execute("DELETE FROM pending_collaboration_blocks WHERE page_id = ?", [pageId]);
           const versionActors = await loadPageVersionActors(
             client,
             updateRows

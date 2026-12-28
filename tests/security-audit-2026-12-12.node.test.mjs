@@ -113,7 +113,7 @@ test("F-03 & F-08: direct page share deletion fences Yjs tail under FOR UPDATE a
 
   assert.match(
     deleteShare,
-    /collaborationShareIpRateLimit,\s*collaborationShareAccountRateLimit,\s*requireRecentAuthentication,/
+    /collaborationShareIpRateLimit,\s*collaborationShareAccountRateLimit,\s*\(req, res, next\) => req\.user\?\.id === req\.params\.userId \? next\(\) : requireRecentAuthentication\(req, res, next\),/
   );
   assert.match(
     deleteShare,
@@ -260,7 +260,8 @@ test("F-09, F-10, F-11, F-12: passkey limits, TOTP setup IP failure tracking, re
   ]) {
     assert.ok(retention.includes(`DELETE FROM ${table}`), `retention.ts must prune ${table}`);
   }
-  assert.match(retention, /created_at < CURRENT_TIMESTAMP\(3\) - INTERVAL 1 HOUR/);
+  assert.match(retention, /created_at < CURRENT_TIMESTAMP\(3\) - INTERVAL \? SECOND/);
+  assert.match(retention, /Math\.ceil\(env\.AUTH_MFA_ACCOUNT_WINDOW_MS \/ 1000\)/);
   assert.match(resetCli, /UPDATE user_auth_sessions SET revoked_at = CURRENT_TIMESTAMP\(3\) WHERE user_id = \? AND revoked_at IS NULL/);
   assert.match(resetCli, /DELETE FROM user_totp_ip_failures WHERE user_id = \?/);
   assert.match(resetCli, /DELETE FROM user_totp_ip_blocks WHERE user_id = \?/);

@@ -78,6 +78,21 @@ beforeEach(() => {
     return [];
   });
   database.queryOne.mockReset().mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("p.is_collection") && sql.includes("cs.permission AS collection_permission")) {
+      const permission = permissions.get(String(params[0]));
+      return { owner_id: owner.id, attachment_generation: 1, is_collection: 1,
+        collection_permission: permission ?? null, collection_share_generation: permission ? collectionGeneration : null,
+        page_share_user_id: null };
+    }
+    if (sql.includes("SELECT id FROM users WHERE username")) return users.find((user) => user.username === params[0]);
+    if (sql.includes("SELECT u.* FROM users u")) return users.find((user) => user.id === params[0]);
+    if (sql.includes("SELECT ps.page_id FROM page_shares ps") && sql.includes("ps.shared_by = ?")) {
+      return directSharePresent && params[0] === collection.id && params[1] === editor.id && params[2] === owner.id
+        ? { page_id: page.id } : undefined;
+    }
+    if (sql.includes("SELECT generation, permission, shared_by FROM collection_shares")) {
+      return { generation: collectionGeneration, permission: permissions.get(String(params[1])) ?? "WRITE", shared_by: admin.id };
+    }
     if (sql.includes("FROM user_auth_sessions")) return { id: String(params[0]) };
     if (sql.includes("FROM users WHERE id = ?")) return users.find((user) => user.id === params[0]);
     if (sql.includes("FROM pages WHERE id = ?")) {
@@ -120,6 +135,27 @@ describe("IDOR-2026-001 direct page-share authorization", () => {
     expect(database.execute.mock.calls.some(([sql]) => sql.includes("UPDATE pages"))).toBe(false);
     expect(page.is_archived).toBe(1);
     await request(app).get(`/api/pages/${page.id}`).set("Cookie", cookieFor(editor)).expect(404);
+  });
+
+  it("lets only the recipient leave the current direct grant, including on an archived page", async () => {
+    page.is_archived = 1;
+    const app = createApp();
+    const read = await request(app).get(`/api/pages/${page.id}`).set("Cookie", cookieFor(editor)).expect(200);
+    expect(read.body.page.access.shareGeneration).toBe(privateGeneration);
+    const leave = (generation: string) => request(app).delete(`/api/pages/${page.id}/shares/${editor.id}`)
+      .set("Cookie", cookieFor(editor)).set("Origin", env.PUBLIC_ORIGIN).send({ expectedGeneration: generation });
+    await leave("share_stale_generation").expect(409);
+    expect(directSharePresent).toBe(true);
+    await leave(privateGeneration).expect(200);
+    expect(directSharePresent).toBe(false);
+  });
+
+  it("applies public origin and fetch metadata checks to cookie reads", async () => {
+    const app = createApp();
+    const read = () => request(app).get(`/api/pages/${page.id}`).set("Cookie", cookieFor(owner));
+    await read().set("Sec-Fetch-Site", "same-origin").expect(200);
+    await read().set("Sec-Fetch-Site", "same-site").expect(403);
+    await read().set("Sec-Fetch-Site", "same-origin").set("Origin", "https://other.example").expect(403);
   });
 
   it("revokes the last direct grant while the page remains archived", async () => {
@@ -216,6 +252,28 @@ describe("IDOR-2026-001 direct page-share authorization", () => {
       .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN).expect(403);
     expect(response.body.error.code).toBe("PAGE_OWNER_REQUIRED");
     expect(database.execute.mock.calls.every(([sql]) => sql.includes("user_auth_sessions"))).toBe(true);
+  });
+
+  it("prevents an administrator from masking an owner-issued direct grant on create or downgrade", async () => {
+    const app = request(createApp());
+    const url = `/api/collections/${collection.id}/shares`;
+    for (const operation of [
+      app.post(url).send({ username: editor.username, permission: "READ" }),
+      app.patch(`${url}/${editor.id}`).send({ expectedGeneration: collectionGeneration, permission: "READ" })
+    ]) {
+      const response = await operation.set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN).expect(403);
+      expect(response.body.error.code).toBe("COLLECTION_OWNER_REQUIRED");
+    }
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("collection_shares"))).toBe(false);
+  });
+
+  it.each([writer, reader])("allows $username to leave their own collection grant", async (actor) => {
+    const app = createApp();
+    const leave = (generation: string) => request(app).delete(`/api/collections/${collection.id}/shares/${actor.id}`)
+      .set("Cookie", cookieFor(actor)).set("Origin", env.PUBLIC_ORIGIN).send({ expectedGeneration: generation });
+    await leave("stale_collection_generation").expect(409);
+    await leave(collectionGeneration).expect(200);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("DELETE FROM collection_shares"))).toBe(true);
   });
 
   it("keeps collection grants visible to their delegated administrator", async () => {

@@ -29,6 +29,15 @@ describe("GeoIP country lookup", () => {
     expect(normalizeCountryCode("unknown")).toBeNull();
   });
 
+  it.each(["::ffff:a00:1", "0:0:0:0:0:FFFF:10.0.0.1", "0000:0000:0000:0000:0000:ffff:0a00:0001"])(
+    "recognizes local mapped address %s before policy and GeoIP", (address) => {
+      expect(normalizeCountryLookupIp(address)).toBe("10.0.0.1");
+      expect(isCountryPolicyLocalNetworkIp(address)).toBe(true);
+      expect(isPublicCountryLookupIp(address)).toBe(false);
+      expect(isPublicCountryLookupIp("0:0:0:0:0:0:0:1")).toBe(false);
+    }
+  );
+
   it("allows only explicit host/LAN ranges to bypass country policy", () => {
     expect(isCountryPolicyLocalNetworkIp("127.0.0.1")).toBe(true);
     expect(isCountryPolicyLocalNetworkIp("127.255.255.254")).toBe(true);

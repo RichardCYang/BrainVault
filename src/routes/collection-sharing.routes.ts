@@ -118,14 +118,15 @@ async function getManageableCollection(
   collectionId: string,
   userId: string,
   client: DbClient,
-  lockPage = false
+  lockPage = false,
+  leaving = false
 ) {
   const access = await getPageAccess(collectionId, userId, client, {
     lockPage,
     lockAccess: lockPage
   });
   if (!access.page.is_collection) throw notFound("Collection");
-  assertPageCanAdminister(access, "Administrator permission is required to manage collection sharing");
+  if (!leaving) assertPageCanAdminister(access, "Administrator permission is required to manage collection sharing");
   return access;
 }
 
@@ -167,7 +168,8 @@ type CollectionManagementAdmission = Readonly<{
 
 async function captureCollectionManagementAdmission(
   collectionId: string,
-  userId: string
+  userId: string,
+  leaving = false
 ): Promise<CollectionManagementAdmission> {
   // Collection ADMIN is delegated authority owned by another workspace. Bind
   // admission to both the grant lineage and the owner's workspace generation:
@@ -200,7 +202,7 @@ async function captureCollectionManagementAdmission(
   const hasAnyAccess = isOwner || row.collection_permission !== null || row.page_share_user_id !== null;
   if (!hasAnyAccess) throw notFound("Page");
   if (!row.is_collection) throw notFound("Collection");
-  if (!isOwner && row.collection_permission !== "ADMIN") {
+  if (!isOwner && !leaving && row.collection_permission !== "ADMIN") {
     throw new ApiError(
       403,
       "PAGE_ADMIN_REQUIRED",
@@ -376,13 +378,35 @@ async function deleteDelegatedCollectionGrantCascade(
   }
 }
 
+async function assertDelegatedReadAllowed(
+  client: DbClient, collectionId: string, userId: string, ownerId: string
+) {
+  const grant = await client.queryOne(
+    `SELECT ps.page_id FROM page_shares ps
+     JOIN page_collection_memberships pcm ON pcm.page_id = ps.page_id
+     WHERE pcm.collection_id = ? AND ps.user_id = ? AND ps.permission = 'EDIT'
+       AND ps.shared_by = ? LIMIT 1 FOR UPDATE`,
+    [collectionId, userId, ownerId]
+  );
+  if (grant) {
+    throw new ApiError(403, "COLLECTION_OWNER_REQUIRED", "Only the owner can override direct page access");
+  }
+}
+
 async function deleteDirectEditorsMaskedByCollectionRead(
   collectionId: string,
   removedReaders: string[],
-  client: DbClient
+  client: DbClient,
+  ownerId: string,
+  actorId: string
 ) {
   let removed = 0;
   for (const userId of removedReaders) {
+    // Also fence old conflicting grants when a delegation subtree is
+    // revoked. Never silently reveal EDIT by skipping just the DELETE.
+    if (actorId !== ownerId && actorId !== userId) {
+      await assertDelegatedReadAllowed(client, collectionId, userId, ownerId);
+    }
     // A direct EDIT grant cannot become newly effective as a result of
     // revocation. Preserve independent direct grants for WRITE and ADMIN.
     const deletion = await client.execute<{ affectedRows: number }>(
@@ -625,6 +649,9 @@ collectionSharingRouter.post(
           throw new ApiError(400, "SHARE_TARGET_UNAVAILABLE", "The requested account cannot be added");
         }
 
+        if (actor.id !== ownerId && permission === "READ") {
+          await assertDelegatedReadAllowed(client, collectionId, target.id, ownerId);
+        }
         const firstSharePages: PageRow[] = [];
         const downgradedTargetPages: PageRow[] = [];
         const overriddenDirectTargetGrants: Array<{ pageId: string; shareGeneration: string }> = [];
@@ -793,6 +820,10 @@ collectionSharingRouter.patch(
           throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can change this grant");
         }
 
+        if (actor.id !== ownerId && permission === "READ") {
+          await assertDelegatedReadAllowed(client, collectionId, sharedUserId, ownerId);
+        }
+
         // Collection grants can themselves be delegated by an ADMIN. Once that
         // ADMIN loses administration authority, every grant whose provenance is
         // rooted in that authority must be revoked as well. Otherwise a delegated
@@ -861,7 +892,7 @@ collectionSharingRouter.patch(
         const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(
           collectionId,
           cascadedCollectionGrants.filter((grant) => grant.permission === "READ").map((grant) => grant.userId),
-          client
+          client, ownerId, actor.id
         );
 
         const updated = (await getCollectionShareRows(collectionId, client))
@@ -932,12 +963,13 @@ collectionSharingRouter.delete(
       const collectionId = String(req.params.collectionId);
       const sharedUserId = String(req.params.userId);
       const expectedGeneration = String(req.body.expectedGeneration);
-      const managementAdmission = await captureCollectionManagementAdmission(collectionId, actor.id);
+      const leaving = actor.id === sharedUserId;
+      const managementAdmission = await captureCollectionManagementAdmission(collectionId, actor.id, leaving);
       const result = await transaction(async (client) => {
         await lockCollectionSharingMutationUsers(client, [actor.id, managementAdmission.ownerId, sharedUserId]);
         await assertCurrentAuthSessionBoundary(actor.id, authScope, client);
         await assertCollectionOwnerWorkspaceGeneration(managementAdmission, actor.id, client);
-        const collectionAccess = await getManageableCollection(collectionId, actor.id, client, true);
+        const collectionAccess = await getManageableCollection(collectionId, actor.id, client, true, leaving);
         assertCollectionManagementAdmission(managementAdmission, collectionAccess);
         const ownerId = collectionAccess.page.owner_id;
         const pages = await lockCollectionDocumentPages(collectionId, client);
@@ -1012,7 +1044,9 @@ collectionSharingRouter.delete(
         if (cascadedDirectGrants.length > 0) {
           await deleteDelegatedDirectGrants(pages, revokedGrantorIds, client);
         }
-        const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(collectionId, removedReaders, client);
+        const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(
+          collectionId, removedReaders, client, ownerId, actor.id
+        );
 
         const removedDocumentLineages: Array<{ pageId: string; documentEpoch: string }> = [];
         for (const page of pages) {

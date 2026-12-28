@@ -75,7 +75,8 @@ const authMiddlewareSource = contains("src/middleware/auth.ts", [
   'new ApiError(401, "SESSION_REVOKED"',
   "req.auth = { authVersion, workspaceGeneration }",
   'new ApiError(403, "ORIGIN_REQUIRED"',
-  "assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: cookieMutation })",
+  'assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: selectedSource === "cookie" })',
+  'requirePublicOrigin && fetchSite !== undefined && fetchSite !== "same-origin"',
   "requiresCookieMutationOrigin(req, selectedSource)",
   'fetchSite === "cross-site"',
   "requireSameOriginBrowserRequest",
@@ -223,8 +224,9 @@ contains("migrations/024_auth_session_revocation.sql", [
 contains("src/config/env.ts", [
   'HOST: z.string().trim().min(1).max(255).default("127.0.0.1")',
   "DATABASE_URL must be configured",
-  "knownInsecureDatabasePasswords",
-  "DATABASE_URL uses a public placeholder or known default database password",
+  "assertSecureDatabaseTransport(parsedEnv.DATABASE_URL",
+  "assertSecureDatabaseTransport(parsedEnv.MARIADB_ADMIN_URL",
+  "delete process.env.MARIADB_ADMIN_URL",
   'DB_USER_HOSTS: z.string().trim().min(1).default("localhost,127.0.0.1,::1")',
   "DB_USER_HOSTS must not contain wildcard hosts",
   "AUTH_MFA_IP_MAX",
@@ -261,6 +263,11 @@ contains("src/config/env.ts", [
   "must contain exact HTTP(S) origins without paths",
   "must use HTTPS in production"
 ]);
+contains("src/lib/database-url.ts", [
+  "knownInsecureDatabasePasswords.has(parsed.password.trim().toLowerCase())",
+  "uses a public placeholder or known default database password"
+]);
+contains("src/server.ts", ["discardDatabaseAdminUrl();"]);
 contains("scripts/env-init.ts", [
   'randomBytes(48).toString("base64url")',
   'randomBytes(32).toString("base64url")',
@@ -349,7 +356,7 @@ const appSource = contains("src/app.ts", [
   "createHttpsEnforcementMiddleware",
   'enabled: env.HTTPS_MODE !== "off"',
   'path.join(browserModuleRoot, "katex", "dist")',
-  'frameSrc: ["\'self\'", "data:", "https://www.youtube-nocookie.com", "https://www.youtube.com"]',
+  'frameSrc: ["data:", "https://www.youtube-nocookie.com", "https://www.youtube.com"]',
   "'sha256-AQrGHmNf2ToDPODxkNyXldxWl9tWr2pnwbahY0pFneE='",
   'app.get("/vendor/yjs/yjs.mjs"',
   'app.get("/vendor/yjs/isomorphic/browser.mjs"',
@@ -421,7 +428,7 @@ contains("src/lib/runtime-security.ts", [
   "Refusing to start"
 ]);
 const serverSource = contains("src/server.ts", [
-  'import { assertExplicitRuntimeEnvironment, env } from "./config/env.js";',
+  'import { assertExplicitRuntimeEnvironment, discardDatabaseAdminUrl, env } from "./config/env.js";',
   'import { assertSupportedNodeRuntime } from "./lib/runtime-security.js";',
   "assertExplicitRuntimeEnvironment();",
   "assertSupportedNodeRuntime();",

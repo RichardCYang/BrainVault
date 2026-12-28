@@ -50,6 +50,8 @@ export const translationCatalogs = {
       titleRequired: "Enter a collection name.", badBackup: "Select a valid BrainVault encrypted backup file.",
       prfUnavailable: "This passkey or browser does not support passkey encryption. Choose another method.",
       passkeyMissing: "The encryption passkey is no longer registered. Unlock with the collection passphrase.",
+      olderRevision: "Unexpected collection version",
+      olderRevisionConfirm: "This browser has seen a newer version. Saving these notes could overwrite newer changes. Open this version anyway?",
       decryptFailed: "Could not decrypt the collection. Check the passphrase or use the passkey set up for this collection.",
       tooLarge: "This collection exceeds 512 KiB. Move some notes to another encrypted collection.",
       conflict: "Another session saved a newer version. Download an encrypted backup of your edits before locking and reopening.",
@@ -251,6 +253,7 @@ export const translationCatalogs = {
       exportReady: "The backup download is ready.",
       importingData: "Validating and restoring the backup...",
       importConfirm: "Restore this backup? The current workspace state, including version history, navigation state, sharing permissions, and attachments, will be replaced.",
+      skippedShares: "Skipped {count} sharing permissions that are no longer active.",
       importComplete: "Restore complete: {pages} pages, {blocks} blocks, {attachments} attachments, {shares} page permissions, {collectionShares} collection permissions, {pageVersions} history entries, and {navigationCollapsedPages} collapsed navigation items."
     },
     mfa: {
@@ -580,6 +583,8 @@ export const translationCatalogs = {
       fieldMetadata: "Structured data"
     },
     sharing: {
+      leave: "Leave",
+      leaveConfirm: "Leave “{title}”? You may need a new invitation to return.",
       button: "Share",
       kicker: "Real-time collaboration",
       title: "Share this page",
@@ -1190,6 +1195,8 @@ export const translationCatalogs = {
       titleRequired: "コレクション名を入力してください。", badBackup: "有効な BrainVault 暗号化バックアップを選択してください。",
       prfUnavailable: "このパスキーまたはブラウザーはパスキー暗号化に対応していません。別の方法を選択してください。",
       passkeyMissing: "暗号化用のパスキーが登録されていません。コレクションのパスフレーズで解除してください。",
+      olderRevision: "コレクションのバージョンが一致しません",
+      olderRevisionConfirm: "このブラウザーで以前に確認したものより古いバージョンです。保存すると新しい変更を上書きする可能性があります。開きますか？",
       decryptFailed: "復号できませんでした。パスフレーズを確認するか、このコレクションのパスキーを使ってください。",
       tooLarge: "コレクションが 512 KiB を超えています。一部のノートを別の暗号化コレクションに移してください。",
       conflict: "別のセッションが変更を保存しました。暗号化バックアップをダウンロードしてから、ロックして開き直してください。",
@@ -1247,6 +1254,7 @@ export const translationCatalogs = {
       exportReady: "バックアップのダウンロードを開始しました。",
       importingData: "バックアップを検証して復元しています...",
       importConfirm: "このバックアップを復元しますか？バージョン履歴、ナビゲーション状態、共有権限、添付ファイルを含む現在のワークスペース状態が置き換わります。",
+      skippedShares: "現在有効でない共有権限を{count}件スキップしました。",
       importComplete: "復元完了: ページ{pages}件、ブロック{blocks}件、添付{attachments}件、ページ共有権限{shares}件、コレクション共有権限{collectionShares}件、履歴{pageVersions}件、ナビゲーション折りたたみ{navigationCollapsedPages}件。"
     },
     search: {
@@ -1329,6 +1337,8 @@ export const translationCatalogs = {
       saveNowTitle: "変更は自動保存されます · 今すぐ保存 (Ctrl/⌘+S)"
     },
     sharing: {
+      leave: "共有から退出",
+      leaveConfirm: "「{title}」の共有から退出しますか？ 再参加には新たな招待が必要になる場合があります。",
       button: "共有",
       kicker: "リアルタイム共同編集",
       title: "このページを共有",
@@ -1663,6 +1673,8 @@ export const translationCatalogs = {
       titleRequired: "컬렉션 이름을 입력하세요.", badBackup: "올바른 BrainVault 암호화 백업 파일을 선택하세요.",
       prfUnavailable: "이 패스키 또는 브라우저는 패스키 암호화를 지원하지 않습니다. 다른 방법을 선택하세요.",
       passkeyMissing: "암호화에 사용한 패스키가 등록되어 있지 않습니다. 컬렉션 암호를 사용하세요.",
+      olderRevision: "컬렉션 버전이 일치하지 않습니다",
+      olderRevisionConfirm: "이 브라우저에서 확인한 기록보다 이전 버전입니다. 저장하면 더 최근에 작성한 내용을 덮어쓸 수 있습니다. 그래도 여시겠습니까?",
       decryptFailed: "컬렉션을 복호화하지 못했습니다. 암호를 확인하거나 이 컬렉션에 등록한 패스키를 사용하세요.",
       tooLarge: "컬렉션이 512 KiB를 넘었습니다. 일부 노트를 다른 암호화 컬렉션으로 옮기세요.",
       conflict: "다른 세션에서 더 최신 변경 사항을 저장했습니다. 현재 편집 내용을 암호화 백업으로 다운로드한 뒤 잠그고 다시 여세요.",
@@ -1720,6 +1732,7 @@ export const translationCatalogs = {
       exportReady: "백업 파일 다운로드를 시작했습니다.",
       importingData: "백업을 검증하고 복원하고 있습니다...",
       importConfirm: "이 백업을 복원할까요? 버전 기록, 내비게이션 접힘 상태, 공유 권한과 첨부파일을 포함한 현재 워크스페이스 상태가 모두 교체됩니다.",
+      skippedShares: "현재 유효하지 않은 공유 권한 {count}건은 복원하지 않았습니다.",
       importComplete: "복원이 완료되었습니다: 페이지 {pages}개, 블록 {blocks}개, 첨부파일 {attachments}개, 페이지 공유 권한 {shares}개, 컬렉션 공유 권한 {collectionShares}개, 버전 기록 {pageVersions}개, 내비게이션 접힘 {navigationCollapsedPages}개."
     },
     mfa: {
@@ -1998,6 +2011,8 @@ export const translationCatalogs = {
       fieldMetadata: "구조화 데이터"
     },
     sharing: {
+      leave: "공유 나가기",
+      leaveConfirm: "‘{title}’ 공유에서 나갈까요? 다시 참여하려면 새 초대가 필요할 수 있습니다.",
       button: "공유",
       kicker: "실시간 공동 편집",
       title: "이 페이지 공유",
@@ -2601,6 +2616,7 @@ export const translationCatalogs = {
       exportReady: "Le téléchargement de la sauvegarde a commencé.",
       importingData: "Validation et restauration de la sauvegarde...",
       importConfirm: "Restaurer cette sauvegarde ? L’état actuel de l’espace de travail, y compris l’historique des versions, l’état de navigation, les autorisations de partage et les pièces jointes, sera remplacé.",
+      skippedShares: "{count} autorisations de partage inactives ont été ignorées.",
       importComplete: "Restauration terminée : {pages} pages, {blocks} blocs, {attachments} pièces jointes, {shares} droits de partage de pages, {collectionShares} droits de partage de collections, {pageVersions} entrées d’historique et {navigationCollapsedPages} éléments de navigation repliés."
     },
     search: {
@@ -2683,6 +2699,8 @@ export const translationCatalogs = {
       saveNowTitle: "Les modifications sont enregistrées automatiquement · Enregistrer maintenant (Ctrl/⌘+S)"
     },
     sharing: {
+      leave: "Quitter",
+      leaveConfirm: "Quitter « {title} » ? Une nouvelle invitation pourra être nécessaire pour revenir.",
       button: "Partager",
       kicker: "Collaboration en temps réel",
       title: "Partager cette page",
@@ -3033,6 +3051,7 @@ export const translationCatalogs = {
       exportReady: "Der Download der Sicherung wurde gestartet.",
       importingData: "Sicherung wird geprüft und wiederhergestellt...",
       importConfirm: "Diese Sicherung wiederherstellen? Der aktuelle Arbeitsbereichszustand einschließlich Versionsverlauf, Navigationszustand, Freigabeberechtigungen und Anhängen wird ersetzt.",
+      skippedShares: "{count} inaktive Freigaben wurden übersprungen.",
       importComplete: "Wiederherstellung abgeschlossen: {pages} Seiten, {blocks} Blöcke, {attachments} Anhänge, {shares} Seitenfreigaben, {collectionShares} Sammlungsfreigaben, {pageVersions} Verlaufseinträge und {navigationCollapsedPages} eingeklappte Navigationseinträge."
     },
     search: {
@@ -3115,6 +3134,8 @@ export const translationCatalogs = {
       saveNowTitle: "Änderungen werden automatisch gespeichert · Jetzt speichern (Strg/⌘+S)"
     },
     sharing: {
+      leave: "Verlassen",
+      leaveConfirm: "„{title}“ verlassen? Zur Rückkehr ist eventuell eine neue Einladung nötig.",
       button: "Teilen",
       kicker: "Zusammenarbeit in Echtzeit",
       title: "Diese Seite teilen",
@@ -3465,6 +3486,7 @@ export const translationCatalogs = {
       exportReady: "La descarga de la copia ha comenzado.",
       importingData: "Validando y restaurando la copia...",
       importConfirm: "¿Restaurar esta copia? Se reemplazará el estado actual del espacio de trabajo, incluido el historial de versiones, el estado de navegación, los permisos de uso compartido y los archivos adjuntos.",
+      skippedShares: "Se omitieron {count} permisos de uso compartido inactivos.",
       importComplete: "Restauración completada: {pages} páginas, {blocks} bloques, {attachments} archivos adjuntos, {shares} permisos de página, {collectionShares} permisos de colección, {pageVersions} entradas de historial y {navigationCollapsedPages} elementos de navegación contraídos."
     },
     search: {
@@ -3547,6 +3569,8 @@ export const translationCatalogs = {
       saveNowTitle: "Los cambios se guardan automáticamente · Guardar ahora (Ctrl/⌘+S)"
     },
     sharing: {
+      leave: "Salir",
+      leaveConfirm: "¿Salir de «{title}»? Podrías necesitar otra invitación para volver.",
       button: "Compartir",
       kicker: "Colaboración en tiempo real",
       title: "Compartir esta página",
@@ -3897,6 +3921,7 @@ export const translationCatalogs = {
       exportReady: "O download do backup foi iniciado.",
       importingData: "Validando e restaurando o backup...",
       importConfirm: "Restaurar este backup? O estado atual do espaço de trabalho, incluindo histórico de versões, estado de navegação, permissões de compartilhamento e anexos, será substituído.",
+      skippedShares: "Foram ignoradas {count} permissões de partilha inativas.",
       importComplete: "Restauração concluída: {pages} páginas, {blocks} blocos, {attachments} anexos, {shares} permissões de página, {collectionShares} permissões de coleção, {pageVersions} entradas de histórico e {navigationCollapsedPages} itens de navegação recolhidos."
     },
     search: {
@@ -3979,6 +4004,8 @@ export const translationCatalogs = {
       saveNowTitle: "As alterações são salvas automaticamente · Salvar agora (Ctrl/⌘+S)"
     },
     sharing: {
+      leave: "Sair",
+      leaveConfirm: "Sair de “{title}”? Pode ser necessário um novo convite para voltar.",
       button: "Compartilhar",
       kicker: "Colaboração em tempo real",
       title: "Compartilhar esta página",

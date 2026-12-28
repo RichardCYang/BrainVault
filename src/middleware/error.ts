@@ -137,6 +137,13 @@ export function errorHandler(error: unknown, req: Request, res: Response, next: 
     return;
   }
 
+  // Use the same response as a duplicate key. Ownership of a conflicting
+  // resource (including a retired one) is internal to the transaction.
+  if (error instanceof ApiError && ["BACKUP_ID_CONFLICT", "BLOCK_ID_CONFLICT"].includes(error.code)) {
+    res.status(409).json({ error: { code: "DATABASE_CONSTRAINT_FAILED", message: "Database constraint failed" } });
+    return;
+  }
+
   if (error instanceof ApiError) {
     res.status(error.statusCode).json({
       error: {

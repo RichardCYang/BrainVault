@@ -50,6 +50,6 @@ describe("Mermaid block integration", () => {
     expect(i18n).toContain('catalog.blocks.types.MERMAID = addition.blockType');
     expect(i18n).toContain('blockType: "Mermaid 다이어그램"');
     expect(csp).not.toContain('cdn.jsdelivr.net/npm/mermaid');
-    expect(csp).toContain('frameSrc: ["\'self\'", "data:"');
+    expect(csp).toContain('frameSrc: ["data:"');
   });
 });

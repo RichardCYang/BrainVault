@@ -302,6 +302,13 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     }
   }
 
+  async function observeRevision(id, revision, check) {
+    // Local history is best-effort in private sessions or with blocked storage.
+    const current = await deviceCollectionKeys.observeRevision(deviceKeyTarget(id), revision).catch(() => true);
+    check();
+    return current;
+  }
+
   async function unlock(methodValue, passphrase, totpCode, rememberDevice, signal, check) {
     const { id } = selected;
     const prf = methodValue === "prf" ? selected.passkey : null;
@@ -310,6 +317,9 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       check();
       const record = await request(`${endpoint}/${id}/open`, { method: "POST", body: { stepUpToken } }, signal);
       check();
+      if (record.id !== id || !Number.isSafeInteger(record.revision) || record.revision < 1) {
+        throw new Error(text("decryptFailed"));
+      }
       let deviceKey;
       if (methodValue === "totp-device") {
         try { deviceKey = await deviceCollectionKeys.read(deviceKeyTarget(id)); } catch { /* Cleared or inaccessible. */ }
@@ -318,6 +328,14 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       }
       const { collectionKey, document } = await decryptRecord(record, passphrase, passkey, deviceKey);
       check();
+      // Only remember revisions authenticated by a successful decryption.
+      if (!await observeRevision(id, record.revision, check)) {
+        const proceed = await showConfirmDialog({
+          title: text("olderRevision"), message: text("olderRevisionConfirm"), confirmLabel: text("unlock"), danger: true
+        });
+        check();
+        if (!proceed) return;
+      }
       openEditor(record, collectionKey, document);
       await configureDeviceKey(id, collectionKey, rememberDevice, check);
     } finally {
@@ -383,6 +401,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         return;
       }
       check();
+      if (record.id !== id || record.revision !== 1) throw new Error(text("decryptFailed"));
+      await observeRevision(id, 1, check);
       openEditor(record, collectionKey, newDocument);
       await configureDeviceKey(id, collectionKey, rememberDevice, check);
     } finally {
@@ -421,6 +441,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         method: "PATCH", body: { grant, revision, document: pending.document }
       }, signal);
       check();
+      if (result.revision !== revision + 1) throw new Error(text("olderRevision"));
+      await observeRevision(id, result.revision, check);
       opened = { ...opened, revision: result.revision, grant: result.grant ?? opened.grant, document: pending.document };
       savedVersion = pending.version;
       pendingWrite = null;

@@ -27,7 +27,6 @@ const svgNamespace = "http://www.w3.org/2000/svg";
 
 const aiChatLinkPreviewCache = new Map();
 const aiChatLinkPreviewCacheMaxEntries = 250;
-const aiChatLinkPreviewObservers = new WeakMap();
 const aiChatLinkPreviewFaviconDataUrlMaxLength = Math.ceil((128 * 1024 * 4) / 3) + 128;
 const aiChatLinkPreviewFaviconDataPattern = /^data:image\/(?:png|jpeg|gif|webp|vnd\.microsoft\.icon);base64,[a-z0-9+/]+={0,2}$/i;
 const aiChatCountrySecondLevelDomains = new Set(["ac", "co", "com", "edu", "go", "gov", "net", "ne", "or", "org"]);
@@ -1258,7 +1257,7 @@ function relocateRenderedAiChatCitationLinks(root) {
   [...new Set(contents)].forEach((content) => relocateRenderedAiChatCitationSources(content));
 }
 
-function prepareRenderedAiChatLink(link) {
+function prepareRenderedAiChatLink(link, fetchPreview) {
   const referenceNumber = getAiChatReferenceNumber(link);
   const url = getAiChatWebUrl(link?.href ?? link?.getAttribute?.("href"));
   if (!referenceNumber || !url || !isAiChatInlineCitationLink(link)) return null;
@@ -1306,6 +1305,7 @@ function prepareRenderedAiChatLink(link) {
   citation.addEventListener("click", (event) => {
     event.preventDefault();
     showAiChatCitationPopover(citation);
+    void hydrateRenderedAiChatLink(citation, fetchPreview);
   });
   link.replaceWith(citation);
   return citation;
@@ -1397,40 +1397,14 @@ async function hydrateRenderedAiChatLink(citation, fetchPreview) {
 
 export function hydrateRenderedAiChatLinks(root, fetchPreview) {
   if (!root || typeof fetchPreview !== "function") return;
-  // A block row/preview can be rerendered in place while the observer state is
-  // reused. Drop registrations for the previous DOM before preparing the new
-  // citation links so detached targets cannot accumulate across rerenders.
-  let observerState = aiChatLinkPreviewObservers.get(root);
-  observerState?.observer?.disconnect();
   relocateRenderedAiChatCitationLinks(root);
   collapseRenderedAiChatInlineCitationGroups(root);
-  const citations = [...root.querySelectorAll(".rendered-ai-chat-answer .rendered-ai-chat-content a[href]")]
+  [...root.querySelectorAll(".rendered-ai-chat-answer .rendered-ai-chat-content a[href]")]
     .filter((link) => link?.dataset?.aiChatSourceDefinition !== "true")
     .filter((link) => isAiChatInlineCitationLink(link))
-    .map((link) => prepareRenderedAiChatLink(link))
-    .filter(Boolean)
-    .filter((citation) => !["loading", "loaded"].includes(citation.dataset.aiChatLinkPreviewState));
+    .forEach((link) => prepareRenderedAiChatLink(link, fetchPreview));
   stripRenderedAiChatDuplicateReferenceMarkers(root);
   stripRenderedAiChatReferenceParentheses(root);
-  if (!citations.length) return;
-
-  if (typeof IntersectionObserver !== "function") {
-    citations.forEach((citation) => { void hydrateRenderedAiChatLink(citation, fetchPreview); });
-    return;
-  }
-
-  if (!observerState || observerState.fetchPreview !== fetchPreview) {
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        observer.unobserve(entry.target);
-        void hydrateRenderedAiChatLink(entry.target, fetchPreview);
-      });
-    }, { rootMargin: "160px" });
-    observerState = { observer, fetchPreview };
-    aiChatLinkPreviewObservers.set(root, observerState);
-  }
-  citations.forEach((citation) => observerState.observer.observe(citation));
 }
 
 function normalizeText(value, maxLength) {

@@ -113,7 +113,7 @@ export function getCustomIconFilePath(publicPath: string) {
 
 export async function assertNewAccordionImages(values: readonly string[], ownerId: string, actorId: string, client: DbClient) {
   for (const value of new Set(values)) {
-    if (/^image:data:/i.test(value)) throw new ApiError(400, "INVALID_ICON", "Upload the accordion icon before using it");
+    if (!value.startsWith(imageIconPrefix) || !isServerCustomIconPath(value.slice(imageIconPrefix.length))) throw new ApiError(400, "INVALID_ICON", "Upload the accordion icon before using it");
     await assertWorkspaceIconReference(value, ownerId, actorId, client);
   }
 }
@@ -147,11 +147,22 @@ export async function canUserReadCustomIcon(
   const ownerId = match[1];
   if (ownerId === safeRequesterId) return true;
 
+  // Publication precedes the editor save and can outlive an icon change
+  // (including old backups). Authorize against the current document in
+  // the same read as the grant. Owners retain access for version history.
   const sharedPublication = await client.queryOne<{ allowed: number }>(
     `SELECT 1 AS allowed
      FROM custom_icon_page_publications cip
      INNER JOIN pages p ON p.id = cip.page_id AND p.owner_id = cip.owner_id
      WHERE cip.owner_id = ? AND cip.file_path = ?
+       AND (
+         BINARY p.icon = CONCAT('image:', cip.file_path)
+         OR EXISTS (
+           SELECT 1 FROM blocks b WHERE b.page_id = p.id AND b.type = 'ACCORDION'
+             AND JSON_CONTAINS(JSON_EXTRACT(b.metadata, '$.accordion.items[*].icon'),
+                               JSON_QUOTE(CONCAT('image:', cip.file_path)))
+         )
+       )
        AND (
          EXISTS (
            SELECT 1 FROM page_collection_memberships pcm

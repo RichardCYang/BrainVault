@@ -1066,7 +1066,8 @@ blockRouter.post(
           if (attachmentGeneration === undefined) throw notFound("User");
           assertPageOwnerWorkspaceGeneration(target.ownerWorkspaceGeneration, attachmentGeneration);
 
-          const lockedAccess = await getPageAccess(pageId, user.id, client, { lockPage: true });
+          const lockedAccess = await getPageAccess(pageId, user.id, client, { lockPage: true, lockAccess: true });
+          assertPageCanEdit(lockedAccess);
           if (lockedAccess.page.owner_id !== ownerId) {
             throw new ApiError(409, "PAGE_OWNER_CHANGED", "The page owner changed while the attachment was uploading");
           }

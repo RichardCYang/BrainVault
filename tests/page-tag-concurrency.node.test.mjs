@@ -14,7 +14,7 @@ test("tag replacement re-reads a concurrently-created tag with a locking/current
   assert.match(helper, /INSERT IGNORE INTO tags/);
   assert.match(
     helper,
-    /SELECT \* FROM tags WHERE name = \? FOR UPDATE/,
+    /SELECT \* FROM tags WHERE owner_id = \? AND name = \? FOR UPDATE/,
     "the post-INSERT lookup must not reuse an older REPEATABLE READ snapshot"
   );
 });

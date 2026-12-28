@@ -1,3 +1,4 @@
+import { attachmentTombstoneBytes } from "../src/lib/collaboration-document.ts";
 import assert from "node:assert/strict";
 import { reserveBackupResourceIds } from "../src/lib/backup-resource-owners.js";
 import { createHash } from "node:crypto";
@@ -88,12 +89,16 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
       } else if (sql.startsWith("UPDATE page_collaboration_state")) {
         state.checkpoint.materialized_update_id = params[0];
         state.checkpoint.materialization_version = params[1];
+        assert.equal(params[2], 0);
+        assert.deepEqual(params.slice(3), ["page", "epoch"]);
+      } else if (sql.startsWith("DELETE FROM pending_collaboration_blocks")) {
+        assert.deepEqual(params, ["page"]);
       } else throw new Error(`Unexpected execute: ${sql}`);
       return { affectedRows: 1 };
     }
   };
   const dependencies = {
-    ApiError, CollaborationDocumentError, CollaborationValidationCapacityError,
+    ApiError, CollaborationDocumentError, CollaborationValidationCapacityError, attachmentTombstoneBytes,
     CollaborationValidationResourceLimitError, CollaborationHistoryTimeoutError,
     Buffer, console, reserveBackupResourceIds, assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage,
     toBlocksWithinPageBudget: (blocks) => blocks,
@@ -199,7 +204,8 @@ test("snapshot replay runs between transactions and commits only after reauthori
   assert.equal(h.state.authChecks, 2);
   assert.equal(h.state.lockedAccessChecks, 2);
   assert.equal(h.state.blobReads, 1);
-  assert.equal(h.state.writes.length, 2);
+  assert.equal(h.state.writes.length, 3);
+  assert.match(h.state.writes[2].sql, /DELETE FROM pending_collaboration_blocks WHERE page_id = \?/);
   assert.ok(h.state.writes.every((write) => write.transaction === 2));
 });
 

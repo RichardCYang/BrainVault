@@ -76,7 +76,7 @@ test("attachment uploads stay bound to the collaborator grant admitted before mu
   const uploadStart = blockRoute.indexOf('"/pages/:pageId/attachments"');
   const uploadEnd = blockRoute.indexOf('blockRouter.get("/blocks/:blockId/attachment"', uploadStart);
   const upload = blockRoute.slice(uploadStart, uploadEnd);
-  const pageLock = upload.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true })");
+  const pageLock = upload.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true, lockAccess: true })");
   const grantFence = upload.indexOf("lockedAccess.shareGeneration !== target.actorShareGeneration");
   const fileMove = upload.indexOf("moveAttachmentFile(file.path, ownerId, id)");
   const insert = upload.indexOf("INSERT INTO blocks");

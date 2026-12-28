@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createApp } from "./app.js";
-import { assertExplicitRuntimeEnvironment, env } from "./config/env.js";
+import { assertExplicitRuntimeEnvironment, discardDatabaseAdminUrl, env } from "./config/env.js";
 import { bootstrapDatabase } from "./lib/db-bootstrap.js";
 import { assertDatabaseCrashDurability, closeDb } from "./lib/db.js";
 import {
@@ -41,6 +41,8 @@ async function start() {
   } else {
     console.log("AUTO_BOOTSTRAP_DATABASE=false. Skipping database/schema bootstrap.");
   }
+
+  discardDatabaseAdminUrl();
 
   // BrainVault's collaboration fan-out, request throttles, and admission gates
   // are intentionally process-local. Fail closed rather than silently multiplying

@@ -1,3 +1,4 @@
+import { isPrivateAddress, normalizeClientAddress } from "./network-address.js";
 import net from "node:net";
 const countryApiBaseUrl = (process.env.GEOIP_PROVIDER_URL?.trim() || "https://api.country.is").replace(/\/+$/, "");
 if (new URL(countryApiBaseUrl).protocol !== "https:") throw new Error("GEOIP_PROVIDER_URL must use HTTPS");
@@ -15,14 +16,8 @@ type CountryInfoCache = {
 let countryInfoCache: CountryInfoCache | null = null;
 let countryInfoInFlight: Promise<Date | null> | null = null;
 
-function normalizeIpv4MappedAddress(ipAddress: string) {
-  const withoutZone = ipAddress.trim().split("%")[0];
-  return /^::ffff:/i.test(withoutZone) ? withoutZone.slice(7) : withoutZone;
-}
-
 export function normalizeCountryLookupIp(ipAddress: string) {
-  const normalized = normalizeIpv4MappedAddress(ipAddress);
-  return net.isIP(normalized) ? normalized : null;
+  return normalizeClientAddress(ipAddress);
 }
 
 const countryPolicyLocalNetworks = new net.BlockList();
@@ -40,50 +35,9 @@ export function isCountryPolicyLocalNetworkIp(ipAddress: string) {
   return countryPolicyLocalNetworks.check(normalized, family);
 }
 
-function isNonPublicIpv4(ipAddress: string) {
-  const octets = ipAddress.split(".").map(Number);
-  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
-    return true;
-  }
-
-  const [a, b] = octets;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0 && octets[2] === 0) ||
-    (a === 192 && b === 0 && octets[2] === 2) ||
-    (a === 192 && b === 88 && octets[2] === 99) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    (a === 198 && b === 51 && octets[2] === 100) ||
-    (a === 203 && b === 0 && octets[2] === 113) ||
-    a >= 224
-  );
-}
-
-function isNonPublicIpv6(ipAddress: string) {
-  const normalized = ipAddress.toLowerCase();
-  return (
-    normalized === "::" ||
-    normalized === "::1" ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd") ||
-    /^fe[89ab]/.test(normalized) ||
-    normalized.startsWith("ff") ||
-    normalized.startsWith("2001:db8:") ||
-    normalized === "2001:db8::"
-  );
-}
-
 export function isPublicCountryLookupIp(ipAddress: string) {
   const normalized = normalizeCountryLookupIp(ipAddress);
-  if (!normalized) return false;
-  if (net.isIPv4(normalized)) return !isNonPublicIpv4(normalized);
-  return !isNonPublicIpv6(normalized);
+  return normalized !== null && !isPrivateAddress(normalized);
 }
 
 export function normalizeCountryCode(value: unknown) {

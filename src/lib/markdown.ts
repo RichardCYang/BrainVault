@@ -549,6 +549,16 @@ const forbiddenRenderedTags = new Set(["script", "style", "svg", "math", "textar
 // Keep this policy aligned with public/rendered-html-sanitizer.js. Only content
 // classes belong in an untrusted cache; editor/chrome classes can escape the
 // block via global CSS (for example, fixed account-settings overlays).
+function isYoutubeEmbed(value: string) {
+  try {
+    const url = new URL(value);
+    return (url.origin === "https://www.youtube.com" || url.origin === "https://www.youtube-nocookie.com")
+      && !url.username && !url.password && /^\/embed\/[A-Za-z0-9_-]{11}$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 const renderedClassPattern = /^(?:rendered-[a-z0-9_-]+|language-[a-z0-9_-]+|math-expression(?:--(?:inline|display))?|youtube-video-(?:frame|iframe|open-link)|is-(?:active|current|complete|weekend|today)|visually-hidden)$/;
 // This popover is created by trusted browser code outside the note container.
 // Its fixed positioning must never be available to user HTML or stored caches.
@@ -679,7 +689,7 @@ const sanitizeOptions: sanitizeHtml.IOptions = {
   exclusiveFilter: (frame) =>
     (frame.tag === "input" && frame.attribs.type !== "checkbox")
     || (frame.tag === "iframe"
-      && !/^https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\//i.test(frame.attribs.src ?? "")),
+      && !isYoutubeEmbed(frame.attribs.src ?? "")),
   transformTags: {
     "*": (tagName, attribs) => {
       if (Object.hasOwn(attribs, "class")) {

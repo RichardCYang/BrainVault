@@ -53,7 +53,7 @@ import {
 import { ApiError } from "./http.js";
 import { assertHierarchyDepth, maxBlockHierarchyDepth, maxPageHierarchyDepth } from "../utils/hierarchy.js";
 import { iconValueSchema, imageIconPrefix, maxCustomIconBytes, normalizeIconValue } from "./icon-value.js";
-import { addPageBlockUsage, emptyPageResourceUsage, type PageResourceUsage } from "./page-resource-limits.js";
+import { assertPagesFitSharedDocument, addPageBlockUsage, emptyPageResourceUsage, type PageResourceUsage } from "./page-resource-limits.js";
 import {
   createCustomCoverDataUrl,
   inspectCustomCoverBytes,
@@ -817,6 +817,13 @@ async function loadBackupShards(
     }
     if (rows.length !== shard.rows) invalidBackup(`${shard.path} does not hold the declared rows`);
     const target = collected.get(shard.section)!;
+    // v8 supports workspaces larger than the inline row limits. Each
+    // imported tag must have at least one page link (charged at 256 bytes).
+    // Grants are bounded by the locked live grants for uploaded archives.
+    if (enforceConfiguredSizeLimits && shard.section === "tags"
+      && target.length + rows.length > Math.max(dataTransferResourceLimits.maxPageTags, Number(dataBudget / 256n))) {
+      invalidBackup("Too many tag records in the backup");
+    }
     for (const row of rows) target.push(row);
   }
   for (const [section, rows] of collected) setShardedSectionRows(manifest, section, rows);
@@ -1425,6 +1432,7 @@ async function createWorkspaceRestoreSnapshot(
   return {
     fingerprint: hash.digest("hex"),
     pageIds: pages.map((page) => page.id),
+    collectionMemberships,
     shares,
     collectionShares
   };
@@ -2765,31 +2773,31 @@ async function assertNoForeignIdConflicts(userId: string, manifest: BrainVaultBa
   }
 }
 
-async function getExistingTags(client: DbClient, tags: BackupTag[]) {
-  const byId = new Map<string, BackupTag>();
-  const byName = new Map<string, BackupTag>();
-  for (const group of batch(tags)) {
-    if (!group.length) continue;
-    const clauses = [
-      `id IN (${group.map(() => "?").join(",")})`,
-      `name IN (${group.map(() => "?").join(",")})`
-    ];
-    const rows = await client.query<BackupTag>(
-      `SELECT id, name, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s.%f') AS created_at FROM tags WHERE ${clauses.join(" OR ")}`,
-      [...group.map((item) => item.id), ...group.map((item) => item.name)]
-    );
-    for (const row of rows) {
-      byId.set(row.id, row);
-      byName.set(row.name.toLowerCase(), row);
-    }
-  }
-  return { byId, byName };
-}
-
 const restoreVersionGap = 1_000_000;
 
+type RestoreUsers = Map<string, { id: string; username: string }>;
+
+async function lockRestoreUsers(client: DbClient, admission: DataRestoreAdmission, manifest: BrainVaultBackup) {
+  const ids = new Set([admission.userId, ...(admission.collaboratorIds ?? [])]);
+  // Only an authenticated server snapshot can restore a previous collaborator.
+  // An upload must never cause a lock on an arbitrary account named in the ZIP.
+  if (admission.sourceKey.startsWith("snapshot:")) {
+    for (const grant of manifest.data.pageShares ?? []) if (grant.shared_user_id) ids.add(grant.shared_user_id);
+    for (const grant of manifest.data.collectionShares ?? []) ids.add(grant.shared_user_id);
+  }
+  const approved: RestoreUsers = new Map();
+  for (const group of batch([...ids].sort())) {
+    const rows = await client.query<{ id: string; username: string }>(
+      `SELECT id, username FROM users WHERE id IN (${group.map(() => "?").join(",")})
+         AND COALESCE(registration_approved, 1) = 1 ORDER BY id ASC FOR UPDATE`, group
+    );
+    for (const row of rows) approved.set(row.id, row);
+  }
+  return approved;
+}
+
 async function prepareRestoreSharingPlan(
-  client: DbClient,
+  usersById: RestoreUsers,
   userId: string,
   manifest: BrainVaultBackup,
   currentShares: WorkspaceRestoreShareRow[]
@@ -2814,16 +2822,7 @@ async function prepareRestoreSharingPlan(
         createdAt: share.shared_at
       }));
 
-    for (const group of batch([...new Set(shares.map((share) => share.userId))])) {
-      if (!group.length) continue;
-      const rows = await client.query<{ id: string }>(
-        `SELECT id FROM users WHERE id IN (${group.map(() => "?").join(",")}) FOR UPDATE`,
-        group
-      );
-      const found = new Set(rows.map((row) => row.id));
-      const missing = group.find((id) => !found.has(id));
-      if (missing) invalidBackup(`A preserved shared account no longer exists: ${missing}`);
-    }
+    if (shares.some((share) => !usersById.has(share.userId))) invalidBackup("A preserved collaborator is unavailable");
     return { mode: "legacy-preserved", shares };
   }
 
@@ -2833,17 +2832,7 @@ async function prepareRestoreSharingPlan(
   }
 
   if (identityMode === "legacy" && backupShares.length) {
-    const currentUserIds = [...new Set(currentShares.map((share) => share.user_id))];
-    const currentUsersById = new Map<string, { id: string; username: string }>();
-    for (const group of batch(currentUserIds)) {
-      if (!group.length) continue;
-      const rows = await client.query<{ id: string; username: string }>(
-        `SELECT id, username FROM users WHERE id IN (${group.map(() => "?").join(",")}) FOR UPDATE`,
-        group
-      );
-      for (const row of rows) currentUsersById.set(row.id, row);
-    }
-
+    const currentUsersById = usersById;
     const currentGrantByPageAndUsername = new Map<string, {
       share: WorkspaceRestoreShareRow;
       user: { id: string; username: string };
@@ -2888,17 +2877,6 @@ async function prepareRestoreSharingPlan(
     return { mode: "legacy-preserved", shares };
   }
 
-  const userIds = [...new Set(backupShares.map((share) => share.shared_user_id!))];
-  const usersById = new Map<string, { id: string; username: string }>();
-  for (const group of batch(userIds)) {
-    if (!group.length) continue;
-    const rows = await client.query<{ id: string; username: string }>(
-      `SELECT id, username FROM users WHERE id IN (${group.map(() => "?").join(",")}) FOR UPDATE`,
-      group
-    );
-    for (const row of rows) usersById.set(row.id, row);
-  }
-
   const shares = backupShares.map((share) => {
     const sharedUser = usersById.get(share.shared_user_id!);
     if (!sharedUser || !isExactBackupPageShareIdentityMatch(share, sharedUser)) {
@@ -2921,7 +2899,7 @@ async function prepareRestoreSharingPlan(
 }
 
 async function prepareRestoreCollectionSharingPlan(
-  client: DbClient,
+  usersById: RestoreUsers,
   userId: string,
   manifest: BrainVaultBackup,
   currentShares: WorkspaceRestoreCollectionShareRow[]
@@ -2939,28 +2917,8 @@ async function prepareRestoreCollectionSharingPlan(
         createdAt: share.shared_at,
         updatedAt: share.updated_at
       }));
-    for (const group of batch([...new Set(shares.map((share) => share.userId))])) {
-      if (!group.length) continue;
-      const rows = await client.query<{ id: string }>(
-        `SELECT id FROM users WHERE id IN (${group.map(() => "?").join(",")}) FOR UPDATE`,
-        group
-      );
-      const found = new Set(rows.map((row) => row.id));
-      const missing = group.find((id) => !found.has(id));
-      if (missing) invalidBackup(`A preserved collection collaborator no longer exists: ${missing}`);
-    }
+    if (shares.some((share) => !usersById.has(share.userId))) invalidBackup("A preserved collaborator is unavailable");
     return { mode: "legacy-preserved", shares };
-  }
-
-  const userIds = [...new Set(backupShares.map((share) => share.shared_user_id))];
-  const usersById = new Map<string, { id: string; username: string }>();
-  for (const group of batch(userIds)) {
-    if (!group.length) continue;
-    const rows = await client.query<{ id: string; username: string }>(
-      `SELECT id, username FROM users WHERE id IN (${group.map(() => "?").join(",")}) FOR UPDATE`,
-      group
-    );
-    for (const row of rows) usersById.set(row.id, row);
   }
 
   const shares = backupShares.map((share) => {
@@ -2983,6 +2941,38 @@ async function prepareRestoreCollectionSharingPlan(
   });
 
   return { mode: "backup", shares };
+}
+
+// ZIP contents are portable. Authorization comes only from the locked
+// workspace. Import the notes even if some historical shares have ended.
+function restrictUploadedShares(
+  data: BrainVaultBackup["data"],
+  current: Pick<Awaited<ReturnType<typeof createWorkspaceRestoreSnapshot>>, "shares" | "collectionShares" | "collectionMemberships">,
+  approved: RestoreUsers
+) {
+  const key = (id: string, userId: string) => `${id}\0${userId}`;
+  const membership = new Map(current.collectionMemberships.map((row) => [row.page_id, row.collection_id]));
+  const collections = new Map(current.collectionShares.map((row) => [key(row.collection_id, row.user_id), row.permission]));
+  const direct = new Set(current.shares.map((row) => key(row.page_id, row.user_id)));
+  const masked = (pageId: string, userId: string) =>
+    collections.get(key(membership.get(pageId) ?? "", userId)) === "READ";
+  const pages = data.pageShares?.filter((row) => {
+    const id = row.shared_user_id;
+    if (!id) return true; // Legacy usernames still require an exact live grant below.
+    return direct.has(key(row.page_id, id)) && !masked(row.page_id, id)
+      && isExactBackupPageShareIdentityMatch(row, approved.get(id));
+  });
+  const grants = data.collectionShares?.filter((row) =>
+    collections.get(key(row.collection_id, row.shared_user_id)) === row.permission
+    && approved.get(row.shared_user_id)?.username.toLowerCase() === row.shared_username.toLowerCase()
+  );
+  const skipped = (data.pageShares?.length ?? 0) - (pages?.length ?? 0)
+    + (data.collectionShares?.length ?? 0) - (grants?.length ?? 0);
+  if (pages) data.pageShares = pages;
+  if (grants) data.collectionShares = grants;
+  // Also prevent legacy manifests from reviving a hidden edit grant.
+  const currentDirect = current.shares.filter((row) => !masked(row.page_id, row.user_id));
+  return { skipped, currentDirect };
 }
 
 function prepareRestorePageComments(
@@ -3323,24 +3313,34 @@ async function importRows(
     );
   }
 
-  const existingTags = await getExistingTags(client, manifest.data.tags);
+  if (pageShares.length || collectionShares.length) {
+    const sharedCollections = new Set(collectionShares.map((share) => share.collectionId));
+    const sharedPageIds = new Set(pageShares.map((share) => share.pageId));
+    const inherited = new Set(sharedCollections);
+    for (const page of orderedPages) {
+      if (page.parent_page_id && inherited.has(page.parent_page_id)) {
+        inherited.add(page.id);
+        sharedPageIds.add(page.id);
+      }
+    }
+    await assertPagesFitSharedDocument(client, [...sharedPageIds]);
+  }
+
+  // Backup IDs are local references. Never probe another owner's tag ID.
+  const referencedTags = new Set(manifest.data.pageTags.map((link) => link.tag_id));
   const tagIdMap = new Map<string, string>();
   for (const tag of manifest.data.tags) {
-    const sameName = existingTags.byName.get(tag.name.toLowerCase());
-    if (sameName) {
-      tagIdMap.set(tag.id, sameName.id);
-      continue;
-    }
-
-    let targetId = tag.id;
-    if (existingTags.byId.has(targetId)) {
-      do targetId = createId("tag"); while (existingTags.byId.has(targetId));
-    }
-    await client.execute("INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)", [targetId, tag.name, tag.created_at]);
-    const inserted = { ...tag, id: targetId };
-    existingTags.byId.set(targetId, inserted);
-    existingTags.byName.set(tag.name.toLowerCase(), inserted);
-    tagIdMap.set(tag.id, targetId);
+    if (!referencedTags.has(tag.id)) continue;
+    await client.execute(
+      `INSERT INTO tags (id, owner_id, name, created_at) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE id = id`,
+      [createId("tag"), userId, tag.name, tag.created_at]
+    );
+    const row = await client.queryOne<{ id: string }>(
+      "SELECT id FROM tags WHERE owner_id = ? AND name = ? FOR UPDATE", [userId, tag.name]
+    );
+    if (!row) invalidBackup("Tag mapping could not be restored");
+    tagIdMap.set(tag.id, row.id);
   }
 
   for (const relation of manifest.data.pageTags) {
@@ -4125,7 +4125,11 @@ export async function admitDataRestore(
     if (receipt) return { userId, operationId, sourceKey, fingerprint: null };
     await assertCurrentDataRestoreAuthentication(client, userId, authScope);
     const snapshot = await createWorkspaceRestoreSnapshot(userId, client, true, true);
-    return { userId, operationId, sourceKey, fingerprint: snapshot.fingerprint };
+    const collaboratorIds = [...new Set([
+      ...snapshot.shares.map((share) => share.user_id),
+      ...snapshot.collectionShares.map((share) => share.user_id)
+    ])];
+    return { userId, operationId, sourceKey, fingerprint: snapshot.fingerprint, collaboratorIds };
   });
 }
 
@@ -4451,6 +4455,7 @@ export async function importUserDataBackup(
     let movedOldCustomIcons = false;
     try {
       await transaction(async (client) => {
+        const approved = await lockRestoreUsers(client, admission, manifest);
         // Retry lookup must precede the workspace-generation fence: this very
         // operation may already have advanced that generation on another process.
         // Credential/session revocation still rejects every replay.
@@ -4484,14 +4489,16 @@ export async function importUserDataBackup(
         await reserveBackupResourceIds(client, userId, "page", manifest.data.pages.map((row) => row.id));
         await reserveBackupResourceIds(client, userId, "block", manifest.data.blocks.map((row) => row.id));
         await reserveBackupResourceIds(client, userId, "comment", (manifest.data.pageComments ?? []).map((row) => row.id));
+        const uploaded = admission.sourceKey.startsWith("snapshot:") ? null
+          : restrictUploadedShares(manifest.data, lockedWorkspaceSnapshot, approved);
         restoreSharingPlan = await prepareRestoreSharingPlan(
-          client,
+          approved,
           userId,
           manifest,
-          lockedWorkspaceSnapshot.shares
+          uploaded?.currentDirect ?? lockedWorkspaceSnapshot.shares
         );
         restoreCollectionSharingPlan = await prepareRestoreCollectionSharingPlan(
-          client,
+          approved,
           userId,
           manifest,
           lockedWorkspaceSnapshot.collectionShares
@@ -4601,8 +4608,9 @@ export async function importUserDataBackup(
             retainedAttachments: retainedAttachments.length,
             pageCovers: manifest.pageCovers?.length ?? 0,
             customIcons: manifest.customIcons?.length ?? 0,
-            tags: manifest.data.tags.length,
+            tags: new Set(manifest.data.pageTags.map((link) => link.tag_id)).size,
             shares: restoreSharingPlan.shares.length,
+            skippedShares: uploaded?.skipped ?? 0,
             collectionShares: restoreCollectionSharingPlan.shares.length,
             pageComments: restorePageComments.length,
             pageVersions: manifest.data.pageVersions?.length ?? 0,
@@ -4694,7 +4702,13 @@ export async function importUserDataBackup(
     const user = await db.queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]);
     if (!user) throw new ApiError(404, "NOT_FOUND", "User not found after import");
     if (!summary) throw new Error("Restore completed without a durable result");
-    return { user, ...(summary as DataRestoreSummary) };
+    const result = summary as DataRestoreSummary;
+    console.info(JSON.stringify({
+      event: "workspace_sharing_restored", ownerId: userId, operationId: admission.operationId,
+      pageShares: result.sharing.count, collectionShares: result.collectionSharing.count,
+      skippedShares: result.counts.skippedShares ?? 0
+    }));
+    return { user, ...result };
   } finally {
     if (!journalWritten) {
       await rm(operationRoot, { recursive: true, force: true }).catch(() => undefined);

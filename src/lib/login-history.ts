@@ -1,5 +1,4 @@
 import { env } from "../config/env.js";
-import net from "node:net";
 import type { Request } from "express";
 import { db, type DbClient, type DbValue } from "./db.js";
 import {
@@ -29,10 +28,7 @@ type LoginAttemptRow = {
 
 export function getClientIpAddress(req: Request) {
   const rawAddress = String(req.ip || req.socket.remoteAddress || "").trim();
-  const withoutZone = rawAddress.split("%")[0];
-  const mappedIpv4 = withoutZone.startsWith("::ffff:") ? withoutZone.slice(7) : withoutZone;
-  const normalized = net.isIPv4(mappedIpv4) ? mappedIpv4 : withoutZone;
-  return net.isIP(normalized) ? normalized : "unknown";
+  return normalizeCountryLookupIp(rawAddress) ?? "unknown";
 }
 
 export async function recordLoginAttempt(

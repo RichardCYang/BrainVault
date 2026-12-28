@@ -40,7 +40,7 @@ describe("reported security reproductions are now blocked", () => {
     ]);
     expect(authRoutes).not.toMatch(/res\.json\(\{[^}]*token/);
     expect(mfaRoutes).toContain("res.json({ user: result.user })");
-    expect(authMiddleware).toContain("assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: cookieMutation })");
+    expect(authMiddleware).toContain("assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: selectedSource === \"cookie\" })");
     expect(authMiddleware).toContain('fetchSite === "cross-site"');
     expect(authMiddleware).not.toContain('if (source === "cookie") assert');
   });

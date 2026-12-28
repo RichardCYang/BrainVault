@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { isMainThread } from "node:worker_threads";
 import { randomBytes } from "node:crypto";
 import net from "node:net";
 import { z } from "zod";
@@ -16,12 +17,6 @@ const knownInsecureSecrets = new Set(
     "generated-by-npm-run-env-init",
     "generated_by_npm_run_env_init"
   ].map((value) => value.toLowerCase())
-);
-
-const knownInsecureDatabasePasswords = new Set(
-  ["brainvault_password", "generated_database_password", "password", "change-me", "changeme"].map(
-    (value) => value.toLowerCase()
-  )
 );
 
 const booleanValue = z
@@ -139,6 +134,8 @@ const envSchema = z.object({
   TRUST_PROXY_ADDRESSES: z.string().trim().max(2_048).default("")
 });
 
+// dotenv may load independently in a worker after server bootstrap.
+if (!isMainThread) delete process.env.MARIADB_ADMIN_URL;
 const inputEnv: NodeJS.ProcessEnv = { ...process.env };
 if (!inputEnv.DATABASE_URL && inputEnv.NODE_ENV === "test") {
   inputEnv.DATABASE_URL = "mariadb://brainvault:test-only-password@127.0.0.1:3306/brainvault_test";
@@ -163,23 +160,6 @@ function generateEphemeralSecret() {
 function assertSecretIsNotKnown(name: string, value: string) {
   if (knownInsecureSecrets.has(value.trim().toLowerCase())) {
     throw new Error(`${name} uses a public placeholder or legacy development value`);
-  }
-}
-
-function assertDatabasePasswordIsSecure(databaseUrl: string) {
-  let parsed: URL;
-  try {
-    parsed = new URL(databaseUrl);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid MariaDB URL");
-  }
-
-  const password = decodeURIComponent(parsed.password).trim();
-  if (!password) {
-    throw new Error("DATABASE_URL must include a non-empty database password");
-  }
-  if (knownInsecureDatabasePasswords.has(password.toLowerCase())) {
-    throw new Error("DATABASE_URL uses a public placeholder or known default database password");
   }
 }
 
@@ -314,7 +294,6 @@ function assertTrustedProxyAddress(value: string) {
   normalizeTrustedProxyAddressRule(value);
 }
 
-assertDatabasePasswordIsSecure(parsedEnv.DATABASE_URL);
 assertSecureDatabaseTransport(parsedEnv.DATABASE_URL, {
   production: parsedEnv.NODE_ENV === "production",
   name: "DATABASE_URL"
@@ -406,6 +385,15 @@ export const env = {
   AUTH_ALLOW_BEARER_TOKENS: parsedEnv.AUTH_ALLOW_BEARER_TOKENS ?? false,
   REGISTRATION_ENABLED: parsedEnv.REGISTRATION_ENABLED ?? parsedEnv.NODE_ENV !== "production"
 };
+
+// One-shot bootstrap and schema tools can consume this value before the
+// web listener starts. Child workers must never inherit it.
+export function discardDatabaseAdminUrl() {
+  delete process.env.MARIADB_ADMIN_URL;
+  delete inputEnv.MARIADB_ADMIN_URL;
+  delete parsedEnv.MARIADB_ADMIN_URL;
+  delete env.MARIADB_ADMIN_URL;
+}
 
 export const databaseUserHosts = env.DB_USER_HOSTS.split(",")
   .map((host) => host.trim())

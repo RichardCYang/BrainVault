@@ -45,7 +45,7 @@ export type CollaborationValidationResult = {
   workspaceChange?: {
     contentDelta: number;
     addedBlockIds: string[];
-    addedAttachmentBlockIds?: string[];
+    addedAttachments?: CollaborationMaterialization["blocks"];
   } | null;
   newAccordionImages?: string[];
   stateUpdate: Buffer;

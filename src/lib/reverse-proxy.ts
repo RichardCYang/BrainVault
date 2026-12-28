@@ -1,3 +1,4 @@
+import { normalizeClientAddress } from "./network-address.js";
 import net from "node:net";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { isCountryPolicyLocalNetworkIp } from "./geo-country.js";
@@ -26,9 +27,7 @@ type ParsedAddress = {
 };
 
 function normalizeRemoteAddress(address: string) {
-  const withoutZone = address.split("%")[0].toLowerCase();
-  const mappedIpv4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(withoutZone);
-  return mappedIpv4 ? mappedIpv4[1] : withoutZone;
+  return normalizeClientAddress(address) ?? "";
 }
 
 function parseIpv4(address: string): ParsedAddress | null {

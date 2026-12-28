@@ -1,5 +1,12 @@
 import { maxBlockHierarchyDepth } from "../utils/hierarchy.js";
 
+// Unlike live content, these IDs remain in Yjs after an SQL checkpoint.
+export function attachmentTombstoneBytes(ids: readonly string[]) {
+  let bytes = 0;
+  for (const id of ids) bytes += 16 + Buffer.byteLength(id);
+  return bytes;
+}
+
 export type CollaborationHierarchyBlock = {
   id: string;
   parentBlockId: string | null;

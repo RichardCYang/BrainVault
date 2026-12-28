@@ -50,7 +50,15 @@ const commonAllowedAttributes = Object.freeze({
 });
 
 const renderedImageDataPattern = /^data:image\/(?:png|jpeg|webp|vnd\.microsoft\.icon|x-icon);base64,[a-z0-9+/]+={0,2}$/i;
-const youtubeEmbedPattern = /^https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\//i;
+function isYoutubeEmbed(value) {
+  try {
+    const url = new URL(value);
+    return (url.origin === "https://www.youtube.com" || url.origin === "https://www.youtube-nocookie.com")
+      && !url.username && !url.password && /^\/embed\/[A-Za-z0-9_-]{11}$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
 const booleanAttributes = new Set(["checked", "disabled", "open", "allowfullscreen"]);
 const allowedRenderedHrefSchemes = new Set(["http:", "https:", "mailto:"]);
 
@@ -150,7 +158,7 @@ function copySafeAttributes(source, target, tagName, allowAiControls) {
       if (!value) continue;
     } else if (tagName === "iframe" && name === "src") {
       value = value.trim();
-      if (!youtubeEmbedPattern.test(value)) continue;
+      if (!isYoutubeEmbed(value)) continue;
     } else if (tagName === "span" && name === "style") {
       value = normalizeSpanStyle(value);
       if (!value) continue;
@@ -191,7 +199,7 @@ function appendSanitizedNode(parent, node, allowAiControls) {
   }
 
   if (tagName === "input" && (node.getAttribute("type") ?? "").toLowerCase() !== "checkbox") return;
-  if (tagName === "iframe" && !youtubeEmbedPattern.test((node.getAttribute("src") ?? "").trim())) return;
+  if (tagName === "iframe" && !isYoutubeEmbed((node.getAttribute("src") ?? "").trim())) return;
   if (tagName === "button" && (node.getAttribute("type") ?? "").toLowerCase() !== "button") return;
 
   const clean = document.createElement(tagName);

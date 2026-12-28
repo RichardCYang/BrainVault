@@ -134,7 +134,7 @@ export function createApp() {
           // Mermaid's strictest browser isolation mode returns a data-URL
           // iframe. User-authored Markdown still cannot persist data iframes:
           // the server sanitizer only permits the approved video hostnames below.
-          frameSrc: ["'self'", "data:", "https://www.youtube-nocookie.com", "https://www.youtube.com"]
+          frameSrc: ["data:", "https://www.youtube-nocookie.com", "https://www.youtube.com"]
         }
       }
     })
@@ -230,11 +230,10 @@ export function createApp() {
     // These routes admit authenticated callers before buffering their bodies.
     if (/^\/api\/(?:recovery\/|encrypted-collections(?:\/|$))/i.test(req.path)) return next();
     if (!hasPlausibleAuthenticationCredential(req)) return next();
-    applicationJsonParser(req, res, next);
-  });
-  app.use((req, res, next) => {
-    if (!hasPlausibleAuthenticationCredential(req)) return next();
-    applicationUrlencodedParser(req, res, next);
+    applicationJsonParser(req, res, (error) => {
+      if (error) return next(error);
+      applicationUrlencodedParser(req, res, next);
+    });
   });
 
   // These module URLs are stable across deployments, so they must revalidate.

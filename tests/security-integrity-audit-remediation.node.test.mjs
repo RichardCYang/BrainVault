@@ -175,6 +175,47 @@ test("sealCollectionDocument enforces structural schema validation symmetrically
   );
 });
 
+test("collection revisions only advance and stay scoped to the account and collection", async () => {
+  const stored = new Map();
+  const previous = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const open = { result: { close() {}, transaction(name, mode) {
+        assert.equal(mode, "readwrite");
+        const transaction = { objectStore: () => ({
+          get(key) {
+            const request = { result: stored.get(key) };
+            queueMicrotask(() => {
+              request.onsuccess();
+              transaction.oncomplete();
+            });
+            return request;
+          },
+          put(value, key) { stored.set(key, value); }
+        }) };
+        return transaction;
+      } } };
+      queueMicrotask(() => open.onsuccess());
+      return open;
+    }
+  };
+  try {
+    const observe = deviceCollectionKeys.observeRevision;
+    const target = ["usr_a", "enc_1"];
+    stored.set(JSON.stringify(target), "device-key");
+    assert.equal(await observe(target, 5), true);
+    assert.equal(await observe(target, 5), true);
+    assert.equal(await observe(target, 2), false);
+    assert.equal(await observe(target, 3), false);
+    assert.equal(await observe(["usr_b", "enc_1"], 1), true);
+    assert.equal(await observe(["usr_a", "enc_2"], 1), true);
+    assert.equal(stored.get(JSON.stringify(target)), "device-key");
+  } finally {
+    if (previous === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = previous;
+  }
+});
+
 test("device collection key store forgetAccount removes only the targeted account's wrapped keys", async () => {
   const keys = [
     JSON.stringify(["usr_a", "enc_1"]),

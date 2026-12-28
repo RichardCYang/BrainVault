@@ -25,26 +25,40 @@ function getEncryptionKey() {
     .digest();
 }
 
-export function encryptMfaSecret(secret: string): EncryptedSecret {
+type SecretPurpose = "setup" | "credential";
+
+function secretContext(userId: string, purpose: SecretPurpose) {
+  return Buffer.from(JSON.stringify(["brainvault:totp:v2", userId, purpose]));
+}
+
+export function encryptMfaSecret(secret: string, userId: string, purpose: SecretPurpose): EncryptedSecret {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  const cipher = createCipheriv("aes-256-gcm", getEncryptionKey(), iv, { authTagLength: 16 });
+  cipher.setAAD(secretContext(userId, purpose));
   const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
   return {
-    ciphertext: ciphertext.toString("base64url"),
+    ciphertext: "v2." + ciphertext.toString("base64url"),
     iv: iv.toString("base64url"),
     tag: cipher.getAuthTag().toString("base64url")
   };
 }
 
-export function decryptMfaSecret(encrypted: EncryptedSecret) {
+export function decryptMfaSecret(encrypted: EncryptedSecret, userId: string, purpose: SecretPurpose) {
+  // Unversioned rows are upgraded on successful verification. Never
+  // retry a failed v2 authentication with legacy parameters.
+  const bound = encrypted.ciphertext.startsWith("v2.");
+  const body = bound ? encrypted.ciphertext.slice(3) : encrypted.ciphertext;
+  if (!/^[A-Za-z0-9_-]+$/.test(body)) throw new Error("Invalid TOTP ciphertext");
   const decipher = createDecipheriv(
     "aes-256-gcm",
     getEncryptionKey(),
-    Buffer.from(encrypted.iv, "base64url")
+    Buffer.from(encrypted.iv, "base64url"),
+    { authTagLength: 16 }
   );
+  if (bound) decipher.setAAD(secretContext(userId, purpose));
   decipher.setAuthTag(Buffer.from(encrypted.tag, "base64url"));
   return Buffer.concat([
-    decipher.update(Buffer.from(encrypted.ciphertext, "base64url")),
+    decipher.update(Buffer.from(body, "base64url")),
     decipher.final()
   ]).toString("utf8");
 }
@@ -143,6 +157,18 @@ export function buildTotpUri(username: string, secret: string) {
 
 export function createOpaqueToken() {
   return randomBytes(32).toString("base64url");
+}
+
+export function signCeremonyBinding(name: string, token: string) {
+  const signature = createHmac("sha256", env.JWT_SECRET)
+    .update(`brainvault:ceremony:v1\0${name}\0${token}`).digest("base64url");
+  return `${token}.${signature}`;
+}
+
+export function verifyCeremonyBinding(name: string, value: string | null | undefined) {
+  if (!value || !/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(value)) return null;
+  const token = value.slice(0, 43);
+  return timingSafeEqual(Buffer.from(value), Buffer.from(signCeremonyBinding(name, token))) ? token : null;
 }
 
 export function hashOpaqueToken(token: string) {

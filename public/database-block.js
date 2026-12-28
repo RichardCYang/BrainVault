@@ -982,7 +982,7 @@ function sortDirectionLabel(direction) {
 
 const databaseUrlPreviewCache = new Map();
 const databaseUrlPreviewCacheMaxEntries = 250;
-const databaseUrlPreviewObservers = new WeakMap();
+const boundDatabaseUrlPreviews = new WeakSet();
 
 function getDatabasePreviewUrl(value) {
   const raw = typeof value === "string" ? value.trim() : "";
@@ -1110,32 +1110,14 @@ async function hydrateDatabaseUrlPreview(preview, fetchPreview) {
 
 export function hydrateDatabaseUrlPreviews(root, fetchPreview) {
   if (!root || typeof fetchPreview !== "function") return;
-  // `root` is normally the long-lived page view. Release targets from the
-  // previous render even when the new render has no URL previews, otherwise an
-  // IntersectionObserver can keep detached offscreen preview nodes registered.
-  let observerState = databaseUrlPreviewObservers.get(root);
-  observerState?.observer?.disconnect();
-  const previews = [...root.querySelectorAll(".database-url-preview[data-url]")]
-    .filter((preview) => !["loading", "loaded"].includes(preview.dataset.previewState));
-  if (!previews.length) return;
-
-  if (typeof IntersectionObserver !== "function") {
-    previews.forEach((preview) => { void hydrateDatabaseUrlPreview(preview, fetchPreview); });
-    return;
+  // Opening a note or scrolling it must never contact a URL in its cells.
+  for (const preview of root.querySelectorAll(".database-url-preview[data-url]")) {
+    if (boundDatabaseUrlPreviews.has(preview)) continue;
+    boundDatabaseUrlPreviews.add(preview);
+    preview.addEventListener("click", () => {
+      if (preview.isConnected) void hydrateDatabaseUrlPreview(preview, fetchPreview);
+    });
   }
-
-  if (!observerState || observerState.fetchPreview !== fetchPreview) {
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        observer.unobserve(entry.target);
-        void hydrateDatabaseUrlPreview(entry.target, fetchPreview);
-      });
-    }, { rootMargin: "160px" });
-    observerState = { observer, fetchPreview };
-    databaseUrlPreviewObservers.set(root, observerState);
-  }
-  previews.forEach((preview) => observerState.observer.observe(preview));
 }
 
 function formatDatabaseMultiSelectValue(property, value) {

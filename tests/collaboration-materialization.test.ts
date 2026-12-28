@@ -4,8 +4,11 @@ import {
   CollaborationDocumentError
 } from "../src/lib/collaboration-document.js";
 import {
-  materializeCollaborationUpdates
+  materializeCollaborationUpdates,
+  validateCollaborationCandidate
 } from "../src/lib/collaboration-materialization.js";
+
+import { applyValidatedYjsStateUpdate } from "../src/lib/yjs-validation.js";
 
 function createYValue(value: unknown): unknown {
   if (typeof value === "string") {
@@ -62,6 +65,36 @@ function createDurableDocument() {
 }
 
 describe("server-authoritative collaboration materialization", () => {
+  it("rejects unsupported document roots and non-boolean attachment markers", () => {
+    const doc = createDurableDocument();
+    doc.getMap("deletedAttachments").set("deleted-attachment", false);
+    const read = () => materializeCollaborationUpdates([Y.encodeStateAsUpdate(doc)]);
+    expect(read).toThrow(/tombstone/);
+    doc.getMap("deletedAttachments").set("deleted-attachment", true);
+    doc.getMap("other").set("flag", true);
+    expect(read).toThrow(/root/);
+  });
+
+  it("removes a concurrently retained attachment from both durable and broadcast state", () => {
+    const doc = createDurableDocument();
+    doc.getMap("deletedAttachments").delete("deleted-attachment");
+    const state = Y.encodeStateAsUpdate(doc);
+    const base = Y.encodeStateVector(doc);
+    doc.getMap("deletedAttachments").set("deleted-attachment", true);
+    const maxStateBytes = 1024 * 1024;
+    const input = applyValidatedYjsStateUpdate(state, Y.encodeStateAsUpdate(doc, base), maxStateBytes);
+    const { candidate, repaired } = validateCollaborationCandidate(input, { maxStateBytes, allowRepair: true });
+    expect(repaired).toBe(true);
+    for (const updates of [[candidate.stateUpdate], [state, candidate.incrementalUpdate]]) {
+      const peer = new Y.Doc();
+      for (const update of updates) Y.applyUpdate(peer, update);
+      expect(peer.getMap("blocks").has("deleted-attachment")).toBe(false);
+      expect(peer.getMap("deletedAttachments").get("deleted-attachment")).toBe(true);
+      peer.destroy();
+    }
+    candidate.document.destroy();
+  });
+
   it("rebuilds title, hierarchy, metadata, and attachment tombstones from durable Yjs updates", () => {
     const document = createDurableDocument();
     const update = Y.encodeStateAsUpdate(document);

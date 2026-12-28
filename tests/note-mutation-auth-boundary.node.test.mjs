@@ -83,7 +83,7 @@ test("block attachment/create/update/delete/reorder mutations revalidate request
   assert.match(attachment, /const authScope = requireRequestAuthScope\(req\)/);
   const allUsersLock = attachment.indexOf("await lockBlockCreateUsers(client, [user.id, ownerId])");
   const authFence = attachment.indexOf("await assertCurrentAuthSessionBoundary(user.id, authScope, client)");
-  const pageLock = attachment.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true })");
+  const pageLock = attachment.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true, lockAccess: true })");
   assert.ok(allUsersLock >= 0 && allUsersLock < authFence && authFence < pageLock);
 
   const create = section(blocks, 'blockRouter.post("/pages/:pageId/blocks"', 'blockRouter.patch("/blocks/:blockId"');

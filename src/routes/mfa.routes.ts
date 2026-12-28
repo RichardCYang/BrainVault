@@ -56,6 +56,7 @@ import {
 } from "../middleware/auth.js";
 import {
   accountReauthenticationRateLimit,
+  clearPasswordLoginAccountLimit,
   mfaLoginAccountRateLimit,
   mfaLoginTokenRateLimit,
   mfaLoginIpRateLimit,
@@ -273,6 +274,15 @@ type TotpCredentialRow = {
   secret_tag: string;
   last_used_step: number | null;
 };
+
+async function upgradeTotpCredential(client: DbClient, userId: string, secret: string, row: TotpCredentialRow) {
+  if (row.secret_ciphertext.startsWith("v2.")) return;
+  const bound = encryptMfaSecret(secret, userId, "credential");
+  await client.execute(
+    "UPDATE user_totp_credentials SET secret_ciphertext = ?, secret_iv = ?, secret_tag = ? WHERE user_id = ?",
+    [bound.ciphertext, bound.iv, bound.tag, userId]
+  );
+}
 
 type TotpSetupRow = {
   token_hash: string;
@@ -921,7 +931,7 @@ mfaRouter.post(
           ciphertext: credential.secret_ciphertext,
           iv: credential.secret_iv,
           tag: credential.secret_tag
-        });
+        }, user.id, "credential");
         const matchedStep = findMatchingTotpStep(secret, code);
         const codeReused =
           matchedStep !== null
@@ -963,6 +973,7 @@ mfaRouter.post(
         if (Number(updated.affectedRows) !== 1) {
           return recordInvalidStepAttempt("MFA_CODE_REUSED", "The verification code was already used");
         }
+        await upgradeTotpCredential(client, user.id, secret, credential);
         await clearTotpIpFailures(user.id, sourceIp, client);
         const stepUpToken = await createMfaStepUpSession(
           client,
@@ -1143,7 +1154,7 @@ mfaRouter.post(
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof currentPasswordSchema>;
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const secret = generateTotpSecret();
-      const encrypted = encryptMfaSecret(secret);
+      const encrypted = encryptMfaSecret(secret, user.id, "setup");
       const setupToken = createOpaqueToken();
       const uri = buildTotpUri(user.username, secret);
       const qrCodeDataUrl = await QRCode.toDataURL(uri, {
@@ -1230,7 +1241,7 @@ mfaRouter.post(
           ciphertext: setup.secret_ciphertext,
           iv: setup.secret_iv,
           tag: setup.secret_tag
-        });
+        }, lockedUser.id, "setup");
         const matchedStep = findMatchingTotpStep(secret, code);
         if (matchedStep === null) {
           const attempt = await recordTotpIpFailure(lockedUser.id, sourceIp, client);
@@ -1251,6 +1262,7 @@ mfaRouter.post(
           };
         }
 
+        const bound = encryptMfaSecret(secret, lockedUser.id, "credential");
         await client.execute(
           `INSERT INTO user_totp_credentials
              (user_id, secret_ciphertext, secret_iv, secret_tag, last_used_step)
@@ -1260,7 +1272,7 @@ mfaRouter.post(
              secret_iv = VALUES(secret_iv),
              secret_tag = VALUES(secret_tag),
              last_used_step = VALUES(last_used_step)`,
-          [lockedUser.id, setup.secret_ciphertext, setup.secret_iv, setup.secret_tag, matchedStep]
+          [lockedUser.id, bound.ciphertext, bound.iv, bound.tag, matchedStep]
         );
         await client.execute("DELETE FROM mfa_totp_setups WHERE token_hash = ?", [setupTokenHash]);
         await clearTotpIpFailures(lockedUser.id, sourceIp, client);
@@ -1631,7 +1643,7 @@ mfaRouter.post(
           ciphertext: credential.secret_ciphertext,
           iv: credential.secret_iv,
           tag: credential.secret_tag
-        });
+        }, activeSession.user_id, "credential");
         const matchedStep = findMatchingTotpStep(secret, code);
         if (matchedStep === null) {
           return failVerification(new ApiError(401, "INVALID_MFA_CODE", "The verification code is invalid"));
@@ -1649,6 +1661,7 @@ mfaRouter.post(
         if (Number(updated.affectedRows) !== 1) {
           return failVerification(new ApiError(401, "MFA_CODE_REUSED", "The verification code was already used"));
         }
+        await upgradeTotpCredential(client, activeSession.user_id, secret, credential);
         await clearTotpIpFailures(activeSession.user_id, activeSession.source_ip, client);
         await recordLoginAttempt(activeSession.user_id, activeSession.source_ip, "SUCCESS", client);
         await completeMfaSession(client, mfaToken, activeSession.user_id, binding);
@@ -1656,6 +1669,7 @@ mfaRouter.post(
       });
 
       if ("error" in result) throw result.error;
+      await clearPasswordLoginAccountLimit(result.user.username);
       clearMfaCeremonyBinding(res);
       setAuthSessionCookie(res, result.token);
       res.json({ user: result.user });
@@ -1792,6 +1806,7 @@ mfaRouter.post(
         return createMfaLoginResult(loginUser, req, client);
       });
 
+      await clearPasswordLoginAccountLimit(result.user.username);
       clearMfaCeremonyBinding(res);
       setAuthSessionCookie(res, result.token);
       res.json({ user: result.user });

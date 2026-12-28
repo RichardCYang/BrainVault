@@ -30,6 +30,19 @@ async function useKeyStore(mode, target, action) {
 // The non-extractable key is local to this browser profile and application
 // origin. TOTP authorizes the separate server request for the ciphertext.
 export const deviceCollectionKeys = {
+  // Keep metadata separate from the optional device key. IndexedDB serializes
+  // read-write transactions, including across tabs of the same origin.
+  observeRevision: async (target, revision) => {
+    if (!globalThis.indexedDB) return true;
+    const previous = await useKeyStore("readwrite", [...target, "revision"], (store, id) => {
+      const request = store.get(id);
+      request.onsuccess = () => {
+        if (!Number.isSafeInteger(request.result) || revision > request.result) store.put(revision, id);
+      };
+      return request;
+    });
+    return !Number.isSafeInteger(previous) || revision >= previous;
+  },
   has: (target) => useKeyStore("readonly", target, (store, id) => store.getKey(id)).then(Boolean),
   read: (target) => useKeyStore("readonly", target, (store, id) => store.get(id)),
   remember: (target, key) => useKeyStore("readwrite", target, (store, id) => store.put(key, id)),

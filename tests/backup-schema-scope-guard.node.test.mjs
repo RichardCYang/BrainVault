@@ -49,6 +49,7 @@ const tableScope = new Map([
   ["data_restore_receipts", "operational"],
   ["notion_import_receipts", "operational"],
   ["page_collaboration_state", "operational"],
+  ["pending_collaboration_blocks", "operational"],
   ["page_collaboration_write_leases", "operational"],
   ["page_comment_create_mutations", "operational"],
   // Short-lived undo copies of deleted comments (30 days); a backup holds the
@@ -135,7 +136,9 @@ const reviewedPortableDdlMigrations = [
   // Adds the "system" theme value; export, validation, and import accept it.
   "084_user_theme_system_preference.sql",
   // Adds the page-open mode preference; export, validation, diff, and import carry it.
-  "085_user_default_page_mode.sql"
+  "085_user_default_page_mode.sql",
+  // Tag identity is remapped inside the destination workspace on import.
+  "096_workspace_tags.sql"
 ];
 
 const createTablePattern = /CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+`?([A-Za-z0-9_]+)`?/gi;

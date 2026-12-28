@@ -43,7 +43,7 @@ import {
   maxCollaborationUpdateBytes,
   type CollaborationWriteRejectionReason
 } from "./collaboration-protocol.js";
-import { reserveBackupResourceIds } from "./backup-resource-owners.js";
+import { reserveCollaborationBlocks } from "./collaboration-block-reservations.js";
 import { reserveCollaborationStorage } from "./workspace-storage.js";
 import { assertNewAccordionImages } from "./custom-icons.js";
 import { CollaborationDocumentError } from "./collaboration-document.js";
@@ -1674,25 +1674,9 @@ export class PageCollaborationHub {
         }
 
         if (validation.workspaceChange) {
-          if (validation.workspaceChange.addedAttachmentBlockIds?.length) {
-            const addedAttachmentIds = [...new Set(validation.workspaceChange.addedAttachmentBlockIds)];
-            const existingAttachmentRows = await dbClient.query<{ id: string }>(
-              `SELECT id FROM blocks
-               WHERE page_id = ?
-                 AND type = 'ATTACHMENT'
-                 AND id IN (${addedAttachmentIds.map(() => "?").join(", ")})
-               FOR UPDATE`,
-              [room.pageId, ...addedAttachmentIds]
-            );
-            if (existingAttachmentRows.length !== addedAttachmentIds.length) {
-              throw new CollaborationDocumentError(
-                "USE_ATTACHMENT_UPLOAD",
-                "Attachment blocks must be created through the file upload endpoint"
-              );
-            }
-          }
-          await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, validation.workspaceChange.contentDelta);
-          await reserveBackupResourceIds(dbClient, access.page.owner_id, "block", validation.workspaceChange.addedBlockIds);
+          const { addedBlockIds, addedAttachments = [], contentDelta } = validation.workspaceChange;
+          await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, contentDelta);
+          await reserveCollaborationBlocks(dbClient, access.page.owner_id, room.pageId, addedBlockIds, addedAttachments);
         }
         await assertNewAccordionImages(validation.newAccordionImages ?? [], access.page.owner_id, client.user.id, dbClient);
         const insert = await dbClient.execute<{ insertId: number | bigint }>(
@@ -1710,7 +1694,11 @@ export class PageCollaborationHub {
           this.invalidateRoomForLineageChange(room);
           return null;
         }
-        if (error instanceof ApiError && ["WORKSPACE_STORAGE_LIMIT", "BACKUP_ID_CONFLICT", "INVALID_CUSTOM_ICON"].includes(error.code)) {
+        if (error instanceof CollaborationDocumentError || (error instanceof ApiError && error.code === "BACKUP_ID_CONFLICT")) {
+          if (client.socket.isOpen) client.socket.close(1008, "Invalid collaboration update");
+          return null;
+        }
+        if (error instanceof ApiError && ["WORKSPACE_STORAGE_LIMIT", "INVALID_CUSTOM_ICON", "INVALID_ICON"].includes(error.code)) {
           if (client.socket.isOpen) client.socket.close(1008, error.message);
           return null;
         }

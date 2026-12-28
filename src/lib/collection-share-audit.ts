@@ -23,7 +23,7 @@ export function auditCollectionShareChange(event: CollectionShareAuditEvent) {
     timestamp: new Date().toISOString(),
     action: event.action,
     actorId: event.actorId,
-    actorRole: event.actorId === event.ownerId ? "OWNER" : "ADMIN",
+    actorRole: event.actorId === event.ownerId ? "OWNER" : event.actorId === event.targetId ? "MEMBER" : "ADMIN",
     ownerId: event.ownerId,
     collectionId: event.collectionId,
     targetId: event.targetId,

@@ -1036,13 +1036,12 @@ function readDocumentSnapshot(Y, title, blocks, deletedAttachments, updateId = 0
   const blockIds = new Set();
   const deletedAttachmentIds = new Set(deletedAttachments.keys());
   for (const [id, value] of blocks.entries()) {
-    if (!(value instanceof Y.Map)) continue;
-    const plain = readYValue(Y, value);
-    const normalized = normalizeBlock({ id, ...plain });
     // A tombstone wins over a concurrently retained/re-created block. This
     // keeps the SQL materialization payload internally consistent and avoids
     // resurrecting an attachment after its file has been removed.
-    if (deletedAttachmentIds.has(normalized.id)) continue;
+    if (deletedAttachmentIds.has(id) || !(value instanceof Y.Map)) continue;
+    const plain = readYValue(Y, value);
+    const normalized = normalizeBlock({ id, ...plain });
     if (!normalized.id || blockIds.has(normalized.id)) continue;
     blockIds.add(normalized.id);
     normalizedBlocks.push(normalized);

@@ -299,7 +299,7 @@ test("report follow-up hardening closes client HTML, bookmark, WebSocket, passke
   assert.doesNotMatch(aiChat, /preview\.innerHTML = htmlCache/);
   assert.match(appClient, /renderServerBlockHtml\(preview, block\.htmlCache/);
   assert.match(browserSanitizer, /forbiddenRenderedTags/);
-  assert.match(browserSanitizer, /youtubeEmbedPattern/);
+  assert.match(browserSanitizer, /isYoutubeEmbed/);
   assert.match(browserSanitizer, /normalizeRenderedImageSource/);
   assert.match(browserSanitizer, /rel", "noopener noreferrer"/);
 

@@ -194,6 +194,9 @@ beforeEach(async () => {
   store.execute.mockReset();
 
   store.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("SELECT id FROM tags WHERE owner_id")) {
+      return [...store.tags.values()].find((tag) => tag.owner_id === params[0] && tag.name === params[1]);
+    }
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0] };
     if (sql.includes("FROM page_storage_usage LEFT JOIN page_collaboration_state")) {
       return { content: Buffer.byteLength(JSON.stringify([...store.blocks.values()])), history: Buffer.byteLength(JSON.stringify(store.pageVersions)) };
@@ -336,8 +339,8 @@ beforeEach(async () => {
       const [id, importedPageId, parentBlockId, type, markdown, htmlCache, checked, sortOrder, metadata, editVersion, createdAt, updatedAt] = params;
       store.blocks.set(String(id), { id, page_id: importedPageId, parent_block_id: parentBlockId, type, markdown, html_cache: htmlCache, checked, sort_order: sortOrder, metadata, edit_version: editVersion, created_at: createdAt, updated_at: updatedAt });
     } else if (sql.startsWith("INSERT INTO tags")) {
-      const [id, name, createdAt] = params;
-      store.tags.set(String(id), { id, name, created_at: createdAt });
+      const [id, owner_id, name, createdAt] = params;
+      store.tags.set(String(id), { id, owner_id, name, created_at: createdAt });
     } else if (sql.startsWith("INSERT INTO page_tags")) {
       store.pageTags.push({ page_id: String(params[0]), tag_id: String(params[1]) });
     } else if (sql.includes("INSERT INTO page_shares")) {
@@ -666,7 +669,6 @@ describe("Complete data transfer routes", () => {
     const staleContentVersion = Number(store.pages.get(pageId)!.content_version);
     store.pages.get(pageId)!.title = "Changed Page";
     store.user.name = "Changed User";
-    store.shares = [];
     store.pageVersions = [];
     store.navigationCollapsedPageIds.clear();
     store.navigationPageOrder.clear();
@@ -680,7 +682,7 @@ describe("Complete data transfer routes", () => {
       .expect(200);
 
     expect(restored.body.counts).toEqual({
-      pages: 1, blocks: 1, attachments: 1, retainedAttachments: 0, pageCovers: 0, customIcons: 0, tags: 1, shares: 1,
+      pages: 1, blocks: 1, attachments: 1, retainedAttachments: 0, pageCovers: 0, customIcons: 0, tags: 1, shares: 1, skippedShares: 0,
       pageVersions: 1, navigationCollapsedPages: 1, navigationOrderedPages: 1, collectionShares: 0, pageComments: 0
     });
     expect(restored.body.sharing).toEqual({ mode: "backup", count: 1 });
@@ -708,7 +710,7 @@ describe("Complete data transfer routes", () => {
     await expect(readFile(getAttachmentFilePath(userId, blockId))).resolves.toEqual(originalBytes);
   });
 
-  it("rejects a same-named unrelated collaborator before destructive restore", async () => {
+  it("restores notes without regranting access to a same-named unrelated collaborator", async () => {
     store.shares.push({
       page_id: pageId,
       user_id: "usr_collaborator",
@@ -729,7 +731,7 @@ describe("Complete data transfer routes", () => {
       username: "collaborator"
     });
     store.shares = [];
-    store.pages.get(pageId)!.title = "Must survive identity validation";
+    store.pages.get(pageId)!.title = "New title";
 
     const response = await request(createApp())
       .post("/api/data/import")
@@ -739,14 +741,12 @@ describe("Complete data transfer routes", () => {
         filename: "BrainVault-backup.zip",
         contentType: "application/zip"
       })
-      .expect(400);
+      .expect(200);
 
-    expect(response.body.error.code).toBe("INVALID_DATA_BACKUP");
-    expect(response.body.error.message).toContain("Shared account identity does not match this server");
-    expect(store.pages.get(pageId)?.title).toBe("Must survive identity validation");
+    expect(response.body.counts.skippedShares).toBe(1);
+    expect(response.body.sharing.count).toBe(0);
+    expect(store.pages.get(pageId)?.title).toBe("Original Page");
     expect(store.shares).toEqual([]);
-    expect(store.disconnectPageCollaborators).not.toHaveBeenCalled();
-    expect(store.restoreEvents).not.toContain("delete-pages");
     await expect(readFile(getAttachmentFilePath(userId, blockId))).resolves.toEqual(originalBytes);
   });
 
@@ -767,7 +767,6 @@ describe("Complete data transfer routes", () => {
       .parse(binaryParser)
       .expect(200);
 
-    store.shares = [];
     const restored = await request(createApp())
       .post("/api/data/import")
       .set("X-Restore-Operation-Id", "restore_test")

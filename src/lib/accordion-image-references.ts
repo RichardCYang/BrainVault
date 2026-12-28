@@ -13,6 +13,6 @@ export function changedAccordionImages(type: string, metadata: unknown, previous
     const icon = item.icon?.trim();
     if (!icon?.startsWith("image:") || old.get(item.id) === icon) return [];
     const source = icon.slice(6).trim();
-    return /^(?:data:image\/|\/upload\/icons\/)/i.test(source) ? [`image:${source}`] : [];
+    return [`image:${source}`];
   });
 }

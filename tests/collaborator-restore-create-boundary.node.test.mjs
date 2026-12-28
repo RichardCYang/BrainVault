@@ -53,7 +53,7 @@ test("attachment creation rejects an upload that crossed the page owner's restor
   const generationFenceIndex = route.indexOf(
     "assertPageOwnerWorkspaceGeneration(target.ownerWorkspaceGeneration, attachmentGeneration)"
   );
-  const pageLockIndex = route.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true })");
+  const pageLockIndex = route.indexOf("getPageAccess(pageId, user.id, client, { lockPage: true, lockAccess: true })");
   const fileMoveIndex = route.indexOf("moveAttachmentFile(file.path, ownerId, id)");
   const insertIndex = route.indexOf("INSERT INTO blocks");
 

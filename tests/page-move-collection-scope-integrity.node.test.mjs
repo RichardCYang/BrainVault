@@ -134,6 +134,14 @@ test("page PATCH validates the full locked subtree before parent or membership m
   );
   assert.ok(parentUpdate > scopeValidation,
     "the parent edge must not change before subtree authorization");
+  const preserve = patchRoute.indexOf("await preserveRecoveryGrantsForPages(", parentUpdate);
+  const removeMasked = patchRoute.indexOf("DELETE ps FROM page_shares ps", preserve);
+  assert.ok(preserve > parentUpdate && removeMasked > preserve && membershipRewrite > removeMasked);
+  const cleanup = patchRoute.slice(removeMasked, membershipRewrite);
+  assert.match(cleanup, /cs\.user_id = ps\.user_id/);
+  assert.match(cleanup, /cs\.collection_id = \? AND cs\.permission = 'READ'/);
+  assert.match(cleanup, /ps\.permission = 'EDIT' AND ps\.page_id IN/);
+  assert.match(cleanup, /\[sourceCollectionId, \.\.\.ids\]/);
   assert.ok(membershipRewrite > scopeValidation,
     "collection memberships must not be rewritten before subtree authorization");
 

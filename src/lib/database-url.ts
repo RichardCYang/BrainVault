@@ -66,12 +66,21 @@ export function parseDatabaseUrl(rawUrl: string, { requireDatabase }: { requireD
   };
 }
 
+const knownInsecureDatabasePasswords = new Set(
+  ["brainvault_password", "generated_database_password", "password", "change-me", "changeme"].map(
+    (value) => value.toLowerCase()
+  )
+);
+
 export function assertSecureDatabaseTransport(
   rawUrl: string,
   { production, name = "DATABASE_URL" }: { production: boolean; name?: string }
 ) {
   const parsed = parseDatabaseUrl(rawUrl, { requireDatabase: false });
-  if (name === "MARIADB_ADMIN_URL" && !parsed.password.trim()) throw new Error("MARIADB_ADMIN_URL requires a password");
+  if (!parsed.password.trim()) throw new Error(`${name} must include a non-empty database password`);
+  if (knownInsecureDatabasePasswords.has(parsed.password.trim().toLowerCase())) {
+    throw new Error(`${name} uses a public placeholder or known default database password`);
+  }
   if (production && !isLoopbackDatabaseHost(parsed.host) && !parsed.tls) {
     throw new Error(`${name} must enable TLS with ?ssl=true for a remote database host in production`);
   }

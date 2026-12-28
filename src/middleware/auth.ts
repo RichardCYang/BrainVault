@@ -38,8 +38,11 @@ function assertBrowserRequestOrigin(
     throw new ApiError(403, "CROSS_SITE_REQUEST_BLOCKED", "Cross-site browser authentication is not allowed");
   }
 
+  if (requirePublicOrigin && fetchSite !== undefined && fetchSite !== "same-origin") {
+    throw new ApiError(403, "CROSS_ORIGIN_REQUEST_BLOCKED", "This request must originate from the BrainVault application origin");
+  }
   const origin = req.header("origin");
-  if (!origin) {
+  if (origin === undefined) {
     if (requireOrigin) {
       throw new ApiError(403, "ORIGIN_REQUIRED", "A same-origin request origin is required");
     }
@@ -89,18 +92,8 @@ export function requireSameOriginCookieRequest(req: Request, _res: Response, nex
       return;
     }
 
-    const fetchSite = req.header("sec-fetch-site")?.trim().toLowerCase();
-    if (fetchSite) {
-      if (fetchSite !== "same-origin") {
-        throw new ApiError(403, "CROSS_ORIGIN_REQUEST_BLOCKED", "This request must originate from the BrainVault application origin");
-      }
-      next();
-      return;
-    }
-
-    const origin = req.header("origin");
-    if (origin) {
-      assertBrowserRequestOrigin(req, { requireOrigin: true, requirePublicOrigin: true });
+    if (req.header("sec-fetch-site") !== undefined || req.header("origin") !== undefined) {
+      assertBrowserRequestOrigin(req, { requirePublicOrigin: true });
       next();
       return;
     }
@@ -151,7 +144,7 @@ async function authenticateRequest(
       return;
     }
     const cookieMutation = requiresCookieMutationOrigin(req, selectedSource);
-    assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: cookieMutation });
+    assertBrowserRequestOrigin(req, { requireOrigin: cookieMutation, requirePublicOrigin: selectedSource === "cookie" });
     source = selectedSource;
 
     const payload = verifyAuthToken(token);

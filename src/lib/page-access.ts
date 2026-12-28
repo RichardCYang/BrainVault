@@ -280,7 +280,7 @@ export async function getBlockAccess(blockId: string, userId: string, client: Db
 
 export function toAccessPayload(
   access: Pick<PageAccess, "role" | "scope" | "collectionId" | "collectionPermission">
-    & { page: Pick<PageRow, "is_collection"> }
+    & { page: Pick<PageRow, "is_collection">; shareGeneration?: string | null }
 ) {
   const canEdit = canEditPageAccess(access);
   const canAdminister = canAdministerPageAccess(access);
@@ -291,6 +291,7 @@ export function toAccessPayload(
     : access.role === "OWNER" && access.scope === "OWNER";
   return {
     role: access.role,
+    ...(access.shareGeneration ? { shareGeneration: access.shareGeneration } : {}),
     scope: access.scope,
     permission: access.scope === "COLLECTION"
       ? access.collectionPermission

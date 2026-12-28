@@ -1,3 +1,4 @@
+import { expandIpv6, normalizeClientAddress } from "./network-address.js";
 import net from "node:net";
 import { db, transaction, type DbClient } from "./db.js";
 import { recordCountryLoginBlockStrict } from "./country-login-policy.js";
@@ -43,50 +44,11 @@ export function normalizeTotpIpBlockThreshold(value: unknown) {
   return Math.min(maxTotpIpBlockThreshold, Math.max(minTotpIpBlockThreshold, parsed));
 }
 
-function parseIpv6Hextets(address: string): number[] | null {
-  const zoneFree = address.split("%", 1)[0] ?? "";
-  if (net.isIP(zoneFree) !== 6) return null;
-  let normalized = zoneFree.toLowerCase();
-  const lastColon = normalized.lastIndexOf(":");
-  if (lastColon >= 0 && normalized.slice(lastColon + 1).includes(".")) {
-    const ipv4 = normalized.slice(lastColon + 1);
-    if (net.isIP(ipv4) !== 4) return null;
-    const octets = ipv4.split(".").map(Number);
-    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
-    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
-    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-  const halves = normalized.split("::");
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const groups = [...left, ...Array.from({ length: missing }, () => "0"), ...right];
-  if (groups.length !== 8) return null;
-  return groups.map((part) => Number.parseInt(part, 16));
-}
-
 export function normalizeTotpBlockIpAddress(value: unknown) {
-  const rawAddress = String(value ?? "").trim();
-  if (!rawAddress) return "unknown";
-  if (net.isIP(rawAddress) === 4) {
-    return rawAddress.split(".").map(Number).join(".");
-  }
-  const hextets = parseIpv6Hextets(rawAddress);
-  if (!hextets) return "unknown";
-  if (
-    hextets[0] === 0 &&
-    hextets[1] === 0 &&
-    hextets[2] === 0 &&
-    hextets[3] === 0 &&
-    hextets[4] === 0 &&
-    hextets[5] === 0xffff
-  ) {
-    const hi = hextets[6]!;
-    const lo = hextets[7]!;
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-  }
+  const address = normalizeClientAddress(String(value ?? ""));
+  if (!address) return "unknown";
+  if (net.isIPv4(address)) return address;
+  const hextets = expandIpv6(address).map((part) => Number.parseInt(part, 16));
   if (hextets.slice(0, 7).every((h) => h === 0) && hextets[7] === 1) return "::1";
   if (hextets.every((h) => h === 0)) return "::";
   const first = hextets[0]!;

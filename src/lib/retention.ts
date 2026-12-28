@@ -1,3 +1,4 @@
+import { env } from "../config/env.js";
 import { db } from "./db.js";
 
 let tagCursor = "";
@@ -21,8 +22,8 @@ export async function pruneExpiredWorkspaceRecords() {
   // replacement sessions still carry failed_attempts across the lockout window.
   await db.execute(
     `DELETE FROM mfa_login_sessions
-     WHERE expires_at <= CURRENT_TIMESTAMP(3) AND created_at < CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR
-     ORDER BY expires_at LIMIT 500`
+     WHERE expires_at <= CURRENT_TIMESTAMP(3) AND created_at < CURRENT_TIMESTAMP(3) - INTERVAL ? SECOND
+     ORDER BY expires_at LIMIT 500`, [Math.ceil(env.AUTH_MFA_ACCOUNT_WINDOW_MS / 1000)]
   );
   await db.execute(
     `DELETE FROM mfa_totp_setups WHERE expires_at <= CURRENT_TIMESTAMP(3)

@@ -63,44 +63,26 @@ test("Mermaid lazy hydration releases previous render targets before observing t
   assert.equal(observer.disconnectCalls, 8);
 });
 
-test("database URL preview hydration bounds observed targets to the current render and releases them on an empty render", () => {
-  const firstObserverIndex = observerInstances.length;
-  const root = {
-    current: [],
-    querySelectorAll() { return this.current; }
+test("database previews bind once, do not contact sites on render, and ignore detached cells", async () => {
+  const observerCount = observerInstances.length;
+  const listeners = [];
+  const preview = {
+    dataset: { url: "https://example.test/one" }, isConnected: true,
+    addEventListener(name, fn) { assert.equal(name, "click"); listeners.push(fn); }
   };
-  const fetchPreview = async () => null;
-  const perRender = 100;
-
-  for (let render = 0; render < 8; render += 1) {
-    root.current = Array.from({ length: perRender }, (_, index) => ({
-      dataset: { url: `https://example.test/${render}/${index}` },
-      isConnected: true
-    }));
-    hydrateDatabaseUrlPreviews(root, fetchPreview);
-  }
-
-  const observer = observerInstances[firstObserverIndex];
-  assert.ok(observer);
-  assert.equal(observer.targets.size, perRender);
-  assert.equal(observer.disconnectCalls, 7);
-
-  root.current = [];
-  hydrateDatabaseUrlPreviews(root, fetchPreview);
-  assert.equal(observer.targets.size, 0);
-  assert.equal(observer.disconnectCalls, 8);
+  const root = { querySelectorAll: () => [preview] };
+  let requests = 0;
+  for (let i = 0; i < 10; i++) hydrateDatabaseUrlPreviews(root, async () => { requests++; return null; });
+  assert.equal(observerInstances.length, observerCount);
+  assert.equal(listeners.length, 1);
+  preview.isConnected = false;
+  listeners[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(requests, 0);
 });
 
-test("AI citation lazy hydration disconnects old registrations before an empty or replacement render", async () => {
+test("AI citations load previews only on activation, without an observer retaining detached targets", async () => {
   const source = await readFile(new URL("../public/ai-chat-block.js", import.meta.url), "utf8");
-  const start = source.indexOf("export function hydrateRenderedAiChatLinks");
-  const end = source.indexOf("\nfunction normalizeText", start);
-  const body = source.slice(start, end);
-  const disconnectOffset = body.indexOf("observerState?.observer?.disconnect()");
-  const emptyReturnOffset = body.indexOf("if (!citations.length) return;");
-  const observeOffset = body.indexOf("citations.forEach((citation) => observerState.observer.observe(citation))");
-
-  assert.ok(disconnectOffset >= 0, "AI link hydration must disconnect the previous observer registrations");
-  assert.ok(emptyReturnOffset > disconnectOffset, "empty rerenders must release old AI citation targets before returning");
-  assert.ok(observeOffset > emptyReturnOffset, "only the current citation targets should be registered after cleanup");
+  assert.doesNotMatch(source, /new IntersectionObserver/);
+  assert.match(source, /citation\.addEventListener\("click",[^}]*hydrateRenderedAiChatLink\(citation, fetchPreview\)/);
 });

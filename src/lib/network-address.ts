@@ -43,7 +43,7 @@ function isPrivateIpv4(address: string) {
   return ranges.some(([base, prefix]) => isIpv4InRange(address, base, prefix));
 }
 
-function expandIpv6(address: string) {
+export function expandIpv6(address: string) {
   const normalized = address.toLowerCase().split("%")[0];
   if (normalized.includes(".")) {
     const lastColon = normalized.lastIndexOf(":");
@@ -191,6 +191,19 @@ function embeddedIpv4Translation(parts: string[]) {
     && parts[4] === "ffff"
     && parts[5] === "0000";
   return isMappedIpv4 || isTranslatedIpv4 ? embeddedIpv4(parts) : null;
+}
+
+// Only IPv4-mapped hosts are equivalent to IPv4 peers for authentication.
+// Keep translated IPv6 prefixes distinct from trusted IPv4 proxy addresses.
+export function normalizeClientAddress(value: string): string | null {
+  const address = value.trim().split("%", 1)[0];
+  if (net.isIPv4(address)) return address;
+  if (!net.isIPv6(address)) return null;
+  const parts = expandIpv6(address);
+  if (parts.slice(0, 5).every((part) => part === "0000") && parts[5] === "ffff") {
+    return embeddedIpv4(parts);
+  }
+  return new URL(`http://[${address}]/`).hostname.slice(1, -1);
 }
 
 export function canonicalIpAddressKey(value: string) {

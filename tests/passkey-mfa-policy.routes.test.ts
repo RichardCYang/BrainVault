@@ -4,6 +4,7 @@ import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { signAuthToken } from "../src/lib/auth.js";
+import { signCeremonyBinding } from "../src/lib/mfa.js";
 import { mfaCeremonyCookieName } from "../src/lib/mfa-ceremony-cookie.js";
 import { authSessionCookieName } from "../src/lib/session-cookie.js";
 import { createPasskeyFixture } from "./helpers/passkey.js";
@@ -72,7 +73,7 @@ function mockAccount(rows: ReturnType<typeof passkey>["row"][]) {
 function ceremony(path: string) {
   const scope = path === "login" ? { mfaToken: randomBytes(32).toString("base64url") } : { action: "password-change" };
   const cookie = path === "login"
-    ? `${mfaCeremonyCookieName}=${randomBytes(32).toString("base64url")}`
+    ? `${mfaCeremonyCookieName}=${signCeremonyBinding(mfaCeremonyCookieName, randomBytes(32).toString("base64url"))}`
     : `${authSessionCookieName}=${signAuthToken({ sub: user.id, username: user.username, authVersion: 1 })}`;
   const app = createApp();
   const post = (endpoint: string) => request(app)

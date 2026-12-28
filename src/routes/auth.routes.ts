@@ -854,6 +854,9 @@ authRouter.put(
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "totp-ip-policy");
         const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
         const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision !== "ALLOWED" || !passwordMatches) {
+          await recordLoginAttempt(user.id, getClientIpAddress(req), loginDecision === "LOCKED" ? "LOCKED" : "FAILURE", client);
+        }
         if (loginDecision === "LOCKED") {
           return {
             ok: false as const,
@@ -941,6 +944,9 @@ authRouter.delete(
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "totp-ip-unblock", ipAddress);
         const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
         const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision !== "ALLOWED" || !passwordMatches) {
+          await recordLoginAttempt(user.id, getClientIpAddress(req), loginDecision === "LOCKED" ? "LOCKED" : "FAILURE", client);
+        }
         if (loginDecision === "LOCKED") {
           return {
             ok: false as const,
@@ -1036,6 +1042,9 @@ authRouter.put(
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "country-policy");
         const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
         const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision !== "ALLOWED" || !passwordMatches) {
+          await recordLoginAttempt(user.id, getClientIpAddress(req), loginDecision === "LOCKED" ? "LOCKED" : "FAILURE", client);
+        }
         if (loginDecision === "LOCKED") {
           return {
             ok: false as const,
@@ -1170,6 +1179,9 @@ authRouter.post(
         await consumeMfaStepUpIfRequired(client, user.id, authScope, stepUpToken, "password-change");
         const passwordMatches = user.password_hash === precheck.snapshotHash && precheck.matches;
         const loginDecision = await evaluatePasswordLogin(client, user.id, passwordMatches);
+        if (loginDecision !== "ALLOWED" || !passwordMatches) {
+          await recordLoginAttempt(user.id, getClientIpAddress(req), loginDecision === "LOCKED" ? "LOCKED" : "FAILURE", client);
+        }
         if (loginDecision === "LOCKED") {
           return {
             ok: false as const,
