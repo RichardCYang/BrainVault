@@ -17,6 +17,7 @@ import { loadPoshAcmeTls } from "./lib/posh-acme-https.js";
 import { createExpressTrustProxySetting, describeExpressTrustProxySetting } from "./lib/reverse-proxy.js";
 import { assertSupportedNodeRuntime } from "./lib/runtime-security.js";
 import { initializePermanentTotpIpEnforcement } from "./lib/totp-ip-block.js";
+import { dependencyMonitor, runtimeMonitor } from "./lib/dependency-monitor.js";
 
 assertExplicitRuntimeEnvironment();
 assertSupportedNodeRuntime();
@@ -114,6 +115,9 @@ async function start() {
   server.headersTimeout = 30_000;
   server.requestTimeout = 300_000;
   server.listen(env.PORT, env.HOST, () => {
+    dependencyMonitor.start(process.env.BRAINVAULT_INITIAL_DEPENDENCY_AUDIT);
+    runtimeMonitor.start();
+    delete process.env.BRAINVAULT_INITIAL_DEPENDENCY_AUDIT;
     console.log(`BrainVault API listening on ${listenerUrl}`);
     if (env.HTTPS_MODE === "proxy") {
       console.log(
@@ -134,6 +138,8 @@ async function start() {
   async function shutdown(signal: string) {
     if (isShuttingDown) return;
     isShuttingDown = true;
+    dependencyMonitor.stop();
+    runtimeMonitor.stop();
     clearInterval(dataTransferCleanupTimer);
     clearInterval(sessionPruneTimer);
     await Promise.all([

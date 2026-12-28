@@ -1548,6 +1548,51 @@ paths:
       responses:
         '200':
           description: Current user
+  /api/auth/dependency-status:
+    get:
+      summary: Read the cached server dependency status
+      description: Returns cached package counts and Node.js security update status. This request never runs npm or contacts upstream servers.
+      responses:
+        '200':
+          description: Current status for authenticated users
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkedAt, fixable, unpatched, failed, runtime]
+                properties:
+                  checkedAt:
+                    type: [integer, 'null']
+                    description: Last successful check in Unix milliseconds, or null before the first result.
+                  fixable:
+                    type: integer
+                    minimum: 0
+                  unpatched:
+                    type: integer
+                    minimum: 0
+                  failed:
+                    type: boolean
+                    description: True if the latest attempt failed and the last successful result was retained.
+                  runtime:
+                    type: object
+                    required: [checkedAt, updateVersion, failed]
+                    properties:
+                      checkedAt:
+                        type: [integer, 'null']
+                        description: Unix milliseconds of the last successful runtime check, or null if none.
+                      updateVersion:
+                        type: [string, 'null']
+                        description: Recommended stable release on the current major line when an applicable security fix is available.
+                      failed:
+                        type: boolean
+                        description: True if the latest runtime check failed. The previous recommendation is retained.
+        '401':
+          description: Authentication required
   /api/auth/login-history:
     get:
       summary: Read recent login attempts for the current account

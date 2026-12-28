@@ -316,6 +316,7 @@ const authenticatedSessionOperationGuard = createAccountAvatarOperationGuard();
 const accountDataOperationGuard = createAccountAvatarOperationGuard();
 const authFlowTargetKey = "authentication-flow";
 const accountSecurityOperationGuards = Object.freeze({
+  dependencyStatus: createAccountAvatarOperationGuard(),
   activeSessions: createAccountAvatarOperationGuard(),
   loginHistory: createAccountAvatarOperationGuard(),
   blockHistory: createAccountAvatarOperationGuard(),
@@ -439,6 +440,7 @@ const state = {
   accountSettingsOpen: false,
   activeAccountPanel: "profile",
   activeSecurityPanel: "settings",
+  dependencyStatus: null,
   activeSessions: { sessions: [], loading: false, loaded: false, revokingSessionId: null },
   loginHistory: { months: 3, attempts: [], truncated: false, loading: false, loadedMonths: null },
   blockHistory: { months: 3, blocks: [], truncated: false, loading: false, loadedMonths: null },
@@ -1356,6 +1358,15 @@ const elements = {
   accountSettingsPanels: [...document.querySelectorAll("[data-account-panel-content]")],
   accountSecurityTabs: [...document.querySelectorAll("[data-security-panel]")],
   accountSecurityPanels: [...document.querySelectorAll("[data-security-panel-content]")],
+  dependencyAlertCount: $("#dependency-alert-count"),
+  dependencyAlert: $("#dependency-alert"),
+  dependencyAlertTitle: $("#dependency-alert-title"),
+  dependencyAlertDetail: $("#dependency-alert-detail"),
+  dependencyAlertChecked: $("#dependency-alert-checked"),
+  runtimeAlert: $("#runtime-alert"),
+  runtimeAlertTitle: $("#runtime-alert-title"),
+  runtimeAlertDetail: $("#runtime-alert-detail"),
+  runtimeAlertChecked: $("#runtime-alert-checked"),
   accountActiveSessionsRefresh: $("#account-active-sessions-refresh"),
   accountActiveSessionsSummary: $("#account-active-sessions-summary"),
   accountActiveSessionsBody: $("#account-active-sessions-body"),
@@ -4139,6 +4150,9 @@ function isCurrentAccountSecurityOperation(guard, operation) {
 
 function resetAccountSecurityOperationState({ clearSensitiveState = false } = {}) {
   Object.values(accountSecurityOperationGuards).forEach((guard) => guard.invalidate());
+  window.clearTimeout(dependencyStatusTimer);
+  state.dependencyStatus = null;
+  renderDependencyStatus();
   state.activeSessions.loading = false;
   state.activeSessions.loaded = false;
   state.activeSessions.revokingSessionId = null;
@@ -5014,6 +5028,67 @@ async function saveCountryLoginPolicy() {
   }
 }
 
+function renderDependencyStatus() {
+  const { fixable = 0, unpatched = 0, checkedAt, failed, runtime } = state.dependencyStatus ?? {};
+  const count = fixable + unpatched;
+  const title = count ? t("dependencyAlert.title", { count }) : "";
+  const detail = [
+    fixable && t("dependencyAlert.fixable", { count: fixable }),
+    unpatched && t("dependencyAlert.unpatched", { count: unpatched }),
+    failed && t("dependencyAlert.failed")
+  ].filter(Boolean).join(" ");
+  const checked = checkedAt ? t("dependencyAlert.checked", { date: formatDate(checkedAt) }) : "";
+
+  const version = runtime?.updateVersion;
+  const runtimeTitle = version ? t("runtimeAlert.title", { version }) : "";
+  const runtimeDetail = [
+    version && t("runtimeAlert.action"),
+    runtime?.failed && t("runtimeAlert.failed")
+  ].filter(Boolean).join(" ");
+  const runtimeChecked = runtime?.checkedAt ? t("dependencyAlert.checked", { date: formatDate(runtime.checkedAt) }) : "";
+  const total = count + (version ? 1 : 0);
+  elements.dependencyAlertCount.classList.toggle("hidden", !total);
+  elements.dependencyAlertCount.textContent = total ? String(total) : "";
+  elements.dependencyAlertCount.setAttribute("aria-label", [title, runtimeTitle].filter(Boolean).join(". "));
+  elements.dependencyAlert.classList.toggle("hidden", !count && !failed);
+  elements.runtimeAlert.classList.toggle("hidden", !version && !runtime?.failed);
+  // Avoid announcing the same alert to screen readers on every refresh.
+  for (const [element, text] of [
+    [elements.dependencyAlertTitle, title],
+    [elements.dependencyAlertDetail, detail],
+    [elements.dependencyAlertChecked, checked],
+    [elements.runtimeAlertTitle, runtimeTitle],
+    [elements.runtimeAlertDetail, runtimeDetail],
+    [elements.runtimeAlertChecked, runtimeChecked]
+  ]) {
+    if (element.textContent !== text) element.textContent = text;
+    element.classList.toggle("hidden", !text);
+  }
+}
+
+let dependencyStatusTimer;
+async function loadDependencyStatus() {
+  window.clearTimeout(dependencyStatusTimer);
+  const targetKey = getAccountAvatarTargetKey(state.user);
+  if (!targetKey || !state.accountSettingsOpen || document.hidden) return;
+  const guard = accountSecurityOperationGuards.dependencyStatus;
+  const operation = guard.begin(targetKey);
+  let status;
+  try {
+    status = await api("/api/auth/dependency-status");
+  } catch {
+    status = { ...state.dependencyStatus, failed: true };
+  }
+  if (!isCurrentAccountSecurityOperation(guard, operation)) return;
+  state.dependencyStatus = status;
+  renderDependencyStatus();
+  dependencyStatusTimer = window.setTimeout(loadDependencyStatus, 60_000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.accountSettingsOpen) void loadDependencyStatus();
+});
+
 function loadActiveSecurityPanel() {
   if (state.activeSecurityPanel === "sessions") {
     void loadActiveSessions();
@@ -5796,6 +5871,7 @@ function openAccountSettings(panel = "profile") {
   closeMobileSidebar();
   state.accountSettingsOpen = true;
   fillAccountSettings();
+  void loadDependencyStatus();
   // Reopened while an export is still running: say why its buttons are off.
   if (state.accountDataOperationKind === "export") setAccountMessage(t("account.exportingData"));
   setAccountAvatarPreparing(false);
@@ -24640,6 +24716,7 @@ function refreshLocalizedUi() {
   populateCountryLoginCountryOptions();
   if (state.searchDialogOpen) renderSearchDialog();
   if (state.accountSettingsOpen) {
+    renderDependencyStatus();
     if (state.activeSecurityPanel === "sessions") renderActiveSessions();
     else if (state.activeSecurityPanel === "history") renderLoginHistory();
     else if (state.activeSecurityPanel === "blocks") renderBlockHistory();

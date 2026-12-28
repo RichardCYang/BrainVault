@@ -58,11 +58,22 @@ npm run setup:demo
 
 개발 명령은 기본적으로 `http://localhost:4000`에서 BrainVault를 시작하며, 서버가 준비되면 비공개/시크릿 브라우저 창을 엽니다.
 
+### 서버 시작 전 의존성 검사
+
+`npm run dev`와 `npm start`는 실행할 때마다 잠금 파일의 레지스트리 주소를 확인하고 `npm audit`으로 개발 의존성을 포함한 모든 심각도의 취약점을 검사합니다. 수정 버전이 있으면 `npm audit fix`로 호환 범위 안에서 업데이트한 뒤 다시 검사합니다. 이 과정에서 `node_modules`와 `package-lock.json`이 변경될 수 있습니다.
+
+npm이 수정 버전이 없다고 보고한 패키지만 남으면 패키지 이름을 경고로 표시하고 서버를 시작합니다. 레지스트리에 연결할 수 없거나 검사·업데이트가 실패하면 시작이 중단됩니다. 수정 버전이 있어도 지정된 버전 범위를 벗어나면 자동으로 강제 설치하지 않으므로 `npm audit`으로 확인해 직접 업데이트하세요.
+
+서버는 실행 중에 6시간마다 다시 검사합니다. 취약점이 발견되면 **계정 설정 → 보안**에 영향받은 패키지 수, 수정 버전 유무와 마지막 검사 시각이 표시됩니다. 설정 창을 열어 두면 1분마다 표시 내용을 갱신합니다. 검사에 실패하면 이전 결과를 유지하고 15분 후 재시도합니다. 자동 업데이트는 서버를 시작할 때만 진행합니다.
+
+Node.js 런타임도 서버 시작 직후와 이후 6시간마다 별도로 확인합니다. [Node.js 보안팀 공지](https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json)가 현재 버전과 운영체제에 해당하고 같은 메이저 버전에 [수정판이 배포](https://nodejs.org/dist/index.json)되면 **계정 설정 → 보안**에 권장 버전을 표시합니다. 서버 관리자가 Node.js를 직접 업데이트하고 BrainVault를 재시작해야 적용됩니다. 두 출처에 HTTPS로 연결할 수 있어야 하며, 조회 실패 시 서버는 계속 실행되고 15분 후 다시 확인합니다.
+
 ## 자주 사용하는 명령
 
 ```bash
 npm run dev                # 개발 서버 시작
 npm run build              # TypeScript 서버 빌드
+npm start                  # 빌드한 서버 시작
 npm test                   # 기본 테스트 스위트 실행
 npm run test:watch         # watch 모드로 단위 테스트 실행
 npm run verify:security    # 보안 중심 검사 실행

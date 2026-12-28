@@ -24,6 +24,7 @@
 | `POST` | `/api/auth/mfa/login/passkey/options` | passkey 인증 챌린지를 생성합니다. |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | passkey를 검증하고 로그인을 완료합니다. |
 | `GET` | `/api/auth/me` | 현재 사용자를 조회합니다. |
+| `GET` | `/api/auth/dependency-status` | 수정 버전 유무별 패키지 수, Node.js 보안 업데이트 권장 버전, 각 검사의 최근 성공 시각과 실패 여부를 조회합니다. |
 | `GET` | `/api/auth/login-history?months=3` | 현재 사용자의 성공/실패 로그인 시도를 최신순으로 조회합니다. 1~12개월을 허용합니다. |
 | `PATCH` | `/api/auth/profile` | 표시 이름, 프로필 이미지 또는 기본 언어를 변경합니다. |
 | `POST` | `/api/auth/password` | 현재 비밀번호를 확인한 뒤 비밀번호를 변경합니다. |

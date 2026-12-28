@@ -6848,6 +6848,102 @@ for (const [language, addition] of Object.entries(uxAuditTranslationAdditions)) 
   }
 }
 
+const runtimeAlerts = {
+  en: {
+    title: "Node.js security update available · v{version}",
+    action: "Ask the server operator to update Node.js and restart BrainVault. The runtime is not updated automatically.",
+    failed: "Unable to check for Node.js security updates. The server will retry automatically."
+  },
+  ja: {
+    title: "Node.js のセキュリティ更新があります · v{version}",
+    action: "サーバー管理者に Node.js の更新と BrainVault の再起動を依頼してください。ランタイムは自動更新されません。",
+    failed: "Node.js のセキュリティ更新を確認できません。自動的に再試行します。"
+  },
+  ko: {
+    title: "Node.js 보안 업데이트가 있습니다 · v{version}",
+    action: "서버 관리자에게 Node.js 업데이트와 BrainVault 재시작을 요청하세요. 런타임은 자동으로 업데이트되지 않습니다.",
+    failed: "Node.js 보안 업데이트를 확인할 수 없습니다. 잠시 후 자동으로 다시 확인합니다."
+  },
+  fr: {
+    title: "Mise à jour de sécurité de Node.js disponible · v{version}",
+    action: "Demandez à l’administrateur de mettre à jour Node.js et de redémarrer BrainVault. La mise à jour du moteur est manuelle.",
+    failed: "Vérification des mises à jour de sécurité de Node.js impossible. Un nouvel essai est prévu."
+  },
+  de: {
+    title: "Sicherheitsupdate für Node.js verfügbar · v{version}",
+    action: "Bitten Sie die Serververwaltung, Node.js manuell zu aktualisieren und BrainVault neu zu starten.",
+    failed: "Die Sicherheitsupdates für Node.js konnten nicht geprüft werden. Die Prüfung wird automatisch wiederholt."
+  },
+  es: {
+    title: "Actualización de seguridad de Node.js disponible · v{version}",
+    action: "Pide a quien administra el servidor que actualice Node.js manualmente y reinicie BrainVault.",
+    failed: "No se pudieron comprobar las actualizaciones de seguridad de Node.js. Se volverá a intentar automáticamente."
+  },
+  pt: {
+    title: "Atualização de segurança do Node.js disponível · v{version}",
+    action: "Peça à administração do servidor que atualize o Node.js manualmente e reinicie o BrainVault.",
+    failed: "Não foi possível verificar as atualizações de segurança do Node.js. Uma nova tentativa será feita automaticamente."
+  }
+};
+for (const [language, messages] of Object.entries(runtimeAlerts)) {
+  translationCatalogs[language].runtimeAlert = messages;
+}
+
+const dependencyAlerts = {
+  en: {
+    title: "Server packages with known vulnerabilities ({count})",
+    fixable: "Fixes are available for {count}. Ask the server operator to apply them at restart.",
+    unpatched: "No fix is available yet for {count}.",
+    checked: "Last successful check · {date}",
+    failed: "The latest dependency status is unavailable. The server will check again automatically."
+  },
+  ja: {
+    title: "サーバーのパッケージ{count}件に既知の脆弱性があります",
+    fixable: "{count}件に修正版があります。再起動時の更新をサーバー管理者に依頼してください。",
+    unpatched: "{count}件はまだ修正版がありません。",
+    checked: "前回の検査成功日時 · {date}",
+    failed: "依存関係の最新の状態を取得できません。自動的に再確認します。"
+  },
+  ko: {
+    title: "서버 패키지 {count}개에 알려진 취약점이 있습니다",
+    fixable: "{count}개는 수정 버전이 있습니다. 서버 관리자에게 재시작 시 업데이트를 요청하세요.",
+    unpatched: "{count}개는 아직 수정 버전이 없습니다.",
+    checked: "마지막으로 검사에 성공한 시각 · {date}",
+    failed: "최신 의존성 상태를 확인할 수 없습니다. 잠시 후 자동으로 다시 확인합니다."
+  },
+  fr: {
+    title: "Paquets du serveur avec des vulnérabilités connues ({count})",
+    fixable: "Des correctifs sont disponibles pour {count} paquets. Demandez à l’administrateur de les appliquer au redémarrage.",
+    unpatched: "Paquets encore sans correctif ({count}).",
+    checked: "Dernière vérification réussie · {date}",
+    failed: "L’état actuel des dépendances est indisponible. Une nouvelle vérification est prévue."
+  },
+  de: {
+    title: "Serverpakete mit bekannten Sicherheitslücken ({count})",
+    fixable: "Für {count} Pakete gibt es Updates. Bitten Sie die Serververwaltung, sie beim Neustart einzuspielen.",
+    unpatched: "Pakete ohne verfügbare Korrektur ({count}).",
+    checked: "Letzte erfolgreiche Prüfung · {date}",
+    failed: "Der aktuelle Stand der Abhängigkeiten ist nicht verfügbar. Die Prüfung wird automatisch wiederholt."
+  },
+  es: {
+    title: "Paquetes del servidor con vulnerabilidades conocidas ({count})",
+    fixable: "Hay correcciones para {count}. Pide a quien administra el servidor que las aplique al reiniciar.",
+    unpatched: "Aún no hay correcciones para {count}.",
+    checked: "Última comprobación correcta · {date}",
+    failed: "El estado actual de las dependencias no está disponible. Se volverá a comprobar automáticamente."
+  },
+  pt: {
+    title: "Pacotes do servidor com vulnerabilidades conhecidas ({count})",
+    fixable: "Há correções para {count}. Peça à administração do servidor que as aplique ao reiniciar.",
+    unpatched: "Ainda não há correções para {count}.",
+    checked: "Última verificação bem-sucedida · {date}",
+    failed: "O estado atual das dependências está indisponível. A verificação será repetida automaticamente."
+  }
+};
+for (const [language, messages] of Object.entries(dependencyAlerts)) {
+  translationCatalogs[language].dependencyAlert = messages;
+}
+
 // Settings discard guard, draft-conflict notice, and toolbar shortcut hints.
 const settingsAndShortcutTranslationAdditions = {
   en: {

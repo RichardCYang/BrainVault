@@ -923,6 +923,7 @@
               <button id="account-tab-security" type="button" role="tab" aria-selected="false" aria-controls="account-panel-security" data-account-panel="security" tabindex="-1">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><rect class="icon-duo" x="5" y="10" width="14" height="10" rx="2"></rect><rect x="5" y="10" width="14" height="10" rx="2"></rect><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10M12 14v2.5"></path></svg>
                 <span data-i18n="account.security">Security</span>
+                <span id="dependency-alert-count" class="dependency-alert-count hidden"></span>
               </button>
               <button id="account-tab-data" type="button" role="tab" aria-selected="false" aria-controls="account-panel-data" data-account-panel="data" tabindex="-1">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path class="icon-duo" d="M5 16h14v3H5z"></path><path d="M12 3v12M8 11l4 4 4-4"></path><path d="M5 16v3h14v-3"></path></svg>
@@ -1086,6 +1087,17 @@
               <div class="account-panel-heading">
                 <h3 data-i18n="account.securityTitle">Security</h3>
                 <p data-i18n="account.securityDescription">Manage your password and two-step verification methods.</p>
+              </div>
+
+              <div id="runtime-alert" class="dependency-alert hidden" role="status" aria-live="polite" aria-atomic="true">
+                <strong id="runtime-alert-title"></strong>
+                <span id="runtime-alert-detail"></span>
+                <small id="runtime-alert-checked"></small>
+              </div>
+              <div id="dependency-alert" class="dependency-alert hidden" role="status" aria-live="polite" aria-atomic="true">
+                <strong id="dependency-alert-title"></strong>
+                <span id="dependency-alert-detail"></span>
+                <small id="dependency-alert-checked"></small>
               </div>
 
               <div class="account-security-tabs" role="tablist" aria-label="Security sections" data-i18n-aria-label="account.securityTabsAria">

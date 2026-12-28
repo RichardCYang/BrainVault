@@ -24,6 +24,7 @@ Most API routes use the `HttpOnly`, `SameSite=Strict` `brainvault_session` cooki
 | `POST` | `/api/auth/mfa/login/passkey/options` | Create a passkey authentication challenge |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | Verify a passkey and complete login |
 | `GET` | `/api/auth/me` | Read the current user |
+| `GET` | `/api/auth/dependency-status` | Read affected package counts, recommended Node.js security update, last successful check times and failure flags |
 | `GET` | `/api/auth/login-history?months=3` | Read the current user’s successful and failed login attempts, newest first; accepts 1–12 months |
 | `PATCH` | `/api/auth/profile` | Update profile or preferences. Display name and profile image changes require a recent sign-in |
 | `POST` | `/api/auth/session/extend` | Extend a browser session after a recent sign-in |

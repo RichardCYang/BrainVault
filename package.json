@@ -4,6 +4,9 @@
   "description": "Self-hosted block-based notes app built with Node.js, Express, TypeScript, and MariaDB.",
   "type": "module",
   "main": "dist/src/server.js",
+  "imports": {
+    "#dependency-audit": "./scripts/dependency-audit.mjs"
+  },
   "engines": {
     "node": "^22.23.2 || ^24.18.1 || >=26.5.1",
     "npm": ">=10.9.0"
@@ -39,9 +42,9 @@
     "password:reset": "tsx scripts/reset-password.ts",
     "setup": "npm run env:init && npm run db:init && npm run db:migrate",
     "setup:demo": "npm run setup && npm run db:seed",
-    "dev": "node scripts/dev.mjs",
+    "dev": "node --import=./scripts/startup-dependencies.mjs scripts/dev.mjs",
     "build": "npm run vendor:mermaid && node scripts/clean-dist.mjs && tsc -p tsconfig.json",
-    "start": "node dist/src/server.js",
+    "start": "node --import=./scripts/startup-dependencies.mjs dist/src/server.js",
     "test": "npm run lockfile:check && npm run test:unit && npm run test:durability",
     "test:unit": "vitest run --exclude 'tests/*.node.test.mjs'",
     "test:watch": "vitest --exclude 'tests/*.node.test.mjs'",
@@ -101,6 +104,7 @@
     "multer": "^2.5.0",
     "qrcode": "^1.5.4",
     "sanitize-html": "^2.18.2",
+    "semver": "^7.8.6",
     "ws": "^8.23.0",
     "yjs": "13.6.31",
     "zod": "^4.6.7"

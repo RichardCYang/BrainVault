@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { db, transaction, type DbValue } from "../lib/db.js";
 import { createId } from "../lib/id.js";
+import { dependencyMonitor, runtimeMonitor } from "../lib/dependency-monitor.js";
 import {
   getAuthTokenLifetimeMs,
   hashPassword,
@@ -475,6 +476,11 @@ authRouter.get("/me", requireAuth, async (req, res) => {
   const user = requireUser(req.user);
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ user });
+});
+
+authRouter.get("/dependency-status", requireAuth, (_req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ ...dependencyMonitor.getStatus(), runtime: runtimeMonitor.getStatus() });
 });
 
 authRouter.get("/navigation-preferences", requireAuth, async (req, res, next) => {

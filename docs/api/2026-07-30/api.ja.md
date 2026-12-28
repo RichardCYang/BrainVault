@@ -24,6 +24,7 @@
 | `POST` | `/api/auth/mfa/login/passkey/options` | passkey認証チャレンジを作成します。 |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | passkeyを検証してログインを完了します。 |
 | `GET` | `/api/auth/me` | 現在のユーザーを取得します。 |
+| `GET` | `/api/auth/dependency-status` | 修正版の有無別のパッケージ数、Node.js の推奨更新バージョン、各検査の最終成功日時と失敗状況を取得します。 |
 | `GET` | `/api/auth/login-history?months=3` | 現在のユーザーの成功・失敗ログイン試行を新しい順に取得します。1～12か月を指定できます。 |
 | `PATCH` | `/api/auth/profile` | 表示名、プロフィール画像、または優先言語を更新します。 |
 | `POST` | `/api/auth/password` | 現在のパスワードを確認した後、パスワードを変更します。 |

@@ -58,11 +58,22 @@ npm run setup:demo
 
 The development command starts BrainVault on `http://localhost:4000` by default and opens it in a private/incognito browser window after the server is ready.
 
+### Dependency checks at startup
+
+Every `npm run dev` and `npm start` validates the registry URLs in the lockfile and runs `npm audit` at all severity levels, including development dependencies. When fixes are available, BrainVault runs `npm audit fix` within the declared version ranges and audits again. This can change `node_modules` and `package-lock.json`.
+
+If npm reports no fix for every remaining finding, BrainVault logs the affected package names and starts. Registry, audit, or update failures stop startup. If a fix requires a version outside the declared range, review `npm audit` and update manually.
+
+The running server checks every six hours. **Account settings → Security** shows affected package counts, fix availability, and the last successful check time. The open settings dialog refreshes once a minute. Failed checks keep the previous result and retry after 15 minutes. Automatic updates run only at startup.
+
+At startup and every six hours, BrainVault checks the [Node.js security advisories](https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json) for the running version and OS. When a [published stable release](https://nodejs.org/dist/index.json) on the same major line contains a fix, **Account settings → Security** shows the recommended version. The operator must update Node.js and restart BrainVault. Both feeds require outbound HTTPS. A failed check retries after 15 minutes while the server keeps running.
+
 ## Common commands
 
 ```bash
 npm run dev                # Start the development server
 npm run build              # Build the TypeScript server
+npm start                  # Start the compiled server
 npm test                   # Run the main test suite
 npm run test:watch         # Run unit tests in watch mode
 npm run verify:security    # Run the security-focused checks
