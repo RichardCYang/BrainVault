@@ -2519,15 +2519,24 @@ function getWebAuthnClientCapabilities() {
   return webAuthnClientCapabilitiesPromise;
 }
 
+function passkeySetupError() {
+  const { webAuthnAvailable, totpEnabled, passkeys } = state.mfaStatus;
+  if (webAuthnAvailable === false) return t("errors.PASSKEY_ML_DSA_UNAVAILABLE");
+  if (!totpEnabled && passkeys.length && !passkeys.some((passkey) => passkey.algorithm)) {
+    return t("errors.PASSKEY_REENROLLMENT_REQUIRED");
+  }
+  return null;
+}
+
 async function refreshPasskeyRegistrationSupport() {
   const target = getPasskeyRegistrationTarget();
-  const supported = isWebAuthnSupported();
   elements.accountPasskeyRegistrationHelp.textContent = t(
     target === "remote" ? "mfa.passkeyRegistrationRemoteHint" : "mfa.passkeyRegistrationAutomaticHint"
   );
 
-  if (!supported) {
-    elements.accountPasskeySupport.textContent = t("mfa.passkeyUnsupported");
+  const setupError = passkeySetupError();
+  if (setupError || !isWebAuthnSupported()) {
+    elements.accountPasskeySupport.textContent = setupError || t("mfa.passkeyUnsupported");
     return;
   }
   if (target !== "remote") {
@@ -2539,7 +2548,7 @@ async function refreshPasskeyRegistrationSupport() {
   // clients do not expose this API, so absence is treated as "unknown" rather
   // than "unsupported" and the standards-based hybrid request is still sent.
   const capabilities = await getWebAuthnClientCapabilities();
-  if (getPasskeyRegistrationTarget() !== target) return;
+  if (getPasskeyRegistrationTarget() !== target || passkeySetupError()) return;
   if (capabilities?.hybridTransport === false) {
     elements.accountPasskeySupport.textContent = t("mfa.passkeyHybridUnsupported");
   } else if (capabilities?.hybridTransport === true) {
@@ -2705,6 +2714,9 @@ async function getEncryptedCollectionPasskey(options, prf, signal, trigger) {
 }
 
 function normalizeWebAuthnError(error) {
+  if (error?.name === "NotSupportedError") {
+    return new Error(t("mfa.passkeyUnsupported"));
+  }
   if (error?.name === "NotAllowedError" || error?.name === "AbortError") {
     return new Error(t("mfa.passkeyOperationCancelled"));
   }
@@ -2741,6 +2753,7 @@ function formatLoginCountry(countryCode) {
 
 function translateApiError(data, status) {
   const code = data?.error?.code;
+  if (code === "PASSKEY_REENROLLMENT_REQUIRED" && status === 409) return t("mfa.keepActiveMethod");
   if (code && t(`errors.${code}`) !== `errors.${code}`) {
     // Numbers the server sent with the error (sizes, limits) fill the
     // translated message's placeholders.
@@ -5099,6 +5112,8 @@ async function requestMfaStepUpToken({ trigger = null, action, resourceId = null
     return result.stepUpToken;
   }
 
+  const setupError = passkeySetupError();
+  if (setupError) throw new Error(setupError);
   if (!isWebAuthnSupported()) throw new Error(t("mfa.stepUpPasskeyRequired"));
   setAccountMessage(t("mfa.stepUpPasskeyPrompt"));
   const optionsData = await api("/api/auth/mfa/step-up/passkey/options", { method: "POST", body: scope });
@@ -5144,7 +5159,8 @@ function renderPasskeyList() {
     const usageLabel = passkey.lastUsedAt
       ? t("mfa.passkeyLastUsed", { date: formatDate(passkey.lastUsedAt) })
       : t("mfa.passkeyNeverUsed");
-    metadata.textContent = `${deviceLabel} · ${backupLabel} · ${usageLabel}`;
+    const algorithm = passkey.algorithm || t("mfa.passkeyDisabled");
+    metadata.textContent = `${algorithm} · ${deviceLabel} · ${backupLabel} · ${usageLabel}`;
     copy.append(name, metadata);
 
     const actions = document.createElement("div");
@@ -5219,7 +5235,7 @@ function renderPasskeyList() {
 
 function setAccountPasskeyRegistering(registering) {
   state.accountPasskeyRegistering = Boolean(registering);
-  const disabled = !isWebAuthnSupported() || state.accountPasskeyRegistering;
+  const disabled = !isWebAuthnSupported() || state.accountPasskeyRegistering || Boolean(passkeySetupError());
   elements.accountPasskeyRegister.disabled = disabled;
   elements.accountPasskeyName.disabled = disabled;
   elements.accountPasskeyRegistrationTarget.disabled = disabled;
@@ -5227,8 +5243,9 @@ function setAccountPasskeyRegistering(registering) {
 
 function renderMfaSettings() {
   const passkeys = Array.isArray(state.mfaStatus.passkeys) ? state.mfaStatus.passkeys : [];
-  const configuredCount = (state.mfaStatus.totpEnabled ? 1 : 0) + passkeys.length;
-  elements.accountMfaSummary.textContent = configuredCount
+  const activePasskeys = passkeys.filter((passkey) => passkey.algorithm).length;
+  const configuredCount = (state.mfaStatus.totpEnabled ? 1 : 0) + activePasskeys;
+  elements.accountMfaSummary.textContent = configuredCount || passkeys.length
     ? t("mfa.configuredMethods", { count: formatNumber(configuredCount) })
     : t("mfa.notConfigured");
   elements.accountTotpStatus.textContent = t(state.mfaStatus.totpEnabled ? "mfa.enabled" : "mfa.disabled");
@@ -5242,9 +5259,8 @@ function renderMfaSettings() {
   if (!state.mfaStatus.totpEnabled && state.activeSecurityPanel === "totp-blocks") {
     setSecurityPanel("settings", { load: false });
   }
-  elements.accountPasskeyCount.textContent = t("mfa.passkeyCount", { count: formatNumber(passkeys.length) });
+  elements.accountPasskeyCount.textContent = t("mfa.passkeyCount", { count: formatNumber(activePasskeys) });
 
-  elements.accountPasskeySupport.textContent = t(isWebAuthnSupported() ? "mfa.passkeyReady" : "mfa.passkeyUnsupported");
   void refreshPasskeyRegistrationSupport();
   setAccountPasskeyRegistering(state.accountPasskeyRegistering);
   renderPasskeyList();
@@ -5260,6 +5276,7 @@ async function loadMfaSettings({ showLoading = true } = {}) {
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.mfaStatus, operation)) return;
     state.mfaStatus = {
       totpEnabled: Boolean(data?.totpEnabled),
+      webAuthnAvailable: data?.webAuthnAvailable === true,
       passkeys: Array.isArray(data?.passkeys) ? data.passkeys : []
     };
     renderMfaSettings();

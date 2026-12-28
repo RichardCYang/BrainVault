@@ -37,6 +37,8 @@ BrainVaultは、Node.js、Express、TypeScript、MariaDBで構築された**セ�
 
 サポートされるNode.jsのバージョンは`package.json`に定義されています。
 
+**パスキー**には、ML-DSAに対応したサーバー（Node.js 24.18.1以降の24.xまたは26.5.1以上）とパスキープロバイダーが必要です。従来のパスキーだけで2段階認証を行っている場合は、更新前にTOTPを設定してください。[パスキー移行ガイド](docs/security/2026-07-30/security.ja.md)
+
 ## インストールとクイックスタート
 
 サポート対象のNode.jsバージョン、npm 10.9以降、および接続可能なMariaDBサーバーが必要です。

@@ -10,6 +10,11 @@ import {
 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+if (nodeMajor < 24 || (nodeMajor === 24 && nodeMinor < 15)) {
+  throw new Error("The ML-DSA-87 reproduction needs Node.js 24.15+ with raw-public key support.");
+}
+
 const origin = "https://notes.example.test";
 const rpID = "example.test";
 const genericFailure = Object.freeze({
@@ -111,36 +116,32 @@ function assertStrictAuthenticationResponse(response) {
   )) throw new Error("authenticator response shape");
 }
 
-function encodeCoseP256PublicKey(publicKey) {
-  const jwk = publicKey.export({ format: "jwk" });
-  if (typeof jwk.x !== "string" || typeof jwk.y !== "string") throw new Error("missing coordinates");
-  const x = decodeCanonicalBase64Url(jwk.x, 32);
-  const y = decodeCanonicalBase64Url(jwk.y, 32);
-  if (x.length !== 32 || y.length !== 32) throw new Error("invalid P-256 coordinates");
-  return Buffer.concat([
-    Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]),
-    x,
-    Buffer.from([0x22, 0x58, 0x20]),
-    y
-  ]);
+// RFC 9964 COSE_Key for this fixture only: { 1: 7 (AKP), 3: -50, -1: bstr(2592) }.
+const mlDsa87CosePrefix = Buffer.from([0xa3, 0x01, 0x07, 0x03, 0x38, 0x31, 0x20, 0x59, 0x0a, 0x20]);
+const mlDsa87PublicKeyBytes = 2_592;
+const mlDsa87SignatureBytes = 4_627;
+
+function encodeCoseMlDsa87PublicKey(publicKey) {
+  const raw = publicKey.export({ format: "raw-public" });
+  assert.equal(publicKey.asymmetricKeyType, "ml-dsa-87");
+  assert.equal(raw.length, mlDsa87PublicKeyBytes);
+  return Buffer.concat([mlDsa87CosePrefix, raw]);
 }
 
-function decodeCoseP256PublicKey(cose) {
-  const bytes = Buffer.from(cose);
-  const prefix = Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
-  const separator = Buffer.from([0x22, 0x58, 0x20]);
+function decodeCoseMlDsa87PublicKey(cose) {
   if (
-    bytes.length !== prefix.length + 32 + separator.length + 32
-    || !bytes.subarray(0, prefix.length).equals(prefix)
-    || !bytes.subarray(prefix.length + 32, prefix.length + 32 + separator.length).equals(separator)
+    cose.length !== mlDsa87CosePrefix.length + mlDsa87PublicKeyBytes
+    || !cose.subarray(0, mlDsa87CosePrefix.length).equals(mlDsa87CosePrefix)
   ) throw new Error("unsupported COSE key");
-  const x = bytes.subarray(prefix.length, prefix.length + 32).toString("base64url");
-  const y = bytes.subarray(prefix.length + 32 + separator.length).toString("base64url");
-  return createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" });
+  return createPublicKey({
+    key: cose.subarray(mlDsa87CosePrefix.length),
+    format: "raw-public",
+    asymmetricKeyType: "ml-dsa-87"
+  });
 }
 
 function makeFixture({ storedCounter = 0 } = {}) {
-  const keyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const keyPair = generateKeyPairSync("ml-dsa-87");
   const user = {
     id: "usr_0123456789abcdef0123456789abcdef",
     username: "passkey-user",
@@ -151,7 +152,7 @@ function makeFixture({ storedCounter = 0 } = {}) {
     userId: user.id,
     credentialId: randomBytes(32),
     userHandle: Buffer.from(user.id, "utf8"),
-    publicKeyCose: encodeCoseP256PublicKey(keyPair.publicKey),
+    publicKeyCose: encodeCoseMlDsa87PublicKey(keyPair.publicKey),
     counter: storedCounter
   };
   const challengeRows = new Map();
@@ -193,11 +194,9 @@ function makeFixture({ storedCounter = 0 } = {}) {
       counterBytes
     ]);
     const signedData = Buffer.concat([authenticatorData, sha256(clientDataJSON)]);
-    let signature = sign("sha256", signedData, signingKey);
-    if (overrides.tamperSignature) {
-      signature = Buffer.from(signature);
-      signature[signature.length - 1] ^= 0x01;
-    }
+    const signature = sign(null, signedData, signingKey);
+    assert.equal(signature.length, mlDsa87SignatureBytes);
+    if (overrides.tamperSignature) signature[0] ^= 0x01;
 
     return {
       id: credentialId.toString("base64url"),
@@ -257,10 +256,10 @@ function makeFixture({ storedCounter = 0 } = {}) {
       const newCounter = authenticatorData.readUInt32BE(33);
       if (passkey.counter > 0 && newCounter <= passkey.counter) throw new Error("counter regression");
 
-      const signature = decodeCanonicalBase64Url(response.response.signature, 3_072);
-      const publicKey = decodeCoseP256PublicKey(passkey.publicKeyCose);
+      const signature = decodeCanonicalBase64Url(response.response.signature, mlDsa87SignatureBytes);
+      const publicKey = decodeCoseMlDsa87PublicKey(passkey.publicKeyCose);
       const signedData = Buffer.concat([authenticatorData, sha256(clientDataJSON)]);
-      if (!verify("sha256", signedData, publicKey, signature)) throw new Error("signature mismatch");
+      if (!verify(null, signedData, publicKey, signature)) throw new Error("signature mismatch");
 
       const verifiedSnapshot = {
         id: passkey.id,
@@ -355,6 +354,13 @@ const attackResults = {
   mismatchedCredentialIds: runAttack({ assertionOverrides: { rawCredentialId: randomBytes(32) } }),
   counterRegression: runAttack({ fixtureOptions: { storedCounter: 7 }, assertionOverrides: { counter: 7 } }),
   tamperedSignature: runAttack({ assertionOverrides: { tamperSignature: true } }),
+  mismatchedCoseAlgorithm: (() => {
+    const fixture = makeFixture();
+    const ceremony = fixture.issueCeremony();
+    const response = fixture.buildAssertion(ceremony.challenge);
+    fixture.passkey.publicKeyCose[5] = 0x30; // -49 (ML-DSA-65) with an ML-DSA-87 key
+    return fixture.authenticate({ ...ceremony, response });
+  })(),
   invalidChallengeTokenShape: runAttack({ requestOverrides: { challengeToken: "not-issued" } }),
   oversizedClientExtensionResults: (() => {
     const fixture = makeFixture();
@@ -366,8 +372,8 @@ const attackResults = {
   unknownCredential: runAttack({ assertionOverrides: { credentialId: randomBytes(32), rawCredentialId: randomBytes(32) } }),
   credentialStateRace: runAttack({
     beforeCommit(current) {
-      const replacement = generateKeyPairSync("ec", { namedCurve: "P-256" });
-      current.publicKeyCose = encodeCoseP256PublicKey(replacement.publicKey);
+      const replacement = generateKeyPairSync("ml-dsa-87");
+      current.publicKeyCose = encodeCoseMlDsa87PublicKey(replacement.publicKey);
     }
   })
 };
@@ -424,9 +430,9 @@ for (const [name, passed] of Object.entries(staticContract)) {
 }
 
 const report = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   cryptographicVerification: {
-    validP256AssertionAccepted: success.ok === true,
+    validMlDsa87AssertionAccepted: success.ok === true,
     counterAdvanced: success.counter === 1,
     tamperedSignatureRejected: attackResults.tamperedSignature.ok === false
   },

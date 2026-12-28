@@ -42,9 +42,9 @@ describe("Two-step verification UI and persistence", () => {
     expect(migration).not.toContain("UNIQUE KEY uq_user_passkeys_user_id");
     expect(migration).toContain("CREATE TABLE IF NOT EXISTS webauthn_challenges");
     expect(migration).toContain("CREATE TABLE IF NOT EXISTS mfa_login_sessions");
-    expect(mfaRoutes).toContain("excludeCredentials: existingPasskeys.map");
+    expect(mfaRoutes).toContain("excludeCredentials: existingPasskeys.filter");
     expect(mfaRoutes).toContain('preferredAuthenticatorType: "remoteDevice"');
-    expect(mfaRoutes).toContain("supportedAlgorithmIDs: [-7, -257]");
+    expect(mfaRoutes.match(/supportedAlgorithmIDs: mlDsaAlgorithmIDs/g)).toHaveLength(2);
     expect(mfaRoutes).toContain("timeout: passkeyRegistrationTimeoutMs");
     expect(mfaRoutes).toContain("allowCredentials: passkeys.map");
     expect(mfaRoutes).toContain("last_used_step");

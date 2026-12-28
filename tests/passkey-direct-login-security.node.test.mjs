@@ -102,7 +102,9 @@ test("new passkeys are discoverable and legacy WebAuthn boundaries are canonical
   assert.match(route, /Number\.isSafeInteger\(newCounter\)/);
 });
 
-test("the standalone reproduction rejects every modeled attack", () => {
+test("the standalone ML-DSA-87 reproduction rejects every modeled attack", {
+  skip: process.versions.node.startsWith("22.") && "Node.js 22 does not support ML-DSA"
+}, () => {
   const output = execFileSync(
     process.execPath,
     [fileURLToPath(new URL("../scripts/reproduce-passkey-direct-login.mjs", import.meta.url))],
@@ -110,10 +112,11 @@ test("the standalone reproduction rejects every modeled attack", () => {
   );
   const report = JSON.parse(output);
 
-  assert.equal(report.schemaVersion, 2);
-  assert.equal(report.cryptographicVerification.validP256AssertionAccepted, true);
+  assert.equal(report.schemaVersion, 3);
+  assert.equal(report.cryptographicVerification.validMlDsa87AssertionAccepted, true);
   assert.equal(report.cryptographicVerification.counterAdvanced, true);
   assert.equal(report.cryptographicVerification.tamperedSignatureRejected, true);
+  assert.equal(report.attackReproductions.mismatchedCoseAlgorithm, true);
   assert.equal(report.allPassed, true);
   for (const [name, passed] of Object.entries(report.attackReproductions)) {
     assert.equal(passed, true, `${name} was not rejected`);

@@ -3,10 +3,10 @@ import { Router } from "express";
 import { z } from "zod";
 import {
   generateAuthenticationOptions,
-  verifyAuthenticationResponse,
   type AuthenticationResponseJSON,
-  type AuthenticatorTransportFuture
+  type AuthenticatorTransport
 } from "@simplewebauthn/server";
+import { maxPasskeySignatureChars, requireMlDsaSupport, verifyMlDsaAssertion } from "../lib/passkey-policy.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { normalizeAuthVersion, signAuthToken } from "../lib/auth.js";
 import { ApiError } from "../lib/http.js";
@@ -130,7 +130,7 @@ const directPasskeyResponseSchema = z.object({
   response: z.object({
     clientDataJSON: canonicalBase64Url(16_384),
     authenticatorData: canonicalBase64Url(16_384),
-    signature: canonicalBase64Url(4_096),
+    signature: canonicalBase64Url(maxPasskeySignatureChars),
     userHandle: canonicalBase64Url(128)
   }).strict()
 }).strict();
@@ -229,10 +229,10 @@ function hasStrictDirectPasskeyShape(value: unknown) {
   return hasExactOwnKeys(credential.response, directAuthenticatorResponseKeys);
 }
 
-function parseTransports(value: string | null): AuthenticatorTransportFuture[] | undefined {
+function parseTransports(value: string | null): AuthenticatorTransport[] | undefined {
   if (!value) return undefined;
   const transports = value.split(",").map((item) => item.trim()).filter(Boolean);
-  return transports.length ? transports as AuthenticatorTransportFuture[] : undefined;
+  return transports.length ? transports as AuthenticatorTransport[] : undefined;
 }
 
 async function createPasskeyLoginChallenge(binding: string, sourceIp: string) {
@@ -342,6 +342,7 @@ passkeyLoginRouter.post(
   validate({ body: optionsSchema }),
   async (req, res, next) => {
     try {
+      requireMlDsaSupport();
       const binding = getOrCreatePasskeyCeremonyBinding(req, res);
       const result = await createPasskeyLoginChallenge(binding, getClientIpAddress(req));
       res.once("finish", schedulePasskeyLoginChallengeCleanup);
@@ -387,7 +388,7 @@ passkeyLoginRouter.post(
 
       let verification;
       try {
-        verification = await verifyAuthenticationResponse({
+        verification = await verifyMlDsaAssertion({
           response: response as AuthenticationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: webAuthnConfig.origins,

@@ -1,10 +1,11 @@
 import {
   createHash,
-  generateKeyPairSync,
   randomBytes,
   sign,
   type KeyObject
 } from "node:crypto";
+import { SettingsService } from "@simplewebauthn/server";
+import { createPasskeyFixture } from "./helpers/passkey.js";
 import request from "supertest";
 import express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +22,7 @@ vi.mock("../src/lib/db.js", () => ({
 }));
 
 import { createApp } from "../src/app.js";
-import { loginAccountRateLimit } from "../src/middleware/auth-rate-limit.js";
+import { loginAccountRateLimit, passkeyLoginVerifyIpRateLimit } from "../src/middleware/auth-rate-limit.js";
 import { env } from "../src/config/env.js";
 
 type ChallengeRow = {
@@ -56,28 +57,6 @@ let passkeyUpdateAffectedRows: number;
 
 function sha256(value: string | Buffer) {
   return createHash("sha256").update(value).digest();
-}
-
-function decodeBase64Url(value: string) {
-  return Buffer.from(value, "base64url");
-}
-
-function encodeCoseP256PublicKey(publicKey: KeyObject) {
-  const jwk = publicKey.export({ format: "jwk" });
-  if (typeof jwk.x !== "string" || typeof jwk.y !== "string") {
-    throw new Error("P-256 JWK did not include affine coordinates");
-  }
-  const x = decodeBase64Url(jwk.x);
-  const y = decodeBase64Url(jwk.y);
-  if (x.length !== 32 || y.length !== 32) throw new Error("Invalid P-256 coordinate length");
-
-  // COSE_Key: { 1: 2 (EC2), 3: -7 (ES256), -1: 1 (P-256), -2: x, -3: y }
-  return Buffer.concat([
-    Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]),
-    x,
-    Buffer.from([0x22, 0x58, 0x20]),
-    y
-  ]);
 }
 
 function buildAssertion(
@@ -116,7 +95,7 @@ function buildAssertion(
     counterBuffer
   ]);
   const signedData = Buffer.concat([authenticatorData, sha256(clientDataJSON)]);
-  const signature = sign("sha256", signedData, signingKey);
+  const signature = sign(signingKey.asymmetricKeyType === "ec" ? "sha256" : null, signedData, signingKey);
 
   return {
     id: credentialId.toString("base64url"),
@@ -141,7 +120,8 @@ async function issueOptions(agent = request.agent(createApp())) {
   return { agent, response };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await passkeyLoginVerifyIpRateLimit.resetKey("127.0.0.1");
   challenges.clear();
   loginOutcomes.length = 0;
 
@@ -162,7 +142,7 @@ beforeEach(() => {
     updated_at: "2026-08-01T00:00:00.000Z"
   };
 
-  const keyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const keyPair = createPasskeyFixture();
   privateKey = keyPair.privateKey;
   passkeyUpdateAffectedRows = 1;
   passkey = {
@@ -170,7 +150,7 @@ beforeEach(() => {
     user_id: String(user.id),
     credential_id: randomBytes(32),
     webauthn_user_id: Buffer.from(String(user.id), "utf8"),
-    public_key: encodeCoseP256PublicKey(keyPair.publicKey),
+    public_key: keyPair.publicKey,
     counter: 0,
     transports: "internal,hybrid",
     device_type: "singleDevice",
@@ -255,7 +235,7 @@ beforeEach(() => {
   });
 });
 
-describe("direct discoverable-passkey login", () => {
+describe.skipIf(!SettingsService.runtimeSupportsPQC())("direct discoverable-passkey login", () => {
   it("recovers through a real assertion while both password account restrictions are active", async () => {
     user.login_locked_until = new Date(Date.now() + env.AUTH_LOGIN_LOCK_MAX_MS).toISOString();
     user.failed_login_attempts = env.AUTH_LOGIN_LOCK_THRESHOLD;
@@ -277,7 +257,10 @@ describe("direct discoverable-passkey login", () => {
     await loginAccountRateLimit.resetKey(`account:${createHash("sha256").update(String(user.username).trim().toLowerCase()).digest("hex")}`);
   });
 
-  it("issues username-less options and authenticates a real P-256 WebAuthn assertion", async () => {
+  it.each(["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] as const)("authenticates a real %s assertion without a username", async algorithm => {
+    const fixture = createPasskeyFixture(algorithm);
+    privateKey = fixture.privateKey;
+    passkey!.public_key = fixture.publicKey;
     const { agent, response: optionsResponse } = await issueOptions();
 
     expect(optionsResponse.body.options).toMatchObject({
@@ -314,6 +297,19 @@ describe("direct discoverable-passkey login", () => {
     expect(passkey?.counter).toBe(1);
     expect(user.failed_login_attempts).toBe(0);
     expect(loginOutcomes).toContain("SUCCESS");
+  });
+
+  it("rejects a correctly signed legacy P-256 assertion without disclosing the reason", async () => {
+    const legacy = createPasskeyFixture("ec");
+    passkey!.public_key = legacy.publicKey;
+    const { agent, response: options } = await issueOptions();
+    const response = await agent.post("/api/auth/passkey/verify").set("Origin", origin).send({
+      challengeToken: options.body.challengeToken,
+      response: buildAssertion(options.body.options.challenge, { signingKey: legacy.privateKey })
+    }).expect(401);
+    expect(response.body.error.code).toBe("PASSKEY_LOGIN_FAILED");
+    expect(passkey!.counter).toBe(0);
+    expect(loginOutcomes).not.toContain("SUCCESS");
   });
 
   it("accepts a confirmed no-op write for a legitimate zero-counter authenticator", async () => {

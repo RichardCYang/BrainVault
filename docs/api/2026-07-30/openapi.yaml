@@ -109,7 +109,8 @@ components:
         signature:
           type: string
           minLength: 1
-          maxLength: 4096
+          maxLength: 6170
+          description: Unpadded base64url signature for ML-DSA-87, ML-DSA-65 or ML-DSA-44.
           pattern: '^[A-Za-z0-9_-]+$'
         userHandle:
           type: string
@@ -251,13 +252,17 @@ components:
           pattern: '^\d{6}$'
     Passkey:
       type: object
-      required: [id, name, deviceType, backedUp, transports, createdAt, updatedAt]
+      required: [id, name, algorithm, deviceType, backedUp, transports, createdAt, updatedAt]
       properties:
         id:
           type: string
         name:
           type: string
           maxLength: 80
+        algorithm:
+          type: [string, 'null']
+          enum: [ML-DSA-87, ML-DSA-65, ML-DSA-44, null]
+          description: Derived from the stored COSE key. Null indicates an inactive credential.
         deviceType:
           type: string
         backedUp:
@@ -284,6 +289,7 @@ components:
             $ref: '#/components/schemas/Passkey'
         webAuthnAvailable:
           type: boolean
+          description: Whether this server supports ML-DSA passkey verification.
     PasskeyOptionsInput:
       type: object
       required: [currentPassword, name]
@@ -1419,7 +1425,7 @@ paths:
           description: TOTP disabled
   /api/auth/mfa/passkeys/options:
     post:
-      summary: Begin registration of another passkey after current-password verification
+      summary: Begin ML-DSA-only passkey registration after current-password verification
       requestBody:
         required: true
         content:

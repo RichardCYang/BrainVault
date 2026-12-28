@@ -347,7 +347,10 @@ authRouter.post(
         throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
       }
 
-      const methods = await getMfaMethods(user.id);
+      const methods = await getMfaMethods(user.id).catch(async (error) => {
+        await padLoginResponse(startedAt);
+        throw error;
+      });
       if (methods.totp || methods.passkey) {
         const mfaBinding = getOrCreateMfaCeremonyBinding(req, res);
         const mfaToken = await createMfaLoginSession(
