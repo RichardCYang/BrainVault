@@ -19,7 +19,10 @@ function modelRestore({ currentShares, backupShares, legacy = false }) {
     // pre-fix manifest because that manifest had no sharing section.
     shares = currentShares.filter((share) => share.pageSurvives);
   } else {
-    shares = backupShares.map((share) => ({ ...share }));
+    shares = currentShares.filter((live) => live.pageSurvives && backupShares.some((share) =>
+      share.pageId === live.pageId && share.userId === live.userId
+      && share.username === live.username && share.permission === live.permission
+    ));
   }
   return shares;
 }
@@ -33,7 +36,8 @@ const originalShare = {
 };
 
 const vulnerableAfter = [];
-const fixedAfter = modelRestore({ currentShares: [], backupShares: [originalShare] });
+const fixedAfter = modelRestore({ currentShares: [originalShare], backupShares: [originalShare] });
+const revokedAfter = modelRestore({ currentShares: [], backupShares: [originalShare] });
 const legacyAfter = modelRestore({ currentShares: [originalShare], backupShares: [], legacy: true });
 
 const result = {
@@ -52,7 +56,8 @@ const result = {
     collaboratorIdentityIsBound: currentSource.includes("ps.user_id AS shared_user_id")
       && currentSource.includes("u.username AS shared_username"),
     restoreReinsertsPageShares: currentSource.includes("INSERT INTO page_shares"),
-    missingCollaboratorFailsClosed: currentSource.includes("Shared account identity does not match this server"),
+    missingCollaboratorFailsClosed: revokedAfter.length === 0
+      && currentSource.includes("!isExactBackupPageShareIdentityMatch(share, sharedUser)"),
     legacyManifestPreservesCurrentShares: currentSource.includes('mode: "legacy-preserved"')
       && legacyAfter.length === 1,
     successfulRoundTripPreservesShare: fixedAfter.length === 1

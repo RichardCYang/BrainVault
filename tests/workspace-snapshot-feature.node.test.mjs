@@ -8,6 +8,7 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 test("restore warnings and grant diffs are translated and both grant counts are visible", () => {
   for (const { code } of supportedLanguages) {
     setLanguage(code, { persist: false });
+    assert.match(t("account.skippedShares", { count: 123 }), /123/);
     for (const key of [
       "account.restorePermissionsWarning",
       "account.snapshotFieldCollectionShares",

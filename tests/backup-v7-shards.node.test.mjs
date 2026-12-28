@@ -77,8 +77,11 @@ test("each shard is read and validated on its own, within fixed bounds", () => {
   assert.equal(transfer.split("...(manifest.shards ?? []).map((item) => item.path)").length - 1, 2);
 });
 
-test("exports write version 7 and no longer cap sharded sections by row count", () => {
+test("exports use v7 for ordinary unshared workspaces and v9 for grants with issuers", () => {
   assert.match(transfer, /const backupVersion = shardedBackupVersion;/);
+  assert.match(transfer, /const shareIssuerBackupVersion = 9;/);
+  assert.equal(parseBackupManifest(manifest(9)).version, 9);
+  rejects(manifest(9, { shards: undefined }));
   const exportSource = transfer.slice(transfer.indexOf("export async function prepareUserDataBackup("), transfer.indexOf("export async function writeUserDataBackup("));
   for (const label of ['"blocks"', '"page-tag relations"', '"page comments"', '"custom icon publications"']) {
     assert.doesNotMatch(exportSource, new RegExp(`assertExportCount\\(${label}`));

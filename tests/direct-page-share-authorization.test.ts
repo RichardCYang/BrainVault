@@ -39,6 +39,9 @@ const page = {
   created_at: owner.created_at, updated_at: owner.updated_at
 };
 const collection = { ...page, id: "pag_share_collection", is_collection: 1, parent_page_id: null };
+const privateParent = { ...page, id: "pag_owner_private", parent_page_id: null };
+const archivedParent = { ...privateParent, id: "pag_owner_archived", is_archived: 1 };
+const inScopeArchivedParent = { ...page, id: "pag_shared_archived", is_archived: 1 };
 const privateGeneration = "share_private_editor_generation";
 const collectionGeneration = "cshare_admin_generation";
 const permissions = new Map([[admin.id, "ADMIN"], [writer.id, "WRITE"], [reader.id, "READ"]]);
@@ -59,6 +62,9 @@ beforeEach(() => {
     return { affectedRows: 1 };
   });
   database.query.mockReset().mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM pages") && sql.includes("WHERE owner_id = ?") && sql.includes("FOR UPDATE")) {
+      return [page, collection, privateParent, archivedParent, inScopeArchivedParent];
+    }
     if (sql.includes("AS cursor_created_at")) {
       return [page, collection].map((target) => ({ ...target, cursor_created_at: target.created_at }));
     }
@@ -99,7 +105,10 @@ beforeEach(() => {
       return [page, collection].find((target) => target.id === params[0]);
     }
     if (sql.includes("SELECT COUNT(*) AS share_count")) return { share_count: collectionShareCount + Number(directSharePresent) };
-    if (sql.includes("FROM page_collection_memberships")) return { collection_id: collection.id };
+    if (sql.includes("FROM page_collection_memberships")) {
+      return [page, collection, inScopeArchivedParent].some((row) => params[0] === row.id)
+        ? { collection_id: collection.id } : undefined;
+    }
     if (sql.includes("FROM collection_shares")) {
       const permission = permissions.get(String(params[1]));
       return permission ? { permission, generation: collectionGeneration } : undefined;
@@ -118,6 +127,28 @@ beforeEach(() => {
       };
     }
     return undefined;
+  });
+});
+
+describe("Collection administrator move destinations", () => {
+  function move(actor: typeof owner, parentPageId: string | null) {
+    return request(createApp()).patch(`/api/pages/${page.id}`)
+      .set("Cookie", cookieFor(actor)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ parentPageId, expectedVersion: 1, expectedContentVersion: 1 });
+  }
+
+  it("gives the same scope error for every out-of-scope destination", async () => {
+    for (const id of [privateParent.id, archivedParent.id, "pag_missing", null]) {
+      const response = await move(admin, id).expect(403);
+      expect(response.body.error.code).toBe("COLLECTION_ADMIN_SCOPE_REQUIRED");
+    }
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("UPDATE pages"))).toBe(false);
+  });
+
+  it("retains parent validation inside the authorized scope", async () => {
+    expect((await move(admin, inScopeArchivedParent.id).expect(409)).body.error.code).toBe("PARENT_PAGE_ARCHIVED");
+    expect((await move(owner, archivedParent.id).expect(409)).body.error.code).toBe("PARENT_PAGE_ARCHIVED");
+    expect((await move(owner, "pag_missing").expect(400)).body.error.code).toBe("INVALID_PARENT_PAGE");
   });
 });
 

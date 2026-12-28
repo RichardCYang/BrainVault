@@ -50,7 +50,7 @@ Most API routes use the `HttpOnly`, `SameSite=Strict` `brainvault_session` cooki
 | `DELETE` | `/api/blocks/:blockId` | Delete a block and its descendants using an exact version snapshot and required mutation ID |
 | `GET` | `/api/blocks/:blockId/attachment` | Download an attachment after current page-access verification, forced disposition, and active-content response hardening |
 | `GET` | `/api/data/export` | Stream a complete ZIP backup under a per-user rate limit, including page and collection sharing grants bound to collaborator account ID and username |
-| `POST` | `/api/data/import` | Validate and restore a BrainVault backup ZIP; ID-bound page/collection grants are recreated; compatible legacy grants are preserved only through verified current identities |
+| `POST` | `/api/data/import` | Validate a backup ZIP and restore content and still-valid grants |
 | `POST` | `/api/pages/:pageId/blocks/reorder` | Move or reorder blocks |
 | `GET` | `/api/pages/:pageId/render` | Render sanitized page HTML |
 | `GET` | `/api/pages/:pageId/versions` | List owner-only page version history after a recent sign-in |
@@ -113,11 +113,13 @@ Both `POST /api/data/import` and `POST /api/snapshots/:snapshotId/restore` requi
 
 The server snapshots the workspace before multipart parsing or snapshot archive verification, then compares that fingerprint under the owner/page locks at replacement. A concurrent committed edit causes `409 DATA_RESTORE_CONFLICT`. Preserve the operation ID until the outcome is known. Normal writes still require the originating workspace generation; only a verified completed receipt can replay across a generation change.
 
-Current-format version 5 manifests require both `data.pageShares` and `data.collectionShares`. Direct page entries contain the page ID, stable collaborator account ID, collaborator username, `EDIT` permission, and creation timestamp. Collection entries contain the collection ID, the same stable collaborator identity pair, `READ`/`WRITE`/`ADMIN` permission, creation timestamp, and update timestamp. Import locks destination accounts and validates the ID-and-username pair before destructive replacement. Missing or mismatched accounts, self-shares, duplicate grants, invalid targets, unknown pages/collections, or a missing required v5 workspace section fail validation with no data replacement.
+ZIP imports and all snapshot restores require a matching live grant on the same page or collection for the same approved account ID, username and permission. Content can be restored after a collaborator leaves or loses access. Current grants missing from an explicit backup list are removed. Review sharing settings after restore to grant access again.
 
-Collection memberships are rebuilt from the restored page hierarchy before collection grants are inserted. Restored page and collection grants receive fresh causal generations. The import response reports direct-page grant totals in `counts.shares`/`sharing` and collection grant totals in `counts.collectionShares`/`collectionSharing`.
+Exports with grants use v9. The `pageShares` and `collectionShares` shards include `shared_by_user_id` and `shared_by_username` for comparison. Restore keeps the issuer from the locked database row and assigns a fresh generation. Delegations require an unbroken chain of restored administrators to the owner in the same collection. Direct `EDIT` grants masked by collection `READ` before or after restore are excluded. Archived pages can retain valid existing grants.
 
-Username-only `pageShares` records from the earlier direct-sharing format are accepted only when each record matches a currently locked page-to-account grant in the destination workspace; the importer never discovers a legacy collaborator by username alone. Backups that predate `pageShares` preserve valid current direct grants for matching ordinary page IDs. Older version 4 backups that omit `collectionShares` similarly preserve valid current collection grants for collection IDs that survive restore, and v4 collection records without `updated_at` retain their historical fallback behavior. Backups from versions before v4 cannot declare collection-share data; v5 is the strict current format.
+Versions 1–8 remain readable. If a legacy section is absent, current grants on surviving targets undergo the same checks. An empty list removes all grants of that type. A username-only direct grant must match an existing locked grant or restoration stops.
+
+The response reports restored page and collection totals in `counts.shares` and `counts.collectionShares`. The `counts.skippedShares` field counts excluded candidates. It excludes current grants that were absent from an explicit backup list.
 
 ## Collaboration materialization integrity
 

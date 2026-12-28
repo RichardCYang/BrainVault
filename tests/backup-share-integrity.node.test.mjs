@@ -4,11 +4,6 @@ import test from "node:test";
 
 const dataTransferUrl = new URL("../src/lib/data-transfer.ts", import.meta.url);
 
-function simulatePatchedRestore({ currentShares, backupShares, importedPageIds, legacy }) {
-  if (!legacy) return backupShares.map((share) => ({ ...share }));
-  return currentShares.filter((share) => importedPageIds.has(share.pageId) && share.shareable);
-}
-
 test("complete backup includes and restores page sharing relationships", async () => {
   const source = (await readFile(dataTransferUrl, "utf8")).replace(/\r\n/g, "\n");
   const routeSource = (await readFile(new URL("../src/routes/data.routes.ts", import.meta.url), "utf8"))
@@ -22,42 +17,19 @@ test("complete backup includes and restores page sharing relationships", async (
   assert.match(source, /pageShares: snapshot\.pageShares/);
   assert.match(source, /INSERT INTO page_shares \(page_id, user_id, permission, shared_by, generation, created_at\)/);
   assert.match(source, /createId\("share"\)/);
-  assert.match(source, /Shared account identity does not match this server/);
+  assert.match(source, /if \(!sharedUser \|\| !isExactBackupPageShareIdentityMatch\(share, sharedUser\)\) continue/);
   assert.match(source, /Legacy sharing grant cannot be verified against a current exact account grant/);
   assert.match(routeSource, /sharing: result\.sharing/);
   assert.match(clientSource, /shares: formatNumber\(counts\.shares \?\? 0\)/);
 });
 
-test("legacy backup cannot silently erase surviving current shares", () => {
-  const share = {
-    pageId: "pag_shared",
-    userId: "usr_editor",
-    permission: "EDIT",
-    shareable: true
-  };
-  const restored = simulatePatchedRestore({
-    currentShares: [share],
-    backupShares: [],
-    importedPageIds: new Set([share.pageId]),
-    legacy: true
-  });
-
-  assert.deepEqual(restored, [share]);
-});
-
-test("new backup round-trip restores the backed-up collaborator", () => {
-  const share = {
-    pageId: "pag_shared",
-    userId: "usr_editor",
-    username: "editor",
-    permission: "EDIT"
-  };
-  const restored = simulatePatchedRestore({
-    currentShares: [],
-    backupShares: [share],
-    importedPageIds: new Set([share.pageId]),
-    legacy: false
-  });
-
-  assert.deepEqual(restored, [share]);
+test("both kinds of grant export the issuer and restore it from the locked row", async () => {
+  const source = await readFile(dataTransferUrl, "utf8");
+  for (const alias of ["ps", "cs"]) {
+    assert.ok(source.includes(`${alias}.shared_by AS shared_by_user_id, issuer.username AS shared_by_username`));
+    assert.ok(source.includes(`issuer.id = ${alias}.shared_by`));
+  }
+  assert.match(source, /share\.permission, share\.sharedBy, createId\("share"\)/);
+  assert.match(source, /share\.permission, share\.sharedBy, createId\("cshare"\)/);
+  assert.doesNotMatch(source, /admission\.sourceKey\.startsWith\("snapshot:"\)/);
 });

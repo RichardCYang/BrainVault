@@ -111,7 +111,7 @@ import {
 import type { BlockType, UserRow } from "../types/domain.js";
 import { assertNoActiveCollaborationWriteLeases } from "./collaboration-write-lease.js";
 import { preserveRecoveryGrantsForPages } from "./recovery-candidates.js";
-import { rebuildOwnerPageCollectionMemberships } from "./collection-membership.js";
+import { rebuildOwnerPageCollectionMemberships, resolvePageCollectionMemberships } from "./collection-membership.js";
 import { hasPageDeletionMembershipOutsideSubtree } from "./page-delete-snapshot.js";
 
 export const dataTransferTempDir = path.join(attachmentUploadRoot, ".data-transfer");
@@ -138,6 +138,9 @@ const backupVersion = shardedBackupVersion;
 const maxManifestBytes = env.DATA_TRANSFER_MAX_MANIFEST_SIZE_MB * 1024 * 1024;
 const baseShardedSections = ["blocks", "pageTags", "pageComments", "pageVersions", "customIconPublications"] as const;
 const extendedShardVersion = 8;
+// Version 9 records issuers for inspection and comparison. They never
+// authorize a grant or override the issuer in the locked workspace.
+const shareIssuerBackupVersion = 9;
 const shardedSections = [...baseShardedSections, "tags", "pageShares", "collectionShares"] as const;
 type ShardedSection = (typeof shardedSections)[number];
 const shardPathPattern = /^data-shards\/(blocks|pageTags|pageComments|pageVersions|customIconPublications|tags|pageShares|collectionShares)\/\d{6}\.json$/;
@@ -339,8 +342,13 @@ const tagSchema = z.object({
 
 const pageTagSchema = z.object({ page_id: idSchema, tag_id: idSchema }).strict();
 const byteCountSchema = z.string().min(1).max(20).regex(/^\d+$/);
+const shareIssuerFields = {
+  shared_by_user_id: idSchema.optional(),
+  shared_by_username: z.string().min(3).max(50).regex(/^[a-zA-Z0-9._-]+$/).optional()
+};
 const pageShareSchema = z.object({
   page_id: idSchema,
+  ...shareIssuerFields,
   // Optional only for backups exported before collaborator account IDs were
   // bound to sharing grants. New exports always include this field.
   shared_user_id: idSchema.optional(),
@@ -350,6 +358,7 @@ const pageShareSchema = z.object({
 }).strict();
 const collectionShareSchema = z.object({
   collection_id: idSchema,
+  ...shareIssuerFields,
   shared_user_id: idSchema,
   shared_username: z.string().min(3).max(50).regex(/^[a-zA-Z0-9._-]+$/),
   permission: z.enum(["READ", "WRITE", "ADMIN"]),
@@ -480,7 +489,8 @@ const manifestSchema = z.object({
     z.literal(explicitWorkspaceBackupVersion),
     z.literal(iconPublicationBackupVersion),
     z.literal(shardedBackupVersion),
-    z.literal(extendedShardVersion)
+    z.literal(extendedShardVersion),
+    z.literal(shareIssuerBackupVersion)
   ]),
   exportedAt: exportedAtTimestampSchema,
   source: z.object({ userId: idSchema, username: z.string().min(1).max(50) }).strict(),
@@ -819,7 +829,7 @@ async function loadBackupShards(
     const target = collected.get(shard.section)!;
     // v8 supports workspaces larger than the inline row limits. Each
     // imported tag must have at least one page link (charged at 256 bytes).
-    // Grants are bounded by the locked live grants for uploaded archives.
+    // Restored grants are bounded by the locked live grants for every source.
     if (enforceConfiguredSizeLimits && shard.section === "tags"
       && target.length + rows.length > Math.max(dataTransferResourceLimits.maxPageTags, Number(dataBudget / 256n))) {
       invalidBackup("Too many tag records in the backup");
@@ -835,13 +845,8 @@ async function loadBackupShards(
  */
 function shardBackupManifest(manifest: BrainVaultBackup) {
   const shards: Array<BackupShard & { buffer: Buffer }> = [];
-  // Use v7 wherever possible so older installations can still read ordinary exports.
-  const extended = manifest.data.tags.length > dataTransferResourceLimits.maxTags
-    || (manifest.data.pageShares?.length ?? 0) > dataTransferResourceLimits.maxPageShares
-    || (manifest.data.collectionShares?.length ?? 0) > dataTransferResourceLimits.maxPageShares;
-  const root: BrainVaultBackup = {
-    ...manifest, data: { ...manifest.data }, version: extended ? extendedShardVersion : shardedBackupVersion
-  };
+  const extended = manifest.version >= extendedShardVersion;
+  const root: BrainVaultBackup = { ...manifest, data: { ...manifest.data } };
   for (const section of extended ? shardedSections : baseShardedSections) {
     const rows = getShardedSectionRows(manifest, section);
     let parts: string[] = [];
@@ -974,6 +979,7 @@ type WorkspaceRestorePageVersionRow = {
 type RestoredPageShare = {
   pageId: string;
   userId: string;
+  sharedBy: string;
   permission: "EDIT";
   createdAt: string;
 };
@@ -986,6 +992,7 @@ type RestoreSharingPlan = {
 type RestoredCollectionShare = {
   collectionId: string;
   userId: string;
+  sharedBy: string;
   permission: "READ" | "WRITE" | "ADMIN";
   createdAt: string;
   updatedAt: string;
@@ -1911,7 +1918,14 @@ function validateManifestRelations(manifest: BrainVaultBackup) {
   }
   orderByParent(blocks, (item) => item.id, (item) => item.parent_block_id);
 
+  const checkIssuer = (share: BackupPageShare | BackupCollectionShare) => {
+    const required = manifest.version >= shareIssuerBackupVersion;
+    if ((share.shared_by_user_id !== undefined) !== required || (share.shared_by_username !== undefined) !== required) {
+      invalidBackup("Sharing issuer fields do not match the backup version");
+    }
+  };
   for (const share of pageShares) {
+    checkIssuer(share);
     const page = pageById.get(share.page_id);
     if (!page) invalidBackup(`Shared page is missing: ${share.page_id}`);
     if (!isRestorablePageShareTarget(page)) {
@@ -1919,6 +1933,7 @@ function validateManifestRelations(manifest: BrainVaultBackup) {
     }
   }
   for (const share of collectionShares) {
+    checkIssuer(share);
     const collection = pageById.get(share.collection_id);
     if (!collection?.is_collection) {
       invalidBackup(`Shared collection is missing or invalid: ${share.collection_id}`);
@@ -2126,21 +2141,25 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
       );
       const pageShares = await client.query<BackupPageShare>(
         `SELECT ps.page_id, ps.user_id AS shared_user_id, u.username AS shared_username, ps.permission,
+                ps.shared_by AS shared_by_user_id, issuer.username AS shared_by_username,
                 DATE_FORMAT(ps.created_at, '%Y-%m-%d %H:%i:%s.%f') AS created_at
          FROM page_shares ps
          INNER JOIN pages p ON p.id = ps.page_id
          INNER JOIN users u ON u.id = ps.user_id
+         INNER JOIN users issuer ON issuer.id = ps.shared_by
          WHERE p.owner_id = ?
          ORDER BY ps.page_id ASC, u.username ASC`,
         [userId]
       );
       const collectionShares = await client.query<BackupCollectionShare>(
         `SELECT cs.collection_id, cs.user_id AS shared_user_id, u.username AS shared_username, cs.permission,
+                cs.shared_by AS shared_by_user_id, issuer.username AS shared_by_username,
                 DATE_FORMAT(cs.created_at, '%Y-%m-%d %H:%i:%s.%f') AS created_at,
                 DATE_FORMAT(cs.updated_at, '%Y-%m-%d %H:%i:%s.%f') AS updated_at
          FROM collection_shares cs
          INNER JOIN pages p ON p.id = cs.collection_id
          INNER JOIN users u ON u.id = cs.user_id
+         INNER JOIN users issuer ON issuer.id = cs.shared_by
          WHERE p.owner_id = ? AND p.is_collection = 1
          ORDER BY cs.collection_id ASC, u.username ASC`,
         [userId]
@@ -2496,9 +2515,12 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
       }
       if (changed) block.metadata = JSON.stringify(model);
     }
+    // Keep exports without sharing records readable on older installations.
     const manifest: BrainVaultBackup = {
       format: backupFormat,
-      version: backupVersion,
+      version: snapshot.pageShares.length || snapshot.collectionShares.length
+        ? shareIssuerBackupVersion
+        : snapshot.tags.length > dataTransferResourceLimits.maxTags ? extendedShardVersion : backupVersion,
       exportedAt: new Date().toISOString(),
       source: { userId: snapshot.account.id, username: snapshot.account.username },
       account: {
@@ -2777,14 +2799,10 @@ const restoreVersionGap = 1_000_000;
 
 type RestoreUsers = Map<string, { id: string; username: string }>;
 
-async function lockRestoreUsers(client: DbClient, admission: DataRestoreAdmission, manifest: BrainVaultBackup) {
+async function lockRestoreUsers(client: DbClient, admission: DataRestoreAdmission) {
+  // Only lock accounts captured from this workspace. The fingerprint check
+  // below rejects any changes to grants between admission and replacement.
   const ids = new Set([admission.userId, ...(admission.collaboratorIds ?? [])]);
-  // Only an authenticated server snapshot can restore a previous collaborator.
-  // An upload must never cause a lock on an arbitrary account named in the ZIP.
-  if (admission.sourceKey.startsWith("snapshot:")) {
-    for (const grant of manifest.data.pageShares ?? []) if (grant.shared_user_id) ids.add(grant.shared_user_id);
-    for (const grant of manifest.data.collectionShares ?? []) ids.add(grant.shared_user_id);
-  }
   const approved: RestoreUsers = new Map();
   for (const group of batch([...ids].sort())) {
     const rows = await client.query<{ id: string; username: string }>(
@@ -2796,183 +2814,140 @@ async function lockRestoreUsers(client: DbClient, admission: DataRestoreAdmissio
   return approved;
 }
 
-async function prepareRestoreSharingPlan(
-  usersById: RestoreUsers,
-  userId: string,
-  manifest: BrainVaultBackup,
-  currentShares: WorkspaceRestoreShareRow[]
-): Promise<RestoreSharingPlan> {
-  const pageById = new Map(manifest.data.pages.map((page) => [page.id, page]));
-  const backupShares = manifest.data.pageShares;
+type LockedSharing = Pick<Awaited<ReturnType<typeof createWorkspaceRestoreSnapshot>>,
+  "shares" | "collectionShares" | "collectionMemberships">;
 
-  if (!backupShares) {
-    // Legacy backup manifests did not contain page_shares. Preserve the current
-    // grants for ordinary page IDs that survive the restore, including retained
-    // grants on archived pages, instead of silently deleting them through the
-    // pages -> page_shares ON DELETE CASCADE relationship.
-    const shares = currentShares
-      .filter((share) => {
-        const page = pageById.get(share.page_id);
-        return isRestorablePageShareTarget(page);
-      })
-      .map((share) => ({
-        pageId: share.page_id,
-        userId: share.user_id,
-        permission: share.permission,
-        createdAt: share.shared_at
-      }));
-
-    if (shares.some((share) => !usersById.has(share.userId))) invalidBackup("A preserved collaborator is unavailable");
-    return { mode: "legacy-preserved", shares };
-  }
-
-  const identityMode = getBackupPageShareIdentityMode(backupShares);
-  if (identityMode === "mixed") {
-    invalidBackup("The backup mixes ID-bound and legacy username-only sharing grants");
-  }
-
-  if (identityMode === "legacy" && backupShares.length) {
-    const currentUsersById = usersById;
-    const currentGrantByPageAndUsername = new Map<string, {
-      share: WorkspaceRestoreShareRow;
-      user: { id: string; username: string };
-    }>();
-    for (const currentShare of currentShares) {
-      const page = pageById.get(currentShare.page_id);
-      if (!isRestorablePageShareTarget(page)) continue;
-      const currentUser = currentUsersById.get(currentShare.user_id);
-      if (!currentUser) {
-        invalidBackup(`A current shared account no longer exists: ${currentShare.user_id}`);
-      }
-      currentGrantByPageAndUsername.set(
-        `${currentShare.page_id}\u0000${currentUser.username.toLowerCase()}`,
-        { share: currentShare, user: currentUser }
-      );
-    }
-
-    const shares = backupShares.map((backupShare) => {
-      const currentGrant = currentGrantByPageAndUsername.get(
-        `${backupShare.page_id}\u0000${backupShare.shared_username.toLowerCase()}`
-      );
-      if (!currentGrant || !isLegacyBackupPageShareCurrentMatch(
-        backupShare,
-        currentGrant.share,
-        currentGrant.user
-      )) {
-        invalidBackup(
-          `Legacy sharing grant cannot be verified against a current exact account grant: ${backupShare.shared_username}`
-        );
-      }
-      if (currentGrant.user.id === userId) {
-        invalidBackup(`The page owner cannot be restored as its own collaborator: ${backupShare.shared_username}`);
-      }
-      return {
-        pageId: backupShare.page_id,
-        userId: currentGrant.user.id,
-        permission: backupShare.permission,
-        createdAt: currentGrant.share.shared_at
-      };
-    });
-
-    return { mode: "legacy-preserved", shares };
-  }
-
-  const shares = backupShares.map((share) => {
-    const sharedUser = usersById.get(share.shared_user_id!);
-    if (!sharedUser || !isExactBackupPageShareIdentityMatch(share, sharedUser)) {
-      invalidBackup(
-        `Shared account identity does not match this server: ${share.shared_username}`
-      );
-    }
-    if (sharedUser.id === userId) {
-      invalidBackup(`The page owner cannot be restored as its own collaborator: ${share.shared_username}`);
-    }
-    return {
-      pageId: share.page_id,
-      userId: sharedUser.id,
-      permission: share.permission,
-      createdAt: share.created_at
-    };
-  });
-
-  return { mode: "backup", shares };
+function grantKey(targetId: string, userId: string) {
+  return `${targetId}\0${userId}`;
 }
 
-async function prepareRestoreCollectionSharingPlan(
-  usersById: RestoreUsers,
-  userId: string,
-  manifest: BrainVaultBackup,
-  currentShares: WorkspaceRestoreCollectionShareRow[]
-): Promise<RestoreCollectionSharingPlan> {
-  const pageById = new Map(manifest.data.pages.map((page) => [page.id, page]));
-  const backupShares = manifest.data.collectionShares;
-
-  if (!backupShares) {
-    const shares = currentShares
-      .filter((share) => pageById.get(share.collection_id)?.is_collection)
-      .map((share) => ({
-        collectionId: share.collection_id,
-        userId: share.user_id,
-        permission: share.permission,
-        createdAt: share.shared_at,
-        updatedAt: share.updated_at
-      }));
-    if (shares.some((share) => !usersById.has(share.userId))) invalidBackup("A preserved collaborator is unavailable");
-    return { mode: "legacy-preserved", shares };
-  }
-
-  const shares = backupShares.map((share) => {
-    const collection = pageById.get(share.collection_id);
-    if (!collection?.is_collection) invalidBackup(`Shared collection is missing: ${share.collection_id}`);
-    const target = usersById.get(share.shared_user_id);
-    if (!target || target.username.toLowerCase() !== share.shared_username.toLowerCase()) {
-      invalidBackup(`Collection collaborator identity does not match this server: ${share.shared_username}`);
-    }
-    if (target.id === userId) {
-      invalidBackup(`The collection owner cannot be restored as its own collaborator: ${share.shared_username}`);
-    }
-    return {
-      collectionId: share.collection_id,
-      userId: target.id,
-      permission: share.permission,
-      createdAt: share.created_at,
-      updatedAt: share.updated_at ?? share.created_at
-    };
-  });
-
-  return { mode: "backup", shares };
-}
-
-// ZIP contents are portable. Authorization comes only from the locked
-// workspace. Import the notes even if some historical shares have ended.
-function restrictUploadedShares(
+// ZIPs and snapshots describe past grants. Only the locked workspace can
+// authorize a grant or identify its issuer, even for a server-created copy.
+function prepareRestoreCollectionSharingPlan(
+  approved: RestoreUsers,
+  ownerId: string,
   data: BrainVaultBackup["data"],
-  current: Pick<Awaited<ReturnType<typeof createWorkspaceRestoreSnapshot>>, "shares" | "collectionShares" | "collectionMemberships">,
-  approved: RestoreUsers
-) {
-  const key = (id: string, userId: string) => `${id}\0${userId}`;
-  const membership = new Map(current.collectionMemberships.map((row) => [row.page_id, row.collection_id]));
-  const collections = new Map(current.collectionShares.map((row) => [key(row.collection_id, row.user_id), row.permission]));
-  const direct = new Set(current.shares.map((row) => key(row.page_id, row.user_id)));
-  const masked = (pageId: string, userId: string) =>
-    collections.get(key(membership.get(pageId) ?? "", userId)) === "READ";
-  const pages = data.pageShares?.filter((row) => {
-    const id = row.shared_user_id;
-    if (!id) return true; // Legacy usernames still require an exact live grant below.
-    return direct.has(key(row.page_id, id)) && !masked(row.page_id, id)
-      && isExactBackupPageShareIdentityMatch(row, approved.get(id));
-  });
-  const grants = data.collectionShares?.filter((row) =>
-    collections.get(key(row.collection_id, row.shared_user_id)) === row.permission
-    && approved.get(row.shared_user_id)?.username.toLowerCase() === row.shared_username.toLowerCase()
-  );
-  const skipped = (data.pageShares?.length ?? 0) - (pages?.length ?? 0)
-    + (data.collectionShares?.length ?? 0) - (grants?.length ?? 0);
-  if (pages) data.pageShares = pages;
-  if (grants) data.collectionShares = grants;
-  // Also prevent legacy manifests from reviving a hidden edit grant.
-  const currentDirect = current.shares.filter((row) => !masked(row.page_id, row.user_id));
-  return { skipped, currentDirect };
+  current: LockedSharing["collectionShares"]
+): RestoreCollectionSharingPlan {
+  const candidates: RestoredCollectionShare[] = [];
+  if (data.collectionShares) {
+    const live = new Map(current.map((row) => [grantKey(row.collection_id, row.user_id), row]));
+    for (const share of data.collectionShares) {
+      const row = live.get(grantKey(share.collection_id, share.shared_user_id));
+      if (!row || row.permission !== share.permission || row.user_id === ownerId
+        || approved.get(row.user_id)?.username.toLowerCase() !== share.shared_username.toLowerCase()) continue;
+      candidates.push({
+        collectionId: row.collection_id,
+        userId: row.user_id,
+        sharedBy: row.shared_by,
+        permission: row.permission,
+        createdAt: share.created_at,
+        updatedAt: share.updated_at ?? share.created_at
+      });
+    }
+  } else {
+    const collections = new Set(data.pages.filter((page) => page.is_collection).map((page) => page.id));
+    for (const row of current) {
+      if (!collections.has(row.collection_id) || row.user_id === ownerId || !approved.has(row.user_id)) continue;
+      candidates.push({
+        collectionId: row.collection_id,
+        userId: row.user_id,
+        sharedBy: row.shared_by,
+        permission: row.permission,
+        createdAt: row.shared_at,
+        updatedAt: row.updated_at
+      });
+    }
+  }
+
+  // Walk from the owner through retained ADMIN grants only. A missing or
+  // downgraded ancestor invalidates its entire branch. Disconnected cycles
+  // are unreachable because each collection/user pair has a single issuer.
+  const shares: RestoredCollectionShare[] = [];
+  const delegated = new Map<string, RestoredCollectionShare[]>();
+  for (const grant of candidates) {
+    if (grant.sharedBy === ownerId) {
+      shares.push(grant);
+    } else {
+      const key = grantKey(grant.collectionId, grant.sharedBy);
+      const children = delegated.get(key) ?? [];
+      children.push(grant);
+      delegated.set(key, children);
+    }
+  }
+  for (let i = 0; i < shares.length; i++) {
+    const grant = shares[i];
+    if (grant.permission !== "ADMIN") continue;
+    const children = delegated.get(grantKey(grant.collectionId, grant.userId));
+    if (children) for (const child of children) shares.push(child);
+  }
+  return { mode: data.collectionShares ? "backup" : "legacy-preserved", shares };
+}
+
+function prepareRestoreSharingPlan(
+  approved: RestoreUsers,
+  ownerId: string,
+  data: BrainVaultBackup["data"],
+  current: LockedSharing,
+  destination: ReadonlyMap<string, string | null>,
+  restoredCollections: RestoredCollectionShare[]
+): RestoreSharingPlan {
+  const source = new Map(current.collectionMemberships.map((row) => [row.page_id, row.collection_id]));
+  const readers = new Set(current.collectionShares.filter((row) => row.permission === "READ")
+    .map((row) => grantKey(row.collection_id, row.user_id)));
+  const restored = new Map(restoredCollections.map((row) => [grantKey(row.collectionId, row.userId), row.permission]));
+  const shares: RestoredPageShare[] = [];
+  const retain = (row: WorkspaceRestoreShareRow, createdAt = row.shared_at) => {
+    if (row.user_id === ownerId || !approved.has(row.user_id)) return;
+    const before = source.get(row.page_id);
+    const after = destination.get(row.page_id);
+    // Never expose a previously masked EDIT or leave a new dormant EDIT.
+    if (before && readers.has(grantKey(before, row.user_id))) return;
+    if (after && restored.get(grantKey(after, row.user_id)) === "READ") return;
+    // Delegated page grants belong to their original collection's cascade.
+    if (row.shared_by !== ownerId && (!after || before !== after
+      || restored.get(grantKey(after, row.shared_by)) !== "ADMIN")) return;
+    shares.push({
+      pageId: row.page_id, userId: row.user_id, sharedBy: row.shared_by,
+      permission: row.permission, createdAt
+    });
+  };
+
+  if (!data.pageShares) {
+    // Legacy manifests omitted this section. Keep grants on surviving
+    // ordinary pages, including grants retained while a page is archived.
+    const shareable = new Set(data.pages.filter((page) => {
+      return isRestorablePageShareTarget(page);
+    }).map((page) => page.id));
+    for (const row of current.shares) {
+      if (shareable.has(row.page_id)) retain(row);
+    }
+    return { mode: "legacy-preserved", shares };
+  }
+  if (getBackupPageShareIdentityMode(data.pageShares) === "legacy") {
+    const byName = new Map<string, WorkspaceRestoreShareRow>();
+    for (const row of current.shares) {
+      const account = approved.get(row.user_id);
+      if (account) byName.set(grantKey(row.page_id, account.username), row);
+    }
+    for (const share of data.pageShares) {
+      const row = byName.get(grantKey(share.page_id, share.shared_username));
+      if (!row || !isLegacyBackupPageShareCurrentMatch(share, row, approved.get(row.user_id))) {
+        invalidBackup(`Legacy sharing grant cannot be verified against a current exact account grant: ${share.shared_username}`);
+      }
+      retain(row);
+    }
+    return { mode: "legacy-preserved", shares };
+  }
+
+  const live = new Map(current.shares.map((row) => [grantKey(row.page_id, row.user_id), row]));
+  for (const share of data.pageShares) {
+    const sharedUser = approved.get(share.shared_user_id!);
+    if (!sharedUser || !isExactBackupPageShareIdentityMatch(share, sharedUser)) continue;
+    const row = live.get(grantKey(share.page_id, sharedUser.id));
+    if (row && row.permission === share.permission) retain(row, share.created_at);
+  }
+  return { mode: "backup", shares };
 }
 
 function prepareRestorePageComments(
@@ -3010,36 +2985,15 @@ function collaboratorNavigationKey(userId: string, pageId: string) {
 async function prepareRestoreCollaboratorNavigationPlan(
   client: DbClient,
   userId: string,
-  pages: BackupPage[],
+  collectionByPageId: ReadonlyMap<string, string | null>,
   pageShares: RestoredPageShare[],
   collectionShares: RestoredCollectionShare[]
 ): Promise<RestoreCollaboratorNavigationPlan> {
-  const collectionByPageId = new Map<string, string | null>();
-  const pageById = new Map(pages.map((page) => [page.id, page]));
-  const resolveCollectionId = (pageId: string, trail = new Set<string>()): string | null => {
-    if (collectionByPageId.has(pageId)) return collectionByPageId.get(pageId) ?? null;
-    const page = pageById.get(pageId);
-    if (!page) return null;
-    if (page.is_collection) {
-      collectionByPageId.set(pageId, pageId);
-      return pageId;
-    }
-    if (!page.parent_page_id || trail.has(pageId)) {
-      collectionByPageId.set(pageId, null);
-      return null;
-    }
-    trail.add(pageId);
-    const collectionId = resolveCollectionId(page.parent_page_id, trail);
-    trail.delete(pageId);
-    collectionByPageId.set(pageId, collectionId);
-    return collectionId;
-  };
   const pageIdsByCollection = new Map<string, string[]>();
-  for (const page of pages) {
-    const collectionId = resolveCollectionId(page.id);
+  for (const [pageId, collectionId] of collectionByPageId) {
     if (!collectionId) continue;
     const collectionPageIds = pageIdsByCollection.get(collectionId) ?? [];
-    collectionPageIds.push(page.id);
+    collectionPageIds.push(pageId);
     pageIdsByCollection.set(collectionId, collectionPageIds);
   }
 
@@ -3279,7 +3233,7 @@ async function importRows(
          (collection_id, user_id, permission, shared_by, generation, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
-        share.collectionId, share.userId, share.permission, userId, createId("cshare"),
+        share.collectionId, share.userId, share.permission, share.sharedBy, createId("cshare"),
         share.createdAt, share.updatedAt
       ]
     );
@@ -3364,7 +3318,7 @@ async function importRows(
     await client.execute(
       `INSERT INTO page_shares (page_id, user_id, permission, shared_by, generation, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [share.pageId, share.userId, share.permission, userId, createId("share"), share.createdAt]
+      [share.pageId, share.userId, share.permission, share.sharedBy, createId("share"), share.createdAt]
     );
   }
 
@@ -4312,10 +4266,6 @@ export async function importUserDataBackup(
   } = derivedPaths;
   let journalWritten = false;
   let restoreJournal: RestoreJournal | null = null;
-  let restoreSharingPlan: RestoreSharingPlan = { mode: "backup", shares: [] };
-  let restoreCollectionSharingPlan: RestoreCollectionSharingPlan = { mode: "backup", shares: [] };
-  let restorePageComments: RestoredPageComment[] = [];
-  let restoreCollaboratorNavigation: RestoreCollaboratorNavigationPlan = { collapsed: [], order: [] };
   let summary: DataRestoreSummary | null = null;
   activeDataTransferTempNames.add(operationId);
   try {
@@ -4455,7 +4405,7 @@ export async function importUserDataBackup(
     let movedOldCustomIcons = false;
     try {
       await transaction(async (client) => {
-        const approved = await lockRestoreUsers(client, admission, manifest);
+        const approved = await lockRestoreUsers(client, admission);
         // Retry lookup must precede the workspace-generation fence: this very
         // operation may already have advanced that generation on another process.
         // Credential/session revocation still rejects every replay.
@@ -4489,25 +4439,21 @@ export async function importUserDataBackup(
         await reserveBackupResourceIds(client, userId, "page", manifest.data.pages.map((row) => row.id));
         await reserveBackupResourceIds(client, userId, "block", manifest.data.blocks.map((row) => row.id));
         await reserveBackupResourceIds(client, userId, "comment", (manifest.data.pageComments ?? []).map((row) => row.id));
-        const uploaded = admission.sourceKey.startsWith("snapshot:") ? null
-          : restrictUploadedShares(manifest.data, lockedWorkspaceSnapshot, approved);
-        restoreSharingPlan = await prepareRestoreSharingPlan(
-          approved,
-          userId,
-          manifest,
-          uploaded?.currentDirect ?? lockedWorkspaceSnapshot.shares
+        const destination = resolvePageCollectionMemberships(manifest.data.pages);
+        const restoreCollectionSharingPlan = prepareRestoreCollectionSharingPlan(
+          approved, userId, manifest.data, lockedWorkspaceSnapshot.collectionShares
         );
-        restoreCollectionSharingPlan = await prepareRestoreCollectionSharingPlan(
-          approved,
-          userId,
-          manifest,
-          lockedWorkspaceSnapshot.collectionShares
+        const restoreSharingPlan = prepareRestoreSharingPlan(
+          approved, userId, manifest.data, lockedWorkspaceSnapshot, destination, restoreCollectionSharingPlan.shares
         );
-        restorePageComments = prepareRestorePageComments(userId, manifest);
-        restoreCollaboratorNavigation = await prepareRestoreCollaboratorNavigationPlan(
+        const skippedShares = (manifest.data.pageShares ?? lockedWorkspaceSnapshot.shares).length
+          + (manifest.data.collectionShares ?? lockedWorkspaceSnapshot.collectionShares).length
+          - restoreSharingPlan.shares.length - restoreCollectionSharingPlan.shares.length;
+        const restorePageComments = prepareRestorePageComments(userId, manifest);
+        const restoreCollaboratorNavigation = await prepareRestoreCollaboratorNavigationPlan(
           client,
           userId,
-          manifest.data.pages,
+          destination,
           restoreSharingPlan.shares,
           restoreCollectionSharingPlan.shares
         );
@@ -4610,7 +4556,7 @@ export async function importUserDataBackup(
             customIcons: manifest.customIcons?.length ?? 0,
             tags: new Set(manifest.data.pageTags.map((link) => link.tag_id)).size,
             shares: restoreSharingPlan.shares.length,
-            skippedShares: uploaded?.skipped ?? 0,
+            skippedShares,
             collectionShares: restoreCollectionSharingPlan.shares.length,
             pageComments: restorePageComments.length,
             pageVersions: manifest.data.pageVersions?.length ?? 0,

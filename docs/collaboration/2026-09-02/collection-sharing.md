@@ -110,9 +110,9 @@ Removing a collection grant does not blindly disable collaboration for every mem
 
 ## Backup and restore
 
-Current version 5 backups require `data.collectionShares` alongside `data.pageShares`. Collection records preserve the collection ID, stable collaborator account ID, username, permission, creation time, and update time. Restore validates the collaborator identity before destructive workspace replacement, rebuilds `page_collection_memberships`, and recreates collection grants with fresh generations while preserving the source grant timestamps.
+New backups with grants use v9 and record both issuer and recipient. ZIP imports and snapshot restores retain only grants whose target, recipient and permission still match. Delegated grants require a chain of administrators back to the owner. Removing an administrator after restoration still removes the grants that depend on that administrator.
 
-For older version 4 archives that predate explicit `collectionShares`, BrainVault preserves currently valid collection grants for collection IDs that survive the restore rather than silently deleting them. Version 4 collection records that predate `updated_at` remain importable with their historical timestamp fallback. Backups from versions before v4 cannot declare collection-share data; v5 is the strict current export contract.
+Review sharing settings after restoring. Current grants can be removed if the backup omits them or lists a different permission. See [Backup sharing integrity](../../api/2026-07-30/api.md#backup-sharing-integrity) for legacy formats and restore counts.
 
 ## Troubleshooting
 

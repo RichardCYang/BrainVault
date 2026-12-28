@@ -97,10 +97,11 @@ type CollectionGrantRow = {
 
 export async function getPageCollectionId(
   pageId: string,
-  client: DbClient = db
+  client: DbClient = db,
+  { lock = false }: { lock?: boolean } = {}
 ): Promise<string | null> {
   const row = await client.queryOne<{ collection_id: string }>(
-    "SELECT collection_id FROM page_collection_memberships WHERE page_id = ?",
+    `SELECT collection_id FROM page_collection_memberships WHERE page_id = ?${lock ? " FOR UPDATE" : ""}`,
     [pageId]
   );
   return row?.collection_id ?? null;

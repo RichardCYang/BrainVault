@@ -150,6 +150,21 @@ test("snapshot diff shows exact changed collection privileges without unchanged 
   }
 });
 
+test("snapshot diff identifies issuer-only changes on direct and collection grants", () => {
+  for (const section of ["pageShares", "collectionShares"]) {
+    const before = section === "pageShares" ? manifest() : sharedCollection();
+    Object.assign(before.data[section][0], { shared_by_user_id: "user_one", shared_by_username: "issuer1" });
+    const current = structuredClone(before);
+    Object.assign(current.data[section][0], { shared_by_user_id: "user_two", shared_by_username: "issuer2" });
+    const result = diffWorkspaceManifests(before, current);
+    assert.equal(result.summary.pages.modified, 1);
+    const [change] = result.pages[0].fields;
+    assert.equal(change.field, section === "pageShares" ? "sharingState" : "collectionShares");
+    assert.match(JSON.stringify(change.snapshot), /issuer1/);
+    assert.match(JSON.stringify(change.current), /issuer2/);
+  }
+});
+
 test("snapshot diff detects changes confined to icon grants and grants on a whole missing page", () => {
   const before = sharedCollection();
   const current = structuredClone(before);

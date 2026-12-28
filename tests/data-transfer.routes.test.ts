@@ -31,6 +31,15 @@ const store = vi.hoisted(() => ({
     shared_by: string;
     shared_at: string;
   }>,
+  collectionShares: [] as Array<{
+    collection_id: string;
+    user_id: string;
+    permission: string;
+    shared_by: string;
+    shared_at: string;
+    updated_at: string;
+  }>,
+  snapshot: null as null | { id: string; archive_size: number; archive_sha256: string },
   collaborationUpdates: new Map<string, number>(),
   collaborationMaterialized: new Map<string, number>(),
   collaborationMaterializationVersion: new Map<string, number>(),
@@ -110,6 +119,9 @@ async function readCompleteManifest(zipPath: string, entries: Awaited<ReturnType
 
 const userId = "usr_data_transfer";
 const pageId = "pag_data_transfer";
+const collectionId = "pag_transfer_collection";
+const snapshotId = `snapshot_${"1".repeat(32)}`;
+const snapshotDir = path.join(attachmentUploadRoot, ".workspace-snapshots", createHash("sha256").update(userId).digest("hex"));
 const blockId = "blk_data_transfer";
 const tagId = "tag_data_transfer";
 const originalBytes = Buffer.from([0, 255, 1, 2, 3, 10, 13, 200]);
@@ -178,6 +190,8 @@ beforeEach(async () => {
   store.customIcons = new Map();
   store.customIconRemovals = new Map();
   store.shares = [];
+  store.collectionShares = [];
+  store.snapshot = null;
   store.collaborationUpdates = new Map();
   store.collaborationMaterialized = new Map();
   store.collaborationMaterializationVersion = new Map();
@@ -194,6 +208,9 @@ beforeEach(async () => {
   store.execute.mockReset();
 
   store.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM workspace_snapshots") && params[0] === snapshotId && params[1] === userId) {
+      return store.snapshot;
+    }
     if (sql.includes("SELECT id FROM tags WHERE owner_id")) {
       return [...store.tags.values()].find((tag) => tag.owner_id === params[0] && tag.name === params[1]);
     }
@@ -219,7 +236,23 @@ beforeEach(async () => {
   });
 
   store.query.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
-    if (sql.includes("FROM collection_shares")) return [];
+    if (sql.includes("FROM collection_shares cs") && sql.includes("INNER JOIN pages p")) {
+      return store.collectionShares.map((share) => sql.includes("AS shared_username") ? {
+        collection_id: share.collection_id,
+        shared_user_id: share.user_id,
+        shared_username: store.users.get(share.user_id)?.username,
+        shared_by_user_id: share.shared_by,
+        shared_by_username: store.users.get(share.shared_by)?.username,
+        permission: share.permission,
+        created_at: share.shared_at,
+        updated_at: share.updated_at
+      } : { ...share });
+    }
+    if (sql.includes("FROM page_collection_memberships")) {
+      return [...store.pages.values()]
+        .filter((p) => p.is_collection || p.parent_page_id === collectionId)
+        .map((p) => ({ page_id: p.id, collection_id: collectionId }));
+    }
     if (sql.includes("LEFT JOIN page_yjs_updates")) {
       return params.map((id) => ({
         page_id: String(id),
@@ -241,6 +274,8 @@ beforeEach(async () => {
           page_id: share.page_id,
           shared_user_id: share.user_id,
           shared_username: store.users.get(share.user_id)?.username,
+          shared_by_user_id: share.shared_by,
+          shared_by_username: store.users.get(share.shared_by)?.username,
           permission: share.permission,
           created_at: share.shared_at
         }));
@@ -322,6 +357,7 @@ beforeEach(async () => {
       for (const [id, block] of store.blocks) if (pageIds.has(String(block.page_id))) store.blocks.delete(id);
       store.pageTags = store.pageTags.filter((relation) => !pageIds.has(relation.page_id));
       store.shares = store.shares.filter((share) => !pageIds.has(share.page_id));
+      store.collectionShares = store.collectionShares.filter((share) => !pageIds.has(share.collection_id));
       store.pageVersions = store.pageVersions.filter((version) => !pageIds.has(version.page_id));
       for (const collapsedPageId of store.navigationCollapsedPageIds) {
         if (pageIds.has(collapsedPageId)) store.navigationCollapsedPageIds.delete(collapsedPageId);
@@ -343,6 +379,11 @@ beforeEach(async () => {
       store.tags.set(String(id), { id, owner_id, name, created_at: createdAt });
     } else if (sql.startsWith("INSERT INTO page_tags")) {
       store.pageTags.push({ page_id: String(params[0]), tag_id: String(params[1]) });
+    } else if (sql.includes("INSERT INTO collection_shares")) {
+      store.collectionShares.push({
+        collection_id: String(params[0]), user_id: String(params[1]), permission: String(params[2]),
+        shared_by: String(params[3]), shared_at: String(params[5]), updated_at: String(params[6])
+      });
     } else if (sql.includes("INSERT INTO page_shares")) {
       store.shares.push({
         page_id: String(params[0]),
@@ -395,9 +436,252 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  await rm(path.join(snapshotDir, `${snapshotId}.zip`), { force: true });
   await rm(path.join(attachmentUploadRoot, userId), { recursive: true, force: true });
   await rm(path.join(customIconUploadRoot, userId), { recursive: true, force: true });
   await rm(path.join(attachmentUploadRoot, ".data-transfer"), { recursive: true, force: true });
+});
+
+const adminId = "usr_transfer_admin";
+const subAdminId = "usr_transfer_sub_admin";
+const editorId = "usr_collaborator";
+const grantDate = "2026-07-17 00:00:20.000000";
+
+function shareCollection(recipient: string, issuer: string, permission: string) {
+  if (!store.users.has(recipient)) store.users.set(recipient, { id: recipient, username: recipient });
+  store.collectionShares.push({
+    collection_id: collectionId, user_id: recipient, permission, shared_by: issuer,
+    shared_at: grantDate, updated_at: grantDate
+  });
+}
+
+function setupDelegation() {
+  const page = store.pages.get(pageId)!;
+  store.pages.set(collectionId, { ...page, id: collectionId, is_collection: 1 });
+  page.parent_page_id = collectionId;
+  // Child first so grant order cannot determine whether the chain survives.
+  shareCollection(subAdminId, adminId, "ADMIN");
+  shareCollection(adminId, userId, "ADMIN");
+  store.shares.push({
+    page_id: pageId, user_id: editorId, permission: "EDIT", shared_by: subAdminId, shared_at: grantDate
+  });
+}
+
+async function saveSnapshot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 9, usernameOnly = false) {
+  const plan = await prepareUserDataBackup(userId);
+  if (version === 8) {
+    const root = JSON.parse(plan.manifestBuffer.toString());
+    root.version = version;
+    plan.manifestBuffer = Buffer.from(JSON.stringify(root));
+    for (const shard of plan.shardFiles) {
+      if (!/\/(pageShares|collectionShares)\//.test(shard.name)) continue;
+      const rows = JSON.parse(shard.buffer.toString());
+      for (const row of rows) {
+        delete row.shared_by_user_id;
+        delete row.shared_by_username;
+      }
+      shard.buffer = Buffer.from(JSON.stringify(rows));
+    }
+  } else if (version < 8) {
+    const legacy = plan.manifest;
+    legacy.version = version;
+    if (version < 6) delete legacy.customIconPublications;
+    if (version < 5) delete legacy.data.collectionShares;
+    if (version < 4) {
+      delete legacy.data.pageShares;
+      delete legacy.data.pageComments;
+      delete legacy.data.pageVersions;
+      delete legacy.data.navigationCollapsedPageIds;
+      delete legacy.data.navigationPageOrder;
+    }
+    if (version < 3) {
+      delete legacy.retainedAttachments;
+      delete legacy.customIcons;
+      delete legacy.customIconLibraryRemovals;
+    }
+    if (version < 2) delete legacy.pageCovers;
+    for (const row of [...(legacy.data.pageShares ?? []), ...(legacy.data.collectionShares ?? [])]) {
+      delete row.shared_by_user_id;
+      delete row.shared_by_username;
+    }
+    if (usernameOnly) {
+      for (const row of legacy.data.pageShares ?? []) delete row.shared_user_id;
+    }
+    if (version === 7) {
+      const root = JSON.parse(plan.manifestBuffer.toString());
+      root.version = version;
+      for (const section of ["pageShares", "collectionShares", "tags"] as const) {
+        root.data[section] = legacy.data[section];
+        root.shards = root.shards.filter((shard: { section: string }) => shard.section !== section);
+      }
+      plan.shardFiles = plan.shardFiles.filter((shard) => !/\/(pageShares|collectionShares|tags)\//.test(shard.name));
+      plan.manifestBuffer = Buffer.from(JSON.stringify(root));
+    } else {
+      plan.manifestBuffer = Buffer.from(JSON.stringify(legacy));
+      plan.shardFiles = [];
+    }
+  }
+  await mkdir(snapshotDir, { recursive: true });
+  const zipPath = path.join(snapshotDir, `${snapshotId}.zip`);
+  const output = createWriteStream(zipPath);
+  await writeUserDataBackup(plan, output);
+  output.end();
+  await once(output, "close");
+  const bytes = await readFile(zipPath);
+  store.snapshot = { id: snapshotId, archive_size: bytes.length, archive_sha256: createHash("sha256").update(bytes).digest("hex") };
+  return bytes;
+}
+
+function restoreSnapshot() {
+  return request(createApp()).post(`/api/snapshots/${snapshotId}/restore`)
+    .set("Authorization", `Bearer ${token}`)
+    .set("X-Restore-Operation-Id", "restore_snapshot")
+    .set("X-Restore-Skip-Safety-Snapshot", "1");
+}
+
+describe("Workspace restore sharing", () => {
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9] as const)("keeps the live delegation chain for v%i snapshots", async (version) => {
+    setupDelegation();
+    await saveSnapshot(version);
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 1, collectionShares: 2, skippedShares: 0 });
+    expect(store.collectionShares).toContainEqual(expect.objectContaining({ user_id: subAdminId, shared_by: adminId }));
+    expect(store.shares[0].shared_by).toBe(subAdminId);
+  });
+
+  it("uses current issuers even when an uploaded ZIP records a different issuer", async () => {
+    setupDelegation();
+    store.collectionShares[0].shared_by = userId;
+    store.shares[0].shared_by = userId;
+    const bytes = await saveSnapshot();
+    store.collectionShares[0].shared_by = adminId;
+    store.shares[0].shared_by = subAdminId;
+    await request(createApp()).post("/api/data/import").set("Authorization", `Bearer ${token}`)
+      .set("X-Restore-Operation-Id", "upload_issuer").attach("backup", bytes, "backup.zip").expect(200);
+    expect(store.collectionShares).toContainEqual(expect.objectContaining({ user_id: subAdminId, shared_by: adminId }));
+    expect(store.shares[0].shared_by).toBe(subAdminId);
+  });
+
+  it("rejects an incomplete v9 grant before replacing the workspace", async () => {
+    setupDelegation();
+    const plan = await prepareUserDataBackup(userId);
+    const shard = plan.shardFiles.find((entry) => entry.name.includes("/collectionShares/"))!;
+    const rows = JSON.parse(shard.buffer.toString());
+    delete rows[0].shared_by_user_id;
+    shard.buffer = Buffer.from(JSON.stringify(rows));
+    const zipPath = path.join(attachmentUploadRoot, ".data-transfer", "incomplete-grant.zip");
+    const output = createWriteStream(zipPath);
+    await writeUserDataBackup(plan, output);
+    output.end();
+    await once(output, "close");
+    const response = await request(createApp()).post("/api/data/import").set("Authorization", `Bearer ${token}`)
+      .set("X-Restore-Operation-Id", "incomplete_grant").attach("backup", zipPath).expect(400);
+    expect(response.body.error.code).toBe("INVALID_DATA_BACKUP");
+    expect(store.restoreEvents).not.toContain("delete-pages");
+  });
+
+  it("preserves the current issuer for an exact legacy username match", async () => {
+    setupDelegation();
+    await saveSnapshot(4, true);
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.sharing).toEqual({ mode: "legacy-preserved", count: 1 });
+    expect(store.shares[0].shared_by).toBe(subAdminId);
+  });
+
+  it("rejects an unverifiable username-only grant before replacing notes", async () => {
+    setupDelegation();
+    await saveSnapshot(4, true);
+    store.shares = [];
+    store.pages.get(pageId)!.title = "Kept";
+    const { body } = await restoreSnapshot().expect(400);
+    expect(body.error.code).toBe("INVALID_DATA_BACKUP");
+    expect(store.pages.get(pageId)?.title).toBe("Kept");
+  });
+
+  it("excludes a revoked archived page grant even when the recipient still has another grant", async () => {
+    setupDelegation();
+    store.pages.get(pageId)!.is_archived = 1;
+    shareCollection(editorId, userId, "READ");
+    await saveSnapshot(4);
+    store.shares = [];
+    store.collectionShares.pop();
+    shareCollection(editorId, userId, "WRITE");
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 3, skippedShares: 1 });
+    expect(store.shares).toEqual([]);
+  });
+
+  it("drops grants whose current issuer is absent from the restored collection", async () => {
+    setupDelegation();
+    await saveSnapshot();
+    shareCollection("usr_new_admin", userId, "ADMIN");
+    store.collectionShares[0].shared_by = "usr_new_admin";
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 1, skippedShares: 2 });
+    expect(store.collectionShares[0].user_id).toBe(adminId);
+  });
+
+  it("does not carry delegated direct grants outside their issuing collection", async () => {
+    setupDelegation();
+    store.pages.get(pageId)!.parent_page_id = null;
+    await saveSnapshot();
+    store.pages.get(pageId)!.parent_page_id = collectionId;
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 2, skippedShares: 1 });
+  });
+
+  it("restores notes without revoked, departed, downgraded or unapproved grants and replays the count", async () => {
+    setupDelegation();
+    shareCollection("usr_former", userId, "WRITE");
+    shareCollection("usr_pending", userId, "READ");
+    await saveSnapshot();
+    store.pages.get(pageId)!.title = "Changed";
+    store.shares = [];
+    store.collectionShares = store.collectionShares.filter((row) => [adminId, "usr_pending"].includes(row.user_id));
+    store.collectionShares[0].permission = "READ";
+    store.users.delete("usr_pending");
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 0, skippedShares: 5 });
+    expect(store.pages.get(pageId)?.title).toBe("Original Page");
+    expect(store.collectionShares).toEqual([]);
+    expect(store.shares).toEqual([]);
+    expect((await restoreSnapshot().expect(200)).body.counts).toEqual(body.counts);
+  });
+
+  it.each(["cycle", "missing", "non-admin"] as const)("drops branches with a %s issuer", async (reason) => {
+    setupDelegation();
+    if (reason === "cycle") store.collectionShares[1].shared_by = subAdminId;
+    if (reason === "missing") store.collectionShares.pop();
+    if (reason === "non-admin") store.collectionShares[1].permission = "WRITE";
+    await saveSnapshot();
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({
+      shares: 0, collectionShares: reason === "non-admin" ? 1 : 0, skippedShares: reason === "cycle" ? 3 : 2
+    });
+    expect(store.shares).toEqual([]);
+  });
+
+  it.each([1, 2, 3, 4, 9] as const)("excludes direct EDIT masked before a v%i snapshot restore", async (version) => {
+    setupDelegation();
+    store.shares[0].shared_by = userId;
+    shareCollection(editorId, userId, "READ");
+    store.pages.get(pageId)!.parent_page_id = null;
+    await saveSnapshot(version);
+    store.pages.get(pageId)!.parent_page_id = collectionId;
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 3, skippedShares: 1 });
+    expect(store.shares).toEqual([]);
+  });
+
+  it("excludes direct EDIT masked only in the restored tree", async () => {
+    setupDelegation();
+    store.shares[0].shared_by = userId;
+    shareCollection(editorId, userId, "READ");
+    await saveSnapshot();
+    store.pages.get(pageId)!.parent_page_id = null;
+    const { body } = await restoreSnapshot().expect(200);
+    expect(body.counts).toMatchObject({ shares: 0, collectionShares: 3, skippedShares: 1 });
+  });
 });
 
 describe("Complete data transfer routes", () => {
@@ -651,10 +935,13 @@ describe("Complete data transfer routes", () => {
     expect(manifest.data.pages[0].edit_version).toBe(7);
     expect(manifest.data.pages[0].content_version).toBe(11);
     expect(manifest.data.blocks[0].edit_version).toBe(9);
+    expect(manifest.version).toBe(9);
     expect(manifest.data.pageShares).toEqual([{
       page_id: pageId,
       shared_user_id: "usr_collaborator",
       shared_username: "collaborator",
+      shared_by_user_id: userId,
+      shared_by_username: "backup-user",
       permission: "EDIT",
       created_at: "2026-07-17 00:00:20.000000"
     }]);

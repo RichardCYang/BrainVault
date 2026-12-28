@@ -417,6 +417,10 @@ components:
           type: integer
           minimum: 0
           description: Collection sharing grants recreated or preserved by the restore.
+        skippedShares:
+          type: integer
+          minimum: 0
+          description: Page and collection grant candidates excluded by the live sharing policy. Older receipts may omit this field.
     DataImportSharing:
       type: object
       required: [mode, count]
@@ -2451,7 +2455,7 @@ paths:
   /api/data/export:
     get:
       summary: Export the authenticated account workspace as a complete BrainVault ZIP backup
-      description: Streams a complete workspace backup under a per-authenticated-user rate limit. Current version 5 exports require direct page grants, collection grants (including their update timestamps), page comments, page version/history and navigation state, every regular account attachment-upload file (including deliberately retained unlinked files), custom page-cover bytes, every uploaded custom-icon file retained for the account, and custom-icon library/removal state. Security credentials and the historical Yjs update log are excluded.
+      description: Streams a complete workspace backup under a per-authenticated-user rate limit. Exports with sharing grants use version 9 and include both recipient and issuer identifiers and usernames. Exports without grants use version 7 or 8. The archive includes comments, history, navigation state, all regular attachment files including retained files, custom covers, and uploaded icons and their library state. Security credentials and the historical Yjs update log are excluded.
       responses:
         '200':
           description: Lossless workspace backup containing the manifest, page and collection sharing grants, all account attachment-upload bytes, page-cover bytes, and uploaded custom-icon bytes
@@ -2473,7 +2477,7 @@ paths:
       summary: Replace the authenticated account workspace from a BrainVault backup ZIP
       parameters:
         - $ref: '#/components/parameters/RestoreOperationId'
-      description: Restored rows receive a new edit-version generation, and a durable restore journal automatically reconciles database, attachment, and version 3 custom-icon filesystem state after an interrupted process. Current-format direct page and collection sharing grants are resolved before destructive replacement; a missing collaborator fails closed. Retained unlinked attachment-upload files are restored under their original generated names, and uploaded custom-icon URLs are rebound to the destination account ID. Legacy backups preserve current grants for matching shareable page IDs and do not replace custom-icon storage.
+      description: Restored rows receive a new edit-version generation. A durable restore journal reconciles database, attachment and icon state after an interruption. Only matching current grants with valid live issuers and delegation chains are retained. Direct edits masked by collection READ before or after restoration are excluded. Omitted legacy grant lists preserve eligible current grants on surviving targets. An unverifiable username-only grant stops the restore. Retained unlinked attachments keep their generated names and custom-icon URLs are rebound to the destination account.
       requestBody:
         required: true
         content:
@@ -2501,7 +2505,7 @@ paths:
   /api/snapshots/{snapshotId}/restore:
     post:
       summary: Restore an owned snapshot, or replay a previously completed restore
-      description: Captures the workspace fence before reading the archive. A completed receipt can replay even after the source snapshot is deleted; current authentication remains required.
+      description: Captures the workspace fence before reading the archive. All snapshot kinds follow the same live sharing policy as ZIP imports. Revoked grants are excluded and counts.skippedShares reports excluded candidates. A completed receipt can replay even after the source snapshot is deleted. Current authentication remains required.
       parameters:
         - $ref: '#/components/parameters/RestoreOperationId'
         - in: path

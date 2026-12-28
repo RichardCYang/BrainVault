@@ -2248,9 +2248,25 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
       // Exact response-loss replays must be resolved before validating the
       // destination's current mutable state. The original move may have
       // committed before the destination was archived or otherwise changed.
+      let destinationCollectionId: string | null = null;
       if (updates.parentPageId !== undefined) {
         if (!lockedRows) {
           throw new ApiError(500, "PAGE_HIERARCHY_LOCK_MISSING", "Page hierarchy validation is unavailable");
+        }
+        // Only inspect parents in the locked workspace. Check the current
+        // membership before returning any details about the destination.
+        const parentId = updates.parentPageId;
+        if (parentId && lockedRows.some((row) => row.id === parentId)) {
+          destinationCollectionId = await getPageCollectionId(parentId, client, { lock: true });
+        } else if (!parentId && existingPage.is_collection) {
+          destinationCollectionId = pageId;
+        }
+        if (initialAccess.role === "ADMIN" && destinationCollectionId !== initialAccess.collectionId) {
+          throw new ApiError(
+            403,
+            "COLLECTION_ADMIN_SCOPE_REQUIRED",
+            "A collection administrator can only move pages within the shared collection"
+          );
         }
         assertPageParentFromLockedRows(pageId, updates.parentPageId, lockedRows);
         const subtreeRows = getPageSubtreeRows(pageId, lockedRows);
@@ -2265,21 +2281,6 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
           true
         );
         assertPageMoveAuthorizationScope(initialAccess, subtreeRows, membershipRows);
-        const destinationCollectionId = existingPage.is_collection
-          ? pageId
-          : updates.parentPageId
-            ? await getPageCollectionId(updates.parentPageId, client)
-            : null;
-        if (
-          initialAccess.role === "ADMIN"
-          && destinationCollectionId !== initialAccess.collectionId
-        ) {
-          throw new ApiError(
-            403,
-            "COLLECTION_ADMIN_SCOPE_REQUIRED",
-            "A collection administrator can only move pages within the shared collection"
-          );
-        }
       }
 
       if (initialAccess.collectionArchived) throw new ApiError(409, "PAGE_ARCHIVED", "Restore the collection before editing this page");
@@ -2359,11 +2360,6 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
         );
       }
       if (updates.parentPageId !== undefined && lockedRows) {
-        const destinationCollectionId = existingPage.is_collection
-          ? pageId
-          : updates.parentPageId
-            ? await getPageCollectionId(updates.parentPageId, client)
-            : null;
         const sourceCollectionId = initialAccess.collectionId;
         const subtreeRows = getPageSubtreeRows(pageId, lockedRows);
 

@@ -24000,6 +24000,12 @@ function withSharedPagesRestoreWarning(message) {
     : warning;
 }
 
+function restoreResultDetails(counts, safetySnapshotId) {
+  const skipped = counts.skippedShares
+    ? ` ${t("account.skippedShares", { count: formatNumber(counts.skippedShares) })}` : "";
+  return skipped + (safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
+}
+
 elements.accountDataImport.addEventListener("click", async () => {
   if (state.accountDataOperationBusy) return;
   const [file] = elements.accountDataInput.files ?? [];
@@ -24028,8 +24034,7 @@ elements.accountDataImport.addEventListener("click", async () => {
       collectionShares: formatNumber(counts.collectionShares ?? 0),
       pageVersions: formatNumber(counts.pageVersions ?? 0),
       navigationCollapsedPages: formatNumber(counts.navigationCollapsedPages ?? 0)
-    }) + (counts.skippedShares ? ` ${t("account.skippedShares", { count: formatNumber(counts.skippedShares) })}` : "")
-      + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
+    }) + restoreResultDetails(counts, result.safetySnapshotId);
     setAccountMessage(message);
     setStatus(message);
     if (result.safetySnapshotId && state.snapshots.loaded) {
@@ -24129,7 +24134,7 @@ elements.accountSnapshotList.addEventListener("click", async (event) => {
         shares: formatNumber(counts.shares ?? 0),
         collectionShares: formatNumber(counts.collectionShares ?? 0),
         pageVersions: formatNumber(counts.pageVersions ?? 0)
-      }) + (result.safetySnapshotId ? ` ${t("account.safetySnapshotSaved")}` : "");
+      }) + restoreResultDetails(counts, result.safetySnapshotId);
       setAccountMessage(message);
       setStatus(message);
       return;

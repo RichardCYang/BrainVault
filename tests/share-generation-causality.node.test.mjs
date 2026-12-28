@@ -84,7 +84,7 @@ test("new and restored shares receive fresh generations, and clients send the di
   );
   assert.match(
     transferSource,
-    /\[share\.pageId, share\.userId, share\.permission, userId, createId\("share"\), share\.createdAt\]/
+    /\[share\.pageId, share\.userId, share\.permission, share\.sharedBy, createId\("share"\), share\.createdAt\]/
   );
 
   assert.match(appSource, /remove\.dataset\.generation = share\.generation \?\? ""/);

@@ -63,14 +63,29 @@ export async function rebuildOwnerPageCollectionMemberships(client: DbClient, ow
      ORDER BY created_at ASC, id ASC`,
     [ownerId]
   );
-  const rowById = new Map(rows.map((row) => [row.id, row]));
-  assertHierarchyDepth(new Map(rows.map((row) => [row.id, row.parent_page_id])), maxPageHierarchyDepth, "PAGE");
+  const resolved = resolvePageCollectionMemberships(rows);
   await client.execute(
     `DELETE pcm FROM page_collection_memberships pcm
      INNER JOIN pages p ON p.id = pcm.page_id
      WHERE p.owner_id = ?`,
     [ownerId]
   );
+  for (const row of rows) {
+    const collectionId = resolved.get(row.id);
+    if (!collectionId) continue;
+    await client.execute(
+      "INSERT INTO page_collection_memberships (page_id, collection_id) VALUES (?, ?)",
+      [row.id, collectionId]
+    );
+  }
+}
+
+// Restore planning and SQL materialization must agree on the destination scope.
+export function resolvePageCollectionMemberships(
+  rows: readonly { id: string; parent_page_id: string | null; is_collection: number | boolean }[]
+) {
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  assertHierarchyDepth(new Map(rows.map((row) => [row.id, row.parent_page_id])), maxPageHierarchyDepth, "PAGE");
   const resolved = new Map<string, string | null>();
   for (const row of rows) {
     const path: string[] = [];
@@ -89,10 +104,6 @@ export async function rebuildOwnerPageCollectionMemberships(client: DbClient, ow
       current = current.parent_page_id ? rowById.get(current.parent_page_id) : undefined;
     }
     for (const id of path) resolved.set(id, collectionId);
-    if (!collectionId) continue;
-    await client.execute(
-      "INSERT INTO page_collection_memberships (page_id, collection_id) VALUES (?, ?)",
-      [row.id, collectionId]
-    );
   }
+  return resolved;
 }

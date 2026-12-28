@@ -140,8 +140,9 @@ function buildWorkspaceDiffIndex(manifest: BrainVaultBackup): WorkspaceDiffIndex
 
   const collectionShares = new Map<string, Set<string>>();
   for (const share of manifest.data.collectionShares ?? []) {
+    const issuer = share.shared_by_user_id ? `${share.shared_by_username} (${share.shared_by_user_id}) → ` : "";
     addGrant(collectionShares, share.collection_id,
-      `${share.shared_username} (${share.permission}) · ${share.shared_user_id} · ${share.created_at} → ${share.updated_at ?? share.created_at}`);
+      `${issuer}${share.shared_username} (${share.permission}) · ${share.shared_user_id} · ${share.created_at} → ${share.updated_at ?? share.created_at}`);
   }
   const customIconPublications = new Map<string, Set<string>>();
   for (const publication of manifest.customIconPublications ?? []) {
@@ -218,6 +219,8 @@ function sharingStateForPage(shares: NonNullable<BrainVaultBackup["data"]["pageS
     .map((share) => stableJson({
       sharedUserId: share.shared_user_id ?? null,
       username: share.shared_username,
+      sharedByUserId: share.shared_by_user_id ?? null,
+      sharedByUsername: share.shared_by_username ?? null,
       permission: share.permission,
       createdAt: share.created_at
     }))
