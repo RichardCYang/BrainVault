@@ -8,6 +8,14 @@ Standard and QR registration, direct sign-in, MFA and step-up verification accep
 2. **After upgrading**, sign in with your password and TOTP, register a new passkey in account security, test it and remove inactive keys. Password and TOTP policies remain unchanged.
 3. Legacy passkeys stay on file and cannot be converted automatically. Accounts with only inactive keys and no TOTP remain locked. After independent identity verification, an operator can run `npm run password:reset -- <username>`. This resets the password, revokes existing sessions and removes all passkeys and TOTP for that account.
 
+### QR registration with 1Password for Android
+
+Use [Android 14 or later](https://support.1password.com/android-autofill/) and [1Password 8.12.44 or later](https://releases.1password.com/android/stable/8.12.44/). Keep both devices nearby with Bluetooth on. In BrainVault security settings on the computer, choose **Phone or tablet by QR code**, select **Add passkey** and scan the browser's QR code with the phone's camera. This mode skips PRF evaluation during registration.
+
+If saving fails, close the browser prompt and expand **Show a QR code to register directly on the phone**. This code contains only the HTTPS link to security settings. Open it in Chrome on the phone, sign in to the same account and choose **Automatic / this device** to register in 1Password. Adding a passkey signs you out on other devices, including the computer.
+
+When using the browser's QR code, a successful `POST /api/auth/mfa/passkeys/options` without a subsequent `POST /api/auth/mfa/passkeys` in the desktop browser's Network panel means the flow stopped before server verification. Keep request bodies, cookies and QR codes out of bug reports.
+
 ## Passwordless passkey login
 
 The sign-in screen can authenticate directly with a discoverable WebAuthn credential, without first accepting an ID or password. The anonymous options route returns an empty `allowCredentials` list and requires user verification. Its one-time challenge is stored only by hash, bound to a separate `HttpOnly`, `SameSite=Strict` ceremony cookie, expired after five minutes, and atomically consumed before the full assertion is parsed so a malformed attempt cannot be corrected and replayed.

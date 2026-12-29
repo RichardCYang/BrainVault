@@ -1321,6 +1321,24 @@ mfaRouter.delete(
   }
 );
 
+// This QR code is a bookmark. The phone starts its own authenticated
+// registration, with no account, session or challenge carried over from the PC.
+mfaRouter.get("/passkeys/phone-setup.png", requireAuth, async (_req, res, next) => {
+  try {
+    const origin = env.PUBLIC_ORIGIN;
+    if (!origin.startsWith("https://") || !webAuthnConfig.origins.includes(origin)) {
+      res.sendStatus(404);
+      return;
+    }
+    const png = await QRCode.toBuffer(`${origin}/#passkey-setup`, {
+      type: "png", width: 256, margin: 4, errorCorrectionLevel: "M"
+    });
+    res.type("png").send(png);
+  } catch (error) {
+    next(error);
+  }
+});
+
 mfaRouter.post(
   "/passkeys/options",
   requireAuth,

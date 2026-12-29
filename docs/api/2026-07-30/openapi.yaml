@@ -1427,6 +1427,22 @@ paths:
       responses:
         '200':
           description: TOTP disabled
+  /api/auth/mfa/passkeys/phone-setup.png:
+    get:
+      summary: Open passkey settings on a phone using a QR code
+      description: Encodes only the configured HTTPS site and the passkey settings fragment. The phone must authenticate independently.
+      responses:
+        '200':
+          description: QR code with no account, session or challenge data
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+        '404':
+          description: No configured HTTPS WebAuthn origin for the public site
   /api/auth/mfa/passkeys/options:
     post:
       summary: Begin ML-DSA-only passkey registration after current-password verification

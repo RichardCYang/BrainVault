@@ -8,6 +8,14 @@
 2. **배포 후** 비밀번호와 TOTP로 로그인하고 계정 보안 설정에서 새 패스키를 등록하세요. 새 키로 로그인한 뒤 비활성 키를 삭제하세요. 비밀번호와 TOTP 정책은 그대로 유지됩니다.
 3. 기존 패스키는 자동 변환되거나 삭제되지 않습니다. 비활성 키만 있고 TOTP가 없으면 로그인이 차단됩니다. 이 경우 운영자가 별도로 본인 확인 후 `npm run password:reset -- <username>`으로 복구할 수 있습니다. 이 명령은 비밀번호를 재설정하고 기존 세션을 해지하며 계정의 모든 패스키와 TOTP를 삭제합니다.
 
+### Android용 1Password에 QR로 등록하기
+
+[Android 14 이상](https://support.1password.com/android-autofill/)과 [1Password 8.12.44 이상](https://releases.1password.com/android/stable/8.12.44/)이 필요합니다. 두 기기에서 Bluetooth를 켜고 가까이 두세요. PC의 BrainVault 보안 설정에서 **휴대폰·태블릿 QR 등록**을 선택하고 **패스키 추가**를 누르세요. 휴대폰 카메라로 브라우저에 표시된 QR 코드를 스캔하세요. 이 방식은 등록 중에 PRF 계산을 요청하지 않습니다.
+
+1Password에서 저장에 실패하면 PC의 등록 창을 닫고 **휴대폰에서 직접 등록할 QR 코드 보기**를 펼치세요. 이 QR에는 HTTPS 사이트의 보안 설정 주소만 들어 있습니다. 휴대폰의 Chrome에서 링크를 열고 같은 계정으로 로그인한 뒤 **자동 선택 / 현재 기기**로 1Password에 등록하세요. 패스키를 추가하면 PC를 포함한 다른 기기에서 로그아웃됩니다.
+
+브라우저의 QR로 시도할 때 PC의 네트워크 탭에서 `POST /api/auth/mfa/passkeys/options`가 성공한 뒤 `POST /api/auth/mfa/passkeys` 요청이 없다면 서버 검증 전에 중단된 것입니다. 문제를 공유할 때는 요청 본문, 쿠키, QR 코드를 제외하세요.
+
 ## 비밀번호 없는 passkey 로그인
 
 로그인 화면은 ID나 비밀번호를 먼저 입력받지 않고 검색 가능한(discoverable) WebAuthn 자격 증명으로 직접 인증할 수 있습니다. 익명 options 경로는 빈 `allowCredentials` 목록을 반환하고 사용자 검증을 요구합니다. 일회용 챌린지는 해시로만 저장되고 별도의 `HttpOnly`, `SameSite=Strict` ceremony 쿠키에 바인딩되며, 5분 후 만료됩니다. 또한 전체 assertion을 파싱하기 전에 원자적으로 소비되므로 잘못된 시도를 수정해서 재생할 수 없습니다.

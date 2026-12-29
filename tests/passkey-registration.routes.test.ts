@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { SettingsService } from "@simplewebauthn/server";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
+import QRCode from "qrcode";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { hashPassword, signAuthToken } from "../src/lib/auth.js";
+import { webAuthnConfig } from "../src/lib/mfa.js";
 import { authSessionCookieName } from "../src/lib/session-cookie.js";
 import { createPasskeyFixture } from "./helpers/passkey.js";
 
@@ -67,6 +70,30 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("only offers a phone setup link for an authenticated HTTPS WebAuthn site", async () => {
+  const path = base + "/phone-setup.png";
+  await request(createApp()).get(path).expect(401);
+  await request(createApp()).get(path).set("Cookie", cookie).expect(404);
+  const site = "https://notes.example.com";
+  const previousOrigin = env.PUBLIC_ORIGIN;
+  const previousOrigins = webAuthnConfig.origins;
+  try {
+    env.PUBLIC_ORIGIN = site;
+    await request(createApp()).get(path).set("Cookie", cookie).expect(404);
+    webAuthnConfig.origins = [site];
+    const result = await request(createApp()).get(path).set("Cookie", cookie)
+      .expect("Content-Type", /image\/png/).expect("Cache-Control", /no-store/).expect(200);
+    const expected = await QRCode.toBuffer(site + "/#passkey-setup", {
+      type: "png", width: 256, margin: 4, errorCorrectionLevel: "M"
+    });
+    expect(result.body.equals(expected)).toBe(true);
+    expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO webauthn_challenges"), expect.anything());
+  } finally {
+    env.PUBLIC_ORIGIN = previousOrigin;
+    webAuthnConfig.origins = previousOrigins;
+  }
+});
+
 it("does not begin registration or direct login without ML-DSA runtime support", async () => {
   vi.spyOn(SettingsService, "runtimeSupportsPQC").mockReturnValue(false);
   await post(base + "/options").send({ currentPassword, name: "Key" }).expect(503);
@@ -102,10 +129,28 @@ describe.skipIf(!SettingsService.runtimeSupportsPQC())("ML-DSA registration", ()
   it.each(["automatic", "remote"])("offers only ML-DSA for %s and saves an AKP credential", async registrationTarget => {
     const { body } = await post(base + "/options").send({ currentPassword, name: "Key", registrationTarget }).expect(200);
     expect(body.options.pubKeyCredParams.map((p: { alg: number }) => p.alg)).toEqual([-50, -49, -48]);
-    if (registrationTarget === "remote") expect(body.options.hints).toContain("hybrid");
     const response = registration(body.options.challenge, createPasskeyFixture("ml-dsa-65").publicKey);
+    if (registrationTarget === "remote") {
+      expect(body.options).toMatchObject({
+        hints: ["hybrid"], timeout: 240_000, attestation: "none",
+        authenticatorSelection: {
+          authenticatorAttachment: "cross-platform", residentKey: "required", userVerification: "required"
+        }
+      });
+      Object.assign(response, { authenticatorAttachment: "cross-platform", clientExtensionResults: { credProps: { rk: true } } });
+      Object.assign(response.response, { transports: ["hybrid"] });
+    }
     const result = await post(base).send({ challengeToken: body.challengeToken, response }).expect(201);
     expect(result.body.passkey.algorithm).toBe("ML-DSA-65");
+  });
+
+  it("rejects a hybrid response when the reported ML-DSA algorithm differs from the attested key", async () => {
+    const { body } = await post(base + "/options").send({ currentPassword, name: "Key", registrationTarget: "remote" }).expect(200);
+    const response = registration(body.options.challenge, createPasskeyFixture("ml-dsa-65").publicKey);
+    Object.assign(response.response, { publicKeyAlgorithm: -48, transports: ["hybrid"] });
+    const result = await post(base).send({ challengeToken: body.challengeToken, response }).expect(400);
+    expect(result.body.error.code).toBe("PASSKEY_REGISTRATION_FAILED");
+    expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO user_passkeys"), expect.anything());
   });
 
   it.each([

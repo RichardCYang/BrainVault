@@ -8,6 +8,14 @@
 2. **更新後**にパスワードとTOTPでログインし、アカウントのセキュリティ設定で新しいパスキーを登録してください。ログインを確認してから無効なキーを削除します。パスワードとTOTPのポリシーは変わりません。
 3. 従来のキーは自動で変換も削除もされません。無効なキーしかなくTOTPも未設定の場合、ログインはブロックされます。管理者は別の手段で本人確認を行った後、`npm run password:reset -- <username>`で復旧できます。この操作はパスワードを再設定し、既存セッションを失効させ、対象アカウントの全パスキーとTOTPを削除します。
 
+### Android版1PasswordでのQR登録
+
+[Android 14以降](https://support.1password.com/android-autofill/)と[1Password 8.12.44以降](https://releases.1password.com/android/stable/8.12.44/)が必要です。両方の端末でBluetoothを有効にして近くに置きます。PCのBrainVaultのセキュリティ設定でQR登録を選び、ブラウザーに表示されたQRコードをスマートフォンのカメラで読み取ります。この方法では登録時にPRFの計算を要求しません。
+
+保存できない場合は、PCの登録画面を閉じて**スマートフォンで直接登録するためのQRコードを表示**を開きます。このQRコードにはセキュリティ設定へのHTTPSリンクだけが含まれます。スマートフォンのChromeでリンクを開き、同じアカウントでログインして**自動 / このデバイス**で1Passwordに登録してください。登録するとPCを含むほかの端末からログアウトされます。
+
+ブラウザーのQRコードを使用した際、PCのネットワークパネルで `POST /api/auth/mfa/passkeys/options` が成功した後に `POST /api/auth/mfa/passkeys` が送信されていない場合、サーバーの検証前に処理が止まっています。不具合報告にはリクエスト本文、Cookie、QRコードを含めないでください。
+
 ## パスワードなしpasskeyログイン
 
 サインイン画面はIDやパスワードを先に受け取らず、discoverable WebAuthn資格情報で直接認証できます。匿名optionsルートは空の`allowCredentials`一覧を返し、user verificationを要求します。そのワンタイムチャレンジはハッシュだけで保存され、別個の`HttpOnly`、`SameSite=Strict` ceremony Cookieにバインドされ、5分後に期限切れとなります。また完全なassertionを解析する前に原子的に消費されるため、不正な試行を修正してreplayすることはできません。

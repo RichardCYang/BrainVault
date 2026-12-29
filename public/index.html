@@ -1193,6 +1193,16 @@
                   <div id="account-passkey-registration-message" class="account-settings-message hidden" role="status" aria-live="polite"></div>
                   <div id="account-passkey-registration-help" class="field-help" data-i18n="mfa.passkeyRegistrationAutomaticHint">Use the normal browser chooser, or select QR registration to explicitly request a nearby phone or tablet.</div>
                   <div id="account-passkey-support" class="field-help"></div>
+                  <details id="account-passkey-phone-setup" class="passkey-phone-setup hidden">
+                    <summary data-i18n="mfa.passkeyPhoneSetup">Show a QR code to register directly on the phone</summary>
+                    <div class="passkey-phone-setup-content">
+                      <img id="account-passkey-phone-qr" width="192" height="192" alt="" />
+                      <div>
+                        <p data-i18n="mfa.passkeyPhoneHelp">Scan this link with your camera. Sign in to the same account on your phone and choose “Automatic / this device”. Adding a passkey signs you out on other devices.</p>
+                        <code id="account-passkey-phone-url" dir="ltr"></code>
+                      </div>
+                    </div>
+                  </details>
                   <div id="account-passkey-list" class="passkey-list" aria-live="polite"></div>
                 </article>
                 </section>

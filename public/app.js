@@ -1454,6 +1454,9 @@ const elements = {
   accountPasskeyRegistrationMessage: $("#account-passkey-registration-message"),
   accountPasskeyRegister: $("#account-passkey-register"),
   accountPasskeySupport: $("#account-passkey-support"),
+  accountPasskeyPhoneSetup: $("#account-passkey-phone-setup"),
+  accountPasskeyPhoneQr: $("#account-passkey-phone-qr"),
+  accountPasskeyPhoneUrl: $("#account-passkey-phone-url"),
   accountPasskeyList: $("#account-passkey-list"),
   authPanel: $("#auth-panel"),
   authHeader: $("#auth-panel .auth-header"),
@@ -2549,6 +2552,9 @@ async function refreshPasskeyRegistrationSupport() {
   );
 
   const setupError = passkeySetupError();
+  const offerPhoneSetup = target === "remote" && !setupError && window.location.protocol === "https:";
+  elements.accountPasskeyPhoneSetup.classList.toggle("hidden", !offerPhoneSetup);
+  if (!offerPhoneSetup) elements.accountPasskeyPhoneSetup.open = false;
   if (setupError || !isWebAuthnSupported()) {
     elements.accountPasskeySupport.textContent = setupError || t("mfa.passkeyUnsupported");
     return;
@@ -2591,17 +2597,22 @@ function arrayBufferToBase64Url(value) {
   return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function prepareRegistrationOptions(options) {
+function prepareRegistrationOptions(options, registrationTarget) {
+  const extensions = { ...options.extensions };
+  if (registrationTarget === "remote") {
+    // Hybrid registration doesn't need a PRF result. Avoid asking the phone
+    // to evaluate one during creation. Encrypted collections use get() later.
+    delete extensions.prf;
+  } else {
+    // An empty PRF request can fail before the Firefox chooser on Windows
+    // (Mozilla bug 2106402). Use a disposable input for local registration.
+    extensions.prf = { eval: { first: crypto.getRandomValues(new Uint8Array(32)) } };
+  }
   return {
     ...options,
     challenge: base64UrlToArrayBuffer(options.challenge),
     user: { ...options.user, id: base64UrlToArrayBuffer(options.user.id) },
-    // Firefox on Windows can reject an empty PRF request before showing the
-    // chooser (Mozilla bug 2106402). Request PRF with a disposable input.
-    extensions: {
-      ...options.extensions,
-      prf: { eval: { first: crypto.getRandomValues(new Uint8Array(32)) } }
-    },
+    extensions,
     excludeCredentials: (options.excludeCredentials ?? []).map((credential) => ({
       ...credential,
       id: base64UrlToArrayBuffer(credential.id)
@@ -2637,16 +2648,14 @@ function serializeRegistrationCredential(credential) {
     }
   };
   if (credential.authenticatorAttachment) serialized.authenticatorAttachment = credential.authenticatorAttachment;
-  if (typeof response.getAuthenticatorData === "function") {
-    const authenticatorData = response.getAuthenticatorData();
-    if (authenticatorData) serialized.response.authenticatorData = arrayBufferToBase64Url(authenticatorData);
-  }
-  if (typeof response.getPublicKey === "function") {
-    const publicKey = response.getPublicKey();
-    if (publicKey) serialized.response.publicKey = arrayBufferToBase64Url(publicKey);
-  }
+  // The server verifies the key and authenticator data from attestationObject.
+  // Firefox can fail to decode ML-DSA in its optional accessors (bug 2064183).
   if (typeof response.getPublicKeyAlgorithm === "function") {
-    serialized.response.publicKeyAlgorithm = response.getPublicKeyAlgorithm();
+    try {
+      serialized.response.publicKeyAlgorithm = response.getPublicKeyAlgorithm();
+    } catch {
+      // Only include the redundant algorithm check when the browser can supply it.
+    }
   }
   return serialized;
 }
@@ -2669,11 +2678,12 @@ function serializeAuthenticationCredential(credential, clientExtensionResults = 
   return serialized;
 }
 
-async function createWebAuthnCredential(options, { trigger = null } = {}) {
+async function createWebAuthnCredential(options, { trigger = null, registrationTarget = "automatic" } = {}) {
   if (!isWebAuthnSupported()) throw new Error(t("mfa.passkeyUnsupported"));
   assertWebAuthnForeground(trigger);
-  const credential = await navigator.credentials.create({ publicKey: prepareRegistrationOptions(options) });
-  if (!credential) throw new Error(t("mfa.passkeyOperationCancelled"));
+  const publicKey = prepareRegistrationOptions(options, registrationTarget);
+  const credential = await navigator.credentials.create({ publicKey });
+  if (!credential) throw new DOMException("Passkey registration cancelled", "AbortError");
   return serializeRegistrationCredential(credential);
 }
 
@@ -2750,16 +2760,16 @@ function normalizeWebAuthnError(error) {
 }
 
 function normalizePasskeyRegistrationError(error, registrationTarget) {
-  if (error?.name === "UnknownError") {
-    return new Error(t("errors.PASSKEY_REGISTRATION_FAILED"));
-  }
   if (registrationTarget === "remote") {
     if (error?.name === "NotAllowedError" || error?.name === "AbortError") {
       return new Error(t("mfa.passkeyRemoteOperationCancelled"));
     }
-    if (error?.name === "NotSupportedError") {
-      return new Error(t("mfa.passkeyRemoteUnsupported"));
+    if (error?.name === "NotSupportedError" || error?.name === "UnknownError") {
+      return new Error(t("mfa.passkeyRemoteUnsupported", { method: t("mfa.passkeyRegistrationAutomatic") }));
     }
+  }
+  if (error?.name === "UnknownError") {
+    return new Error(t("errors.PASSKEY_REGISTRATION_FAILED"));
   }
   return normalizeWebAuthnError(error);
 }
@@ -23188,6 +23198,19 @@ async function restoreWorkspaceLocationFromHash(options = {}) {
 
 async function restoreWorkspaceLocationFromHashUnchecked({ fallbackToHome = false } = {}) {
   if (!state.authenticated || !state.user) return false;
+  // Opening the link only navigates to settings. The phone's own account,
+  // password confirmation and any second factor govern the registration.
+  if (window.location.hash === "#passkey-setup") {
+    const scope = captureAuthenticatedSessionScope();
+    if (fallbackToHome) await showHome({ skipFlush: true });
+    if (!isCurrentAuthenticatedSessionScope(scope)) return false;
+    syncWorkspaceLocation({ replace: true });
+    if (!state.accountSettingsOpen) {
+      state.activeSecurityPanel = "settings";
+      openAccountSettings("security");
+    }
+    return true;
+  }
   const destination = parseWorkspaceLocation(window.location.hash);
 
   if (!destination || destination.view === "home") {
@@ -24587,7 +24610,9 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
       body: { currentPassword, name, registrationTarget, ...(stepUpToken ? { stepUpToken } : {}) }
     });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
-    const response = await createWebAuthnCredential(optionsData.options, { trigger: elements.accountPasskeyRegister });
+    const response = await createWebAuthnCredential(optionsData.options, {
+      trigger: elements.accountPasskeyRegister, registrationTarget
+    });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
     await api("/api/auth/mfa/passkeys", {
       method: "POST",
@@ -24613,10 +24638,24 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
   }
 });
 
-elements.accountPasskeyRegisterForm.addEventListener("reset", () => setPasskeyRegistrationMessage());
+elements.accountPasskeyRegisterForm.addEventListener("reset", () => {
+  setPasskeyRegistrationMessage();
+  elements.accountPasskeyPhoneSetup.open = false;
+  elements.accountPasskeyPhoneSetup.classList.add("hidden");
+});
 elements.accountPasskeyRegisterForm.addEventListener("input", () => setPasskeyRegistrationMessage());
 elements.accountPasskeyRegistrationTarget.addEventListener("change", () => {
   void refreshPasskeyRegistrationSupport();
+});
+elements.accountPasskeyPhoneSetup.addEventListener("toggle", () => {
+  if (!elements.accountPasskeyPhoneSetup.open) return;
+  elements.accountPasskeyPhoneUrl.textContent = `${window.location.origin}/#passkey-setup`;
+  elements.accountPasskeyPhoneQr.classList.remove("hidden");
+  elements.accountPasskeyPhoneQr.src = "/api/auth/mfa/passkeys/phone-setup.png";
+});
+elements.accountPasskeyPhoneQr.addEventListener("error", () => {
+  // Keep the address usable if the image cannot be fetched.
+  elements.accountPasskeyPhoneQr.classList.add("hidden");
 });
 
 elements.mfaLoginTotpForm.addEventListener("submit", async (event) => {
@@ -24710,7 +24749,7 @@ elements.authSwitchLink.addEventListener("click", (event) => {
 window.addEventListener("hashchange", () => {
   if (state.authenticated && state.user) {
     const destination = parseWorkspaceLocation(window.location.hash);
-    if (!destination) {
+    if (!destination && window.location.hash !== "#passkey-setup") {
       syncWorkspaceLocation({ replace: true });
       return;
     }
