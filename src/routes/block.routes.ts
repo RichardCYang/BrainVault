@@ -14,6 +14,7 @@ import { reserveBackupResourceIds } from "../lib/backup-resource-owners.js";
 import { createId } from "../lib/id.js";
 import { env } from "../config/env.js";
 import { assertBlockParentChangesDepth, assertHierarchyDepth, maxBlockHierarchyDepth } from "../utils/hierarchy.js";
+import { createAttachmentMetadata } from "../lib/attachment-metadata-integrity.js";
 import {
   attachmentFileExists,
   attachmentTempDir,
@@ -30,8 +31,7 @@ import {
   removeAttachmentPath,
   withUserAttachmentLock,
   assertAttachmentStorageLimit,
-  sanitizeAttachmentDownloadFilename,
-  type AttachmentMetadata
+  sanitizeAttachmentDownloadFilename
 } from "../lib/attachments.js";
 import { renderBlockHtml } from "../lib/markdown.js";
 import { createMutationRequestHash, isMatchingMutationReplay } from "../lib/mutation.js";
@@ -1026,14 +1026,8 @@ blockRouter.post(
         inspectAttachmentUpload(file.path, file.originalname, file.mimetype),
         createAttachmentFileHash(file.path)
       ]);
-      const originalName = inspectedUpload.originalName;
-      const metadata: AttachmentMetadata = {
-        attachment: {
-          originalName,
-          mimeType: inspectedUpload.mimeType,
-          size: file.size
-        }
-      };
+      const metadata = createAttachmentMetadata(inspectedUpload, file.size);
+      const { originalName } = metadata.attachment;
       const mutationHash = body.mutationId
         ? createMutationRequestHash({
             kind: "ATTACHMENT",
@@ -1042,9 +1036,7 @@ blockRouter.post(
             sortOrder: body.sortOrder,
             basePageContentVersion: body.basePageContentVersion,
             file: {
-              originalName,
-              mimeType: inspectedUpload.mimeType,
-              size: file.size,
+              ...metadata.attachment,
               sha256: fileHash
             }
           })

@@ -23,7 +23,7 @@ import { db, transaction, type DbClient } from "../lib/db.js";
 import { disconnectUserCollaborators } from "../lib/collaboration-server.js";
 import { normalizeAuthVersion, verifyPassword } from "../lib/auth.js";
 import { ApiError } from "../lib/http.js";
-import { assertCurrentAuthSession, createAuthSession } from "../lib/auth-sessions.js";
+import { assertCurrentAuthSession, createAuthSession, type AuthSessionScope } from "../lib/auth-sessions.js";
 import { clearMfaCeremonyBinding, readMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress, recordLoginAttempt, type LoginAttemptOutcome } from "../lib/login-history.js";
@@ -111,7 +111,7 @@ const mfaStepUpActionSchema = z.enum([
   "encrypted-collection-open",
   "encrypted-collection-delete"
 ]);
-type MfaStepUpAction = z.infer<typeof mfaStepUpActionSchema>;
+export type MfaStepUpAction = z.infer<typeof mfaStepUpActionSchema>;
 const mfaStepUpResourceSchema = z.string().trim().min(1).max(128).optional();
 const mfaStepUpScopeShape = {
   action: mfaStepUpActionSchema,
@@ -551,13 +551,15 @@ export async function hasExistingMfaFactor(client: DbClient, userId: string) {
   return factors.totp || factors.passkey;
 }
 
-export async function consumeMfaStepUpIfRequired(
+// Preflight only. The mutation must still lock and consume the proof in its transaction.
+export async function readMfaStepUpIfRequired(
   client: DbClient,
   userId: string,
-  authScope: { authVersion: number; sessionId: string },
+  authScope: AuthSessionScope,
   stepUpToken: string | undefined,
   action: MfaStepUpAction,
-  resourceId: string | null = null
+  resourceId: string | null = null,
+  lock = false
 ) {
   if (!(await hasExistingMfaFactor(client, userId))) return;
   if (!stepUpToken) {
@@ -570,13 +572,25 @@ export async function consumeMfaStepUpIfRequired(
      FROM mfa_step_up_sessions
      WHERE token_hash = ? AND user_id = ? AND session_id = ? AND auth_version = ?
        AND action = ? AND resource_id <=> ?
-       AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP(3)
-     FOR UPDATE`,
+       AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP(3)${lock ? " FOR UPDATE" : ""}`,
     [tokenHash, userId, authScope.sessionId, authScope.authVersion, action, resourceId]
   );
   if (!row) {
     throw new ApiError(403, "MFA_STEP_UP_EXPIRED", "The two-step verification confirmation expired; verify again");
   }
+  return tokenHash;
+}
+
+export async function consumeMfaStepUpIfRequired(
+  client: DbClient,
+  userId: string,
+  authScope: AuthSessionScope,
+  stepUpToken: string | undefined,
+  action: MfaStepUpAction,
+  resourceId: string | null = null
+) {
+  const tokenHash = await readMfaStepUpIfRequired(client, userId, authScope, stepUpToken, action, resourceId, true);
+  if (tokenHash === undefined) return;
 
   const consumed = await client.execute<{ affectedRows: number }>(
     `UPDATE mfa_step_up_sessions SET used_at = CURRENT_TIMESTAMP(3)

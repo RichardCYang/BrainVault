@@ -39,6 +39,7 @@ const page = {
   created_at: owner.created_at, updated_at: owner.updated_at
 };
 const collection = { ...page, id: "pag_share_collection", is_collection: 1, parent_page_id: null };
+const tag = { id: "tag_workspace", name: "project", created_at: "2026-06-01T00:00:00.000Z" };
 const privateParent = { ...page, id: "pag_owner_private", parent_page_id: null };
 const archivedParent = { ...privateParent, id: "pag_owner_archived", is_archived: 1 };
 const inScopeArchivedParent = { ...page, id: "pag_shared_archived", is_archived: 1 };
@@ -68,6 +69,8 @@ beforeEach(() => {
     if (sql.includes("AS cursor_created_at")) {
       return [page, collection].map((target) => ({ ...target, cursor_created_at: target.created_at }));
     }
+    if (sql.includes("FROM tags t")) return [tag];
+    if (sql.includes("FROM page_tags pt")) return [{ page_id: page.id, ...tag }];
     if (sql.includes("SELECT pcm.page_id, pcm.collection_id")) {
       return [page, collection].map((target) => ({ page_id: target.id,
         collection_id: collection.id, collection_permission: permissions.get(String(params[0])) ?? null }));
@@ -84,6 +87,7 @@ beforeEach(() => {
     return [];
   });
   database.queryOne.mockReset().mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("SELECT * FROM tags WHERE owner_id = ? AND name = ?")) return tag;
     if (sql.includes("p.is_collection") && sql.includes("cs.permission AS collection_permission")) {
       const permission = permissions.get(String(params[0]));
       return { owner_id: owner.id, attachment_generation: 1, is_collection: 1,
@@ -127,6 +131,33 @@ beforeEach(() => {
       };
     }
     return undefined;
+  });
+});
+
+describe("Page tag visibility", () => {
+  it("limits a delegated administrator's tag edits to the shared labels", async () => {
+    const app = createApp();
+    const body = { tags: [tag.name], expectedVersion: page.edit_version };
+    const updated = await request(app).patch(`/api/pages/${page.id}`)
+      .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN).send(body).expect(200);
+    expect(updated.body.page.tags).toEqual([{ name: tag.name }]);
+    expect(database.execute).toHaveBeenCalledWith(expect.stringContaining("INSERT IGNORE INTO page_tags"), [page.id, tag.id]);
+    const replaced = await request(app).put(`/api/pages/${page.id}/tags`)
+      .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN).send(body).expect(200);
+    expect(replaced.body.tags).toEqual([tag.name]);
+  });
+
+  it.each([owner, admin, writer, reader, editor])("returns only the permitted fields to $username", async (actor) => {
+    const expected = actor === owner
+      ? [{ id: tag.id, name: tag.name, createdAt: tag.created_at }]
+      : [{ name: tag.name }];
+    const app = createApp();
+    const detail = await request(app).get(`/api/pages/${page.id}`).set("Cookie", cookieFor(actor)).expect(200);
+    expect(detail.body.page.tags).toEqual(expected);
+    for (const compact of [true, false]) {
+      const list = await request(app).get(`/api/pages?compact=${compact}`).set("Cookie", cookieFor(actor)).expect(200);
+      expect(list.body.pages.find((item: { id: string }) => item.id === page.id).tags).toEqual(expected);
+    }
   });
 });
 

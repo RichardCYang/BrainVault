@@ -184,6 +184,13 @@ test("F-05 & F-06: encrypted collection write grants enforce 2h max lifetime, DE
   const initial = writeGrant("usr_1", "col_1", scope, nowMs, nowMs).toString("base64url");
   assert.deepEqual(assertWriteGrant(initial, "usr_1", "col_1", scope), { unlockedAtMs: 1_700_000_000_000 });
 
+  nowMs += 30 * 60_000 + 1;
+  assert.throws(
+    () => assertWriteGrant(initial, "usr_1", "col_1", scope),
+    (err) => err instanceof ApiError && err.statusCode === 403 && err.code === "ENCRYPTED_COLLECTION_GRANT_REQUIRED"
+  );
+  nowMs = 1_700_000_000_000;
+
   // Refreshing every 25 minutes succeeds while under the 2-hour cap, then fails past 2 hours.
   let currentGrant = initial;
   for (let step = 1; step <= 4; step += 1) {

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { SettingsService } from "@simplewebauthn/server";
 import bcrypt from "bcryptjs";
 import request from "supertest";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { env } from "../src/config/env.js";
 import { signAuthToken } from "../src/lib/auth.js";
@@ -52,7 +52,7 @@ beforeEach(() => {
       throw error;
     }
   });
-  db.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+  db.queryOne.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
     if (sql.includes("FROM users WHERE id")) return { ...user, ...state };
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("AS passkey_count")) return { totp_enabled: 1, passkey_count: 1 };
@@ -70,6 +70,63 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("Password change with MFA", () => {
+  const send = (stepUpToken?: string) => request(app).post("/api/auth/password")
+    .set("Origin", "http://localhost:4000").set("Cookie", cookie)
+    .send({ currentPassword: password, newPassword: "different-password-456", stepUpToken });
+
+  it("rejects missing and expired password-change proofs before password work", async () => {
+    const compare = vi.spyOn(bcrypt, "compare");
+    const hash = vi.spyOn(bcrypt, "hash");
+    expect((await send().expect(403)).body.error.code).toBe("MFA_STEP_UP_REQUIRED");
+    state.used = true;
+    expect((await send(randomBytes(32).toString("base64url")).expect(403)).body.error.code)
+      .toBe("MFA_STEP_UP_EXPIRED");
+    expect(compare).not.toHaveBeenCalled();
+    expect(hash).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the password-change proof under lock after the read-only precheck", async () => {
+    transaction.mockImplementationOnce(async (run: (client: typeof db) => Promise<unknown>) => {
+      expect(state.used).toBe(false);
+      state.used = true;
+      return run(db);
+    });
+    const response = await send(randomBytes(32).toString("base64url")).expect(403);
+    expect(response.body.error.code).toBe("MFA_STEP_UP_EXPIRED");
+    const reads = db.queryOne.mock.calls.filter(([sql]) => sql.includes("FROM mfa_step_up_sessions"));
+    expect(reads).toHaveLength(2);
+    expect(reads[0][0]).not.toContain("FOR UPDATE");
+    expect(reads[1][0]).toContain("FOR UPDATE");
+    expect(reads[0][1]).toEqual(reads[1][1]);
+    expect(reads[0][1].slice(4)).toEqual(["password-change", null]);
+    expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("SET password_hash"), expect.anything());
+  });
+
+  it("consumes a current proof exactly once on a successful password change", async () => {
+    await send(randomBytes(32).toString("base64url")).expect(200);
+    const writes = db.execute.mock.calls.filter(([sql]) => sql.includes("UPDATE mfa_step_up_sessions"));
+    expect(writes).toHaveLength(1);
+    expect(state.used).toBe(true);
+  });
+});
+
+it.each([
+  ["put", "totp-ip-block-policy", { enabled: true, maxAttempts: 5 }, "totp-ip-policy", null],
+  ["delete", "totp-ip-blocks/192.0.2.1", {}, "totp-ip-unblock", "192.0.2.1"],
+  ["put", "country-login-policy", { mode: "OFF", countries: [] }, "country-policy", null]
+] as const)("checks the proof scope before verifying a password on %s /%s", async (method, path, fields, action, resource) => {
+  state.used = true;
+  const compare = vi.spyOn(bcrypt, "compare");
+  const response = await request(app)[method](`/api/auth/${path}`)
+    .set("Origin", "http://localhost:4000").set("Cookie", cookie)
+    .send({ ...fields, currentPassword: password, stepUpToken: randomBytes(32).toString("base64url") }).expect(403);
+  expect(response.body.error.code).toBe("MFA_STEP_UP_EXPIRED");
+  const read = db.queryOne.mock.calls.find(([sql]) => sql.includes("FROM mfa_step_up_sessions"));
+  expect(read?.[1].slice(4)).toEqual([action, resource]);
+  expect(compare).not.toHaveBeenCalled();
+});
 
 it.each(routes)("commits a rejected password and spends its proof on %s /%s", async (method, path, fields) => {
   const stepUpToken = randomBytes(32).toString("base64url");

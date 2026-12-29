@@ -53,7 +53,8 @@ import {
   createAuthSession,
   extendAuthSession,
   listActiveAuthSessions,
-  revokeAuthSession
+  revokeAuthSession,
+  type AuthSessionScope
 } from "../lib/auth-sessions.js";
 import {
   maxAvatarBytes,
@@ -87,8 +88,9 @@ import {
   consumeMfaStepUpIfRequired,
   createMfaLoginSession,
   getMfaMethods,
-  hasExistingMfaFactor,
-  mfaRouter
+  mfaRouter,
+  readMfaStepUpIfRequired,
+  type MfaStepUpAction
 } from "./mfa.routes.js";
 import { passkeyLoginRouter } from "./passkey-login.routes.js";
 
@@ -820,17 +822,14 @@ authRouter.get("/totp-ip-block-policy", requireAuth, async (req, res, next) => {
 async function precheckReauthenticationPassword(
   userId: string,
   currentPassword: string,
-  stepUpToken: string | undefined
+  authScope: AuthSessionScope,
+  stepUpToken: string | undefined,
+  action: MfaStepUpAction,
+  resourceId: string | null = null
 ) {
   const user = await db.queryOne<UserRow>("SELECT * FROM users WHERE id = ?", [userId]);
   if (!user) throw new ApiError(401, "UNAUTHENTICATED", "User no longer exists");
-  if ((await hasExistingMfaFactor(db, userId)) && !stepUpToken) {
-    throw new ApiError(
-      403,
-      "MFA_STEP_UP_REQUIRED",
-      "Verify an existing two-step verification method before making this security change"
-    );
-  }
+  await readMfaStepUpIfRequired(db, userId, authScope, stepUpToken, action, resourceId);
   const matches = await verifyPassword(currentPassword, user.password_hash);
   return { snapshotHash: user.password_hash, matches };
 }
@@ -847,7 +846,9 @@ authRouter.put(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, enabled, maxAttempts, stepUpToken } = req.body as z.infer<typeof totpIpBlockPolicySchema>;
-      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
+      const precheck = await precheckReauthenticationPassword(
+        currentUser.id, currentPassword, authScope, stepUpToken, "totp-ip-policy"
+      );
 
       const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
@@ -937,7 +938,9 @@ authRouter.delete(
       const expectedAuthVersion = authScope.authVersion;
       const { ipAddress } = req.params as z.infer<typeof totpIpBlockParamsSchema>;
       const { currentPassword, stepUpToken } = req.body as z.infer<typeof totpIpUnblockSchema>;
-      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
+      const precheck = await precheckReauthenticationPassword(
+        currentUser.id, currentPassword, authScope, stepUpToken, "totp-ip-unblock", ipAddress
+      );
 
       const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(currentUser.id, authScope, client);
@@ -1032,7 +1035,9 @@ authRouter.put(
           .filter((country): country is NonNullable<ReturnType<typeof normalizeIsoCountryCode>> => Boolean(country))
       )].sort();
       const sourceIp = getClientIpAddress(req);
-      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
+      const precheck = await precheckReauthenticationPassword(
+        currentUser.id, currentPassword, authScope, stepUpToken, "country-policy"
+      );
       const location = mode === "OFF"
         ? { ipAddress: sourceIp, countryCode: null, resolved: false }
         : await assertPolicyAllowsCurrentLocation(mode, countries, sourceIp);
@@ -1167,7 +1172,9 @@ authRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, newPassword, stepUpToken } = req.body as z.infer<typeof passwordSchema>;
-      const precheck = await precheckReauthenticationPassword(currentUser.id, currentPassword, stepUpToken);
+      const precheck = await precheckReauthenticationPassword(
+        currentUser.id, currentPassword, authScope, stepUpToken, "password-change"
+      );
       const sameAsCurrent = precheck.matches
         ? await verifyPassword(newPassword, precheck.snapshotHash)
         : false;

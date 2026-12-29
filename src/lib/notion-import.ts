@@ -1,5 +1,6 @@
 import path from "node:path";
 import { access, stat } from "node:fs/promises";
+import { createAttachmentMetadata } from "./attachment-metadata-integrity.js";
 import {
   assertAttachmentStorageLimit,
   createAttachmentFileHash,
@@ -132,9 +133,8 @@ export async function importNotionZip(
         stat(filePath)
       ]);
       actualTotalAssetBytes += BigInt(fileStat.size);
-      const block = makeBlock(asset.id, "ATTACHMENT", info.originalName, {
-        attachment: { ...info, size: fileStat.size }
-      });
+      const metadata = createAttachmentMetadata(info, fileStat.size);
+      const block = makeBlock(asset.id, "ATTACHMENT", metadata.attachment.originalName, metadata);
       addPageBlockUsage(usage, { ...block, htmlCache: block.html });
       stagedAssets.set(asset.id, filePath);
       blocks.push(block);

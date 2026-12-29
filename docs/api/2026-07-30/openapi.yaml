@@ -373,6 +373,10 @@ components:
       type: object
       required: [currentPassword, newPassword]
       properties:
+        stepUpToken:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: Required for accounts with MFA. Use a current password-change confirmation from this session.
         currentPassword:
           type: string
           maxLength: 128
@@ -1713,7 +1717,7 @@ paths:
             default: false
       responses:
         '200':
-          description: User pages
+          description: Each page tag includes name. Only the page owner receives id and createdAt. This also applies to compact lists.
           content:
             application/json:
               schema:
@@ -1740,7 +1744,7 @@ paths:
               $ref: '#/components/schemas/PageInput'
       responses:
         '201':
-          description: Created page or replay of the original successful creation
+          description: Created page or replay of the original successful creation. Delegated administrators receive only name for each tag.
         '409':
           description: The mutation ID was reused with a different request, or its original page was permanently deleted
   /api/pages/{pageId}:
@@ -1754,10 +1758,10 @@ paths:
             type: string
       responses:
         '200':
-          description: Page with blocks
+          description: Page with blocks. Shared viewers receive only name for each tag. Owners also receive id and createdAt.
     patch:
       summary: Update page metadata
-      description: Owner only. Requires the last observed page version; stale writes are rejected with 409. Once a page has editor grants, title/block content changes must use the collaboration session instead of direct REST mutation. Archived pages accept only a restore-only update with isArchived=false; other metadata or tag changes require restoring the page first.
+      description: Owners and delegated collection administrators can update tags within their scope. Requires the last observed page version. Stale writes are rejected with 409. Once a page has editor grants, title and block content changes must use the collaboration session. Archived pages accept only a restore-only update with isArchived=false. Other metadata or tag changes require restoring the page first.
       parameters:
         - in: path
           name: pageId
@@ -1772,7 +1776,7 @@ paths:
               $ref: '#/components/schemas/PageUpdateInput'
       responses:
         '200':
-          description: Updated page
+          description: Updated page. Only the owner receives id and createdAt alongside each tag name.
         '409':
           description: Page changed in another session, is archived for a non-restore mutation, or requires collaboration-aware title editing
     delete:

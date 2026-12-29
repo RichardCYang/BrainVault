@@ -98,7 +98,9 @@ const blockedAttachmentExtensions = new Set([
   "swf", "url", "vbs", "vbe", "wasm", "wsf", "wsh", "xhtml", "xml", "xsl", "xslt", "zsh"
 ]);
 
-const unsafeAttachmentFilenameFormatting = /[\u0000-\u001f\u007f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+// With the Unicode flag, the surrogate range only matches unpaired code units.
+const unsafeAttachmentFilenameFormatting = /[\u0000-\u001f\u007f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/gu;
+const maxAttachmentFilenameLength = 255;
 
 function fail(path: string, reason: string): never {
   throw new AttachmentMetadataIntegrityError(path, reason);
@@ -143,6 +145,10 @@ function parseExpectedSize(value: string | number | bigint) {
   return BigInt(value);
 }
 
+function truncateAttachmentFilename(value: string, limit = maxAttachmentFilenameLength) {
+  return value.slice(0, limit).replace(/[\ud800-\udbff]$/, "");
+}
+
 export function sanitizeAttachmentFilename(value: string) {
   const basename = String(value ?? "")
     .replaceAll("\\", "/")
@@ -154,11 +160,10 @@ export function sanitizeAttachmentFilename(value: string) {
 
   // A colon introduces an NTFS alternate data stream. Apply policy to the
   // canonical base filename so an ADS suffix cannot hide a blocked extension.
-  const canonicalBasename = basename?.split(":", 1)[0]?.replace(/[. ]+$/g, "").trim();
-  const safeName = !canonicalBasename || canonicalBasename === "." || canonicalBasename === ".."
-    ? "attachment"
-    : canonicalBasename;
-  return safeName.slice(0, 255);
+  const base = basename?.split(":", 1)[0] ?? "";
+  // Truncation can expose a new trailing dot or whitespace. Remove the whole
+  // run in one pass so subsequent reads and backup checks see the same name.
+  return truncateAttachmentFilename(base).replace(/[.\s]+$/u, "") || "attachment";
 }
 
 export function canonicalizeAttachmentMimeType(value: string) {
@@ -198,14 +203,13 @@ function isWindowsReservedAttachmentFilename(value: string) {
 }
 
 export function sanitizeAttachmentDownloadFilename(value: string) {
-  const filename = sanitizeAttachmentFilename(value);
+  let filename = sanitizeAttachmentFilename(value);
   if (isWindowsReservedAttachmentFilename(filename)) {
-    const prefix = "attachment-";
-    return `${prefix}${filename}`.slice(0, 255);
+    filename = sanitizeAttachmentFilename(`attachment-${filename}`);
   }
   if (!isBlockedAttachmentFilename(filename)) return filename;
   const suffix = ".download";
-  return `${filename.slice(0, 255 - suffix.length)}${suffix}`;
+  return truncateAttachmentFilename(filename, maxAttachmentFilenameLength - suffix.length) + suffix;
 }
 
 export function getAttachmentInfo(metadata: unknown): AttachmentInfo | null {
@@ -225,6 +229,15 @@ export function getAttachmentInfo(metadata: unknown): AttachmentInfo | null {
     ? attachment.size
     : 0;
   return { originalName, mimeType, size };
+}
+
+export function createAttachmentMetadata(
+  { originalName, mimeType }: Omit<AttachmentInfo, "size">,
+  size: number
+): AttachmentMetadata {
+  const metadata = { attachment: { originalName, mimeType, size } };
+  assertLosslessAttachmentMetadata(metadata, size);
+  return metadata;
 }
 
 export function assertLosslessAttachmentMetadata(

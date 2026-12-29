@@ -2,9 +2,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertLosslessAttachmentMetadata } from "../src/lib/attachment-metadata-integrity.js";
+import * as attachments from "../src/lib/attachments.js";
+import * as database from "../src/lib/db.js";
 import { renderBlockHtml } from "../src/lib/markdown.js";
 import { extractNotionAsset, planNotionImport } from "../src/lib/notion-archive.js";
+import { importNotionZip } from "../src/lib/notion-import.js";
 import { crc32, readZipDirectory } from "../src/lib/zip.js";
 
 const temporaryDirectories: string[] = [];
@@ -74,10 +78,44 @@ async function writeArchive(entries: [string, string | Buffer][], descriptor?: b
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 describe("Notion archive import", () => {
+  it("stores the same complete Unicode filename in the block and attachment metadata", async () => {
+    const base = "x".repeat(254);
+    const file = base + "📎.png";
+    const { archive, directory } = await writeArchive([
+      [`${parentName}.md`, `# Notes\n\n![image](${encodeURI(file)})`], [file, png]
+    ]);
+    const client = {
+      query: vi.fn().mockResolvedValue([]),
+      queryOne: vi.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes("FROM users WHERE id")) return { auth_version: 1, attachment_generation: 1 };
+        if (sql.includes("FROM user_auth_sessions")) return { id: "session" };
+        if (sql.includes("SELECT * FROM pages WHERE id")) return { id: "page", title: "Notes" };
+      }),
+      execute: vi.fn(),
+      executeText: vi.fn()
+    };
+    vi.spyOn(database, "transaction").mockImplementation(async (fn) => fn(client));
+    const move = vi.spyOn(attachments, "moveAttachmentFile").mockImplementation(async (source) => source);
+    await importNotionZip(
+      { id: "usr_notion", username: "notion", name: "Notion" },
+      { sessionId: "session", authVersion: 1, workspaceGeneration: 1 }, "operation", archive, directory
+    );
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(await readFile(move.mock.calls[0][0])).toEqual(png);
+    const [, values] = client.execute.mock.calls.find(([sql]) => sql.includes("INSERT INTO blocks"))!;
+    const index = values.indexOf("ATTACHMENT");
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(values[index + 1]).toBe(base);
+    expect(assertLosslessAttachmentMetadata(values[index + 4], png.length)).toEqual({
+      originalName: base, mimeType: "image/png", size: png.length
+    });
+  });
+
   it("imports a multipart Markdown export with subpages, a database, checklists, and linked images", async () => {
     const payload = deflatedZip([
       [`${parentName}.md`, [

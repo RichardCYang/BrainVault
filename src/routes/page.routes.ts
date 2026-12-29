@@ -1208,6 +1208,11 @@ async function getPageTags(pageId: string, client: DbClient = db) {
   return rows.map(toTag);
 }
 
+// The tag ID and creation time belong to the owner's entire workspace.
+function pageTagsForRole(tags: ReturnType<typeof toTag>[], role: PageAccessRole) {
+  return role === "OWNER" ? tags : tags.map(({ name }) => ({ name }));
+}
+
 type PageListRow = PageRow & {
   cursor_created_at: string;
   block_count?: number | bigint | string;
@@ -1366,7 +1371,7 @@ async function buildPageListSummaries(
           : scope === "PAGE" ? shares?.direct_generation : null
       }),
       collaboration: toCollaborationPayload({ shareCount }),
-      tags: tagsByPageId.get(row.id) ?? []
+      tags: pageTagsForRole(tagsByPageId.get(row.id) ?? [], role)
     };
 
     if (compact) return result;
@@ -1435,7 +1440,7 @@ async function getPageResponse(pageId: string, userId: string, client: DbClient 
     owner: access.owner,
     access: toAccessPayload(access),
     collaboration: toCollaborationPayload(access),
-    tags: await getPageTags(pageId, client),
+    tags: pageTagsForRole(await getPageTags(pageId, client), access.role),
     blocks: buildBlockTree(await getBlocks(pageId, client)),
     children: childRows.map((row) => {
       const child = toPage(row);
