@@ -6638,9 +6638,10 @@ function decodedApplicationPathForPolicy(pathname) {
   return /%[0-9a-f]{2}/i.test(decoded) ? null : decoded.toLowerCase();
 }
 
-function isApplicationApiImagePath(pathname) {
-  const path = decodedApplicationPathForPolicy(pathname);
-  return path === null || path === "/api" || path.startsWith("/api/");
+function isApplicationApiImagePath(policyPath) {
+  // Encoded separators can reveal dot segments after the first URL parse.
+  const path = new URL(policyPath, "https://brainvault.invalid").pathname;
+  return path.startsWith("//") || path === "/api" || path.startsWith("/api/");
 }
 
 function getRenderableImageSource(value, { allowData = true, allowedApplicationApiPath = "" } = {}) {
@@ -6660,8 +6661,8 @@ function getRenderableImageSource(value, { allowData = true, allowedApplicationA
       || url.password
     ) return null;
     const policyPath = decodedApplicationPathForPolicy(url.pathname);
-    if (!policyPath) return null;
-    if (isApplicationApiImagePath(url.pathname)) {
+    if (!policyPath || policyPath.startsWith("//")) return null;
+    if (isApplicationApiImagePath(policyPath)) {
       const allowedPath = decodedApplicationPathForPolicy(allowedApplicationApiPath);
       if (!allowedPath || policyPath !== allowedPath) return null;
     }

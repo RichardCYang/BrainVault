@@ -15,6 +15,7 @@ vi.mock("../src/lib/db.js", () => ({
 import { createApp } from "../src/app.js";
 import { env } from "../src/config/env.js";
 import { signAuthToken } from "../src/lib/auth.js";
+import { publishCustomIconForPage } from "../src/lib/custom-icons.js";
 import { getPageAccess, toAccessPayload } from "../src/lib/page-access.js";
 import { legacyAuthSessionCookieName } from "../src/lib/session-cookie-policy.js";
 
@@ -134,7 +135,49 @@ beforeEach(() => {
   });
 });
 
+describe("Canonical workspace identifiers", () => {
+  it("requires the stored parent spelling even when the database returns a match", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("AS access_share_generation")) return { ...page, attachment_generation: 1, access_share_generation: null };
+      if (sql.includes("SELECT id FROM blocks WHERE id")) return { id: "blk_parent" };
+      return query(sql, params);
+    });
+    const result = await request(createApp()).post(`/api/pages/${page.id}/blocks`)
+      .set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ parentBlockId: "BLK_PARENT", markdown: "child" }).expect(400);
+    expect(result.body.error.code).toBe("INVALID_PARENT_BLOCK");
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("INSERT INTO blocks"))).toBe(false);
+  });
+
+  it("checks exact page IDs before publishing icons or saving collapse state", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("FROM pages")) return page;
+      return query(sql, params);
+    });
+    await expect(publishCustomIconForPage(owner.id, page.id.toUpperCase(), `image:/upload/icons/${owner.id}/sample.png`))
+      .rejects.toMatchObject({ code: "PAGE_NOT_FOUND" });
+    const collapse = (pageId: string) => request(createApp()).patch("/api/auth/navigation-preferences")
+      .set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN).send({ pageId, collapsed: true });
+    await collapse(page.id.toUpperCase()).expect(404);
+    await collapse(page.id + " ").expect(400);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("user_navigation_collapsed_pages"))).toBe(false);
+    await collapse(page.id).expect(200);
+  });
+});
+
 describe("Page tag visibility", () => {
+  it("normalizes NFC and case and refuses to link a differently spelled private tag", async () => {
+    const result = await request(createApp()).put(`/api/pages/${page.id}/tags`)
+      .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ tags: ["CAFE\u0301"], expectedVersion: page.edit_version }).expect(409);
+    expect(result.body.error.code).toBe("TAG_NAME_CONFLICT");
+    expect(result.text).not.toContain(tag.name);
+    expect(database.queryOne).toHaveBeenCalledWith(expect.stringContaining("FROM tags WHERE owner_id"), [owner.id, "café"]);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("INSERT IGNORE INTO page_tags"))).toBe(false);
+  });
+
   it("limits a delegated administrator's tag edits to the shared labels", async () => {
     const app = createApp();
     const body = { tags: [tag.name], expectedVersion: page.edit_version };
@@ -314,6 +357,36 @@ describe("IDOR-2026-001 direct page-share authorization", () => {
       .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN).expect(403);
     expect(response.body.error.code).toBe("PAGE_OWNER_REQUIRED");
     expect(database.execute.mock.calls.every(([sql]) => sql.includes("user_auth_sessions"))).toBe(true);
+  });
+
+  it("rejects a direct grant for a user already in the collection", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("SELECT u.id, u.username")) return reader;
+      return query(sql, params);
+    });
+    const result = await request(createApp()).post(`/api/pages/${page.id}/shares`)
+      .set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ username: reader.username }).expect(409);
+    expect(result.body.error.code).toBe("COLLECTION_ACCESS_EXISTS");
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("INSERT INTO page_shares"))).toBe(false);
+  });
+
+  it("revokes a delegated subtree even with a legacy direct EDIT masked by READ", async () => {
+    const query = database.query.getMockImplementation()!;
+    database.query.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("SELECT user_id, permission, generation, shared_by")) {
+        return [{ user_id: editor.id, shared_by: writer.id, generation: "child_gen", permission: "READ" }];
+      }
+      return query(sql, params);
+    });
+    await request(createApp()).delete(`/api/collections/${collection.id}/shares/${writer.id}`)
+      .set("Cookie", cookieFor(admin)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ expectedGeneration: collectionGeneration }).expect(200);
+    expect(database.execute).toHaveBeenCalledWith(expect.stringContaining("DELETE FROM collection_shares"),
+      [collection.id, editor.id, "child_gen"]);
+    expect(database.execute).toHaveBeenCalledWith(expect.stringContaining("DELETE ps FROM page_shares"),
+      [collection.id, editor.id]);
   });
 
   it("prevents an administrator from masking an owner-issued direct grant on create or downgrade", async () => {

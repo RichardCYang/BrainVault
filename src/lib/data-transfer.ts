@@ -103,8 +103,16 @@ import {
 } from "./profile.js";
 import {
   assertLosslessBackupBlockMetadata,
+  validateStoredBlockMetadata,
   BackupMetadataIntegrityError
 } from "./structured-metadata-integrity.js";
+import {
+  assertCanonicalStructuredMetadataModel,
+  hasCanonicalStructuredMetadataPolicy,
+  normalizeStructuredBlockMetadata,
+  StructuredMetadataCanonicalityError
+} from "./structured-metadata-canonical.js";
+import { prepareBlockContent } from "./collaboration-block-content.js";
 import {
   calculateZipArchiveSize,
   copyZipEntryToFile,
@@ -1648,6 +1656,29 @@ function accordionMetadataCustomIconValues(block: BrainVaultBackup["data"]["bloc
   return items.flatMap((item) => typeof item?.icon === "string" && localCustomIconPublicPath(item.icon)
     ? [item.icon]
     : []);
+}
+
+// Runs after lossless validation and before resource accounting or staging.
+// Only preview fields can be discarded. Reject noncanonical authored models
+// instead of silently projecting them into a different editor document.
+function prepareRestoredBlock(block: BrainVaultBackup["data"]["blocks"][number]) {
+  if (!hasCanonicalStructuredMetadataPolicy(block.type)) return;
+  const stored = validateStoredBlockMetadata(block.type, block.metadata);
+  if (!stored) invalidBackup(`Missing or invalid structured block metadata: ${block.id}`);
+  const metadata = block.type === "BOOKMARK"
+    ? normalizeStructuredBlockMetadata(block.type, stored)!
+    : stored;
+  try {
+    assertCanonicalStructuredMetadataModel(block.type, metadata);
+  } catch (error) {
+    if (error instanceof StructuredMetadataCanonicalityError) invalidBackup(`Invalid structured block model: ${block.id}`);
+    throw error;
+  }
+  if (block.type === "BOOKMARK") {
+    if (!validateStoredBlockMetadata(block.type, metadata)) invalidBackup(`Invalid bookmark model: ${block.id}`);
+    block.metadata = JSON.stringify(metadata);
+  }
+  block.markdown = prepareBlockContent(block.type, block.markdown, metadata).markdown;
 }
 
 function rebindBlockMetadataCustomIcons(
@@ -4342,6 +4373,7 @@ export async function importUserDataBackup(
   }
   await loadBackupShards(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits, checkProgress);
   validateManifestRelations(manifest);
+  for (const block of manifest.data.blocks) prepareRestoredBlock(block);
   checkProgress();
   await remapTransferredBlockConflicts(userId, manifest);
   // Check source/count limits before staging files or deleting existing data.

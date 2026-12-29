@@ -36,6 +36,16 @@ function additionalData(id, purpose) {
   return encoder.encode(JSON.stringify(["brainvault-encrypted-collection-v1", id, purpose]));
 }
 
+// Only explicitly recognized legacy formats use the original AAD. V3 binds
+// every envelope, including documents opened with a remembered device key.
+function slotPurpose(slots, purpose) {
+  if (slots?.version === 1 || slots?.version === 2) return purpose;
+  if (slots?.version !== 3) throw new Error("Unsupported collection key format");
+  const publicKey = slots.signing?.publicKey;
+  decodeBase64Url(publicKey, 65);
+  return ["slots", 3, publicKey, purpose];
+}
+
 async function seal(key, bytes, id, purpose) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: additionalData(id, purpose) }, key, bytes);
@@ -85,7 +95,8 @@ async function createSigningSlot(key, id) {
   const publicKey = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
   const bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
   try {
-    return { publicKey, wrapped: await seal(key, bytes, id, `write-key:${publicKey}`) };
+    const purpose = slotPurpose({ version: 3, signing: { publicKey } }, "write-key");
+    return { publicKey, wrapped: await seal(key, bytes, id, purpose) };
   } finally {
     bytes.fill(0);
   }
@@ -93,7 +104,8 @@ async function createSigningSlot(key, id) {
 
 export async function signCollectionAction(key, { id, keySlots, revision }, action, token, document = null) {
   const { publicKey, wrapped } = keySlots.signing;
-  const bytes = new Uint8Array(await open(key, wrapped, id, `write-key:${publicKey}`, 48, 272));
+  const purpose = keySlots.version === 2 ? `write-key:${publicKey}` : slotPurpose(keySlots, "write-key");
+  const bytes = new Uint8Array(await open(key, wrapped, id, purpose, 48, 272));
   try {
     const signingKey = await crypto.subtle.importKey("pkcs8", bytes, signingAlgorithm, false, ["sign"]);
     const payload = encoder.encode(JSON.stringify([
@@ -111,30 +123,31 @@ export async function createCollectionKeys(id, passphrase, passkey = null) {
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const salt = crypto.getRandomValues(new Uint8Array(32));
   try {
+    const key = await importCollectionKey(raw);
+    const slots = { version: 3, signing: await createSigningSlot(key, id) };
     const wrappingKey = await passwordKey(passphrase, salt);
-    const password = { salt: encodeBase64Url(salt), wrapped: await seal(wrappingKey, raw, id, "password") };
+    const password = { salt: encodeBase64Url(salt), wrapped: await seal(wrappingKey, raw, id, slotPurpose(slots, "password")) };
     let passkeySlot = null;
     if (passkey) {
       const { credentialId, salt: passkeySalt, output } = passkey;
-      const key = await passkeyKey(output, id, decodeBase64Url(passkeySalt, 32));
-      passkeySlot = { credentialId, salt: passkeySalt, wrapped: await seal(key, raw, id, `passkey:${credentialId}`) };
+      const prfKey = await passkeyKey(output, id, decodeBase64Url(passkeySalt, 32));
+      const wrapped = await seal(prfKey, raw, id, slotPurpose(slots, `passkey:${credentialId}`));
+      passkeySlot = { credentialId, salt: passkeySalt, wrapped };
     }
-    const key = await importCollectionKey(raw);
-    const signing = await createSigningSlot(key, id);
-    return { key, keySlots: { version: 2, password, passkey: passkeySlot, signing } };
+    return { key, keySlots: { version: slots.version, password, passkey: passkeySlot, signing: slots.signing } };
   } finally {
     raw.fill(0);
   }
 }
 
 export async function unlockCollectionKey({ id, keySlots }, passphrase, passkey = null) {
-  if (![1, 2].includes(keySlots?.version)) throw new Error("Unsupported collection key format");
+  if (![1, 2, 3].includes(keySlots?.version)) throw new Error("Unsupported collection key format");
   const slot = passkey ? keySlots.passkey : keySlots.password;
   if (!slot || (passkey && passkey.credentialId !== slot.credentialId)) throw new Error("Invalid collection key slot");
   const salt = decodeBase64Url(slot.salt, 32);
   const wrappingKey = passkey ? await passkeyKey(passkey.output, id, salt) : await passwordKey(passphrase, salt);
   const raw = new Uint8Array(await open(wrappingKey, slot.wrapped, id,
-    passkey ? `passkey:${slot.credentialId}` : "password", 48, 48));
+    slotPurpose(keySlots, passkey ? `passkey:${slot.credentialId}` : "password"), 48, 48));
   try {
     return await importCollectionKey(raw);
   } finally {
@@ -159,8 +172,9 @@ function validateCollectionDocument(value) {
   return { title: value.title, notes };
 }
 
-export function sealCollectionDocument(key, id, revision, document) {
-  return sealValidatedDocument(key, id, `document:${revision}`, document);
+export async function sealCollectionDocument(key, id, revision, document, keySlots) {
+  if (![2, 3].includes(keySlots?.version)) throw new Error("A signed collection is required");
+  return sealValidatedDocument(key, id, slotPurpose(keySlots, `document:${revision}`), document);
 }
 
 async function sealValidatedDocument(key, id, purpose, document) {
@@ -175,13 +189,16 @@ async function sealValidatedDocument(key, id, purpose, document) {
 }
 
 // Portable backups authenticate the password slot and revision as AES-GCM
-// additional data. The server write key and hardware identifiers stay out.
-function backupPurpose(revision, password) {
-  return [backupFormat, 2, revision, password.salt, password.wrapped.iv, password.wrapped.ciphertext];
+// additional data. Only the public point is needed for v3 password recovery.
+function backupPurpose(version, revision, slots) {
+  const { password } = slots;
+  return slotPurpose(slots, [backupFormat, version, revision, password.salt, password.wrapped.iv, password.wrapped.ciphertext]);
 }
 
 export async function openCollectionDocument(key, { id, revision, document, backupVersion, keySlots }) {
-  const purpose = backupVersion === 2 ? backupPurpose(revision, keySlots.password) : `document:${revision}`;
+  const purpose = backupVersion === 2 || backupVersion === 3
+    ? backupPurpose(backupVersion, revision, keySlots)
+    : slotPurpose(keySlots, `document:${revision}`);
   const bytes = new Uint8Array(await open(key, document, id, purpose, 17, encryptedCollectionMaxBytes + 16));
   try {
     return validateCollectionDocument(JSON.parse(decoder.decode(bytes)));
@@ -199,22 +216,29 @@ function portablePasswordSlot(slot) {
 
 export async function exportCollectionBackup(key, { id, revision, keySlots }, model) {
   const password = portablePasswordSlot(keySlots.password);
-  const document = await sealValidatedDocument(key, id, backupPurpose(revision, password), model);
+  const version = keySlots.version === 3 ? 3 : 2;
+  const portable = version === 3
+    ? { version: 3, password, passkey: null, signing: { publicKey: keySlots.signing.publicKey } }
+    : { version: 1, password, passkey: null };
+  const document = await sealValidatedDocument(key, id, backupPurpose(version, revision, portable), model);
   return JSON.stringify({
-    format: backupFormat, version: 2, id, revision,
-    keySlots: { version: 1, password, passkey: null },
-    document
+    format: backupFormat, version, id, revision, keySlots: portable, document
   });
 }
 
 export function parseCollectionBackup(text) {
   const value = JSON.parse(text);
-  if (value?.format !== backupFormat || ![1, 2].includes(value.version) || !uuidPattern.test(value.id)
+  if (value?.format !== backupFormat || ![1, 2, 3].includes(value.version) || !uuidPattern.test(value.id)
     || !Number.isInteger(value.revision) || value.revision < 1 || value.revision > 0xffffffff
-    || value.keySlots?.version !== 1 || !value.document) {
+    || value.keySlots?.version !== (value.version === 3 ? 3 : 1) || !value.document) {
     throw new Error("Invalid encrypted collection backup");
   }
   const { id, revision, keySlots, document, version: backupVersion } = value;
   const password = portablePasswordSlot(keySlots.password);
+  if (backupVersion === 3) {
+    const publicKey = keySlots.signing?.publicKey;
+    decodeBase64Url(publicKey, 65);
+    return { id, revision, keySlots: { version: 3, password, signing: { publicKey } }, document, backupVersion };
+  }
   return { id, revision, keySlots: { version: 1, password }, document, backupVersion };
 }

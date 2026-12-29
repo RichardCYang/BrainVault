@@ -225,7 +225,7 @@ describe("migration replay data safety", () => {
       expect(source).toMatch(/FOREIGN KEY \(user_id\) REFERENCES users\(id\) ON DELETE CASCADE/i);
       expect(source).toMatch(/FOREIGN KEY \(page_id\) REFERENCES pages\(id\) ON DELETE CASCADE/i);
     }
-    expect(sql).not.toMatch(/\b(?:DELETE|DROP|TRUNCATE|UPDATE\s+pages|UPDATE\s+blocks)\b/i);
+    expect(sql.replace(/ON DELETE CASCADE/gi, "")).not.toMatch(/\b(?:DELETE|DROP|TRUNCATE|UPDATE\s+pages|UPDATE\s+blocks)\b/i);
   });
 
   it("widens page icon storage without deleting existing data", () => {

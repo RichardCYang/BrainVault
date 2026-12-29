@@ -119,13 +119,17 @@ const pageListCursorSchema = z.object({
   id: z.string().min(1).max(64)
 });
 
+const tagNameSchema = displayLabelSchema(50)
+  .transform((name) => name.normalize("NFC").toLowerCase())
+  .pipe(z.string().min(1).max(50));
+
 const listPagesQuerySchema = z.object({
   q: z.string().trim().min(1).max(100).optional(),
   archived: z
     .enum(["true", "false", "all"])
     .optional()
     .transform((value) => (value === "all" ? "all" : value ? value === "true" : false)),
-  tag: z.string().trim().min(1).max(50).optional(),
+  tag: tagNameSchema.optional(),
   cursor: z.string().min(1).max(256).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(50),
   compact: z
@@ -159,7 +163,7 @@ const createPageSchema = z.object({
   parentPageId: routeIdSchema.optional(),
   isCollection: z.boolean().optional().default(false),
   initialMarkdown: z.string().max(20_000).optional(),
-  tags: z.array(displayLabelSchema(50)).max(20).optional(),
+  tags: z.array(tagNameSchema).max(20).optional(),
   mutationId: mutationIdSchema.optional()
 });
 
@@ -171,14 +175,14 @@ const updatePageSchema = z.object({
   coverPositionY: pageCoverPositionSchema.optional(),
   isArchived: z.boolean().optional(),
   parentPageId: routeIdSchema.nullable().optional(),
-  tags: z.array(displayLabelSchema(50)).max(20).optional(),
+  tags: z.array(tagNameSchema).max(20).optional(),
   expectedVersion: safeVersionSchema,
   expectedContentVersion: safeVersionSchema.optional(),
   mutationId: mutationIdSchema.optional()
 });
 
 const tagSchema = z.object({
-  tags: z.array(displayLabelSchema(50)).max(20),
+  tags: z.array(tagNameSchema).max(20),
   expectedVersion: safeVersionSchema
 });
 
@@ -1391,7 +1395,7 @@ async function buildPageListSummaries(
 async function replaceTags(
   client: DbClient, ownerId: string, pageId: string, tagNames: string[], previous: readonly { id: string }[] = []
 ) {
-  const uniqueNames = [...new Set(tagNames.map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+  const uniqueNames = [...new Set(tagNames)];
   await client.execute("DELETE FROM page_tags WHERE page_id = ?", [pageId]);
 
   let tagCountDelta = 0;
@@ -1402,9 +1406,8 @@ async function replaceTags(
     // REPEATABLE READ can still be pinned to an older read view. Use a locking/current
     // read so a tag concurrently created after this transaction snapshot is not lost.
     const tag = await client.queryOne<TagRow>("SELECT * FROM tags WHERE owner_id = ? AND name = ? FOR UPDATE", [ownerId, name]);
-    if (tag) {
-      await client.execute("INSERT IGNORE INTO page_tags (page_id, tag_id) VALUES (?, ?)", [pageId, tag.id]);
-    }
+    if (!tag || tag.name !== name) throw new ApiError(409, "TAG_NAME_CONFLICT", "Tag name could not be stored exactly");
+    await client.execute("INSERT IGNORE INTO page_tags (page_id, tag_id) VALUES (?, ?)", [pageId, tag.id]);
   }
   for (let offset = 0; offset < previous.length; offset += 500) {
     const batch = previous.slice(offset, offset + 500);
@@ -1533,7 +1536,7 @@ pageRouter.get("/", workspaceQueryRateLimit, validate({ query: listPagesQuerySch
           WHERE pt.page_id = p.id AND t.name = ?
         )`
       );
-      whereParams.push(query.tag.toLowerCase());
+      whereParams.push(query.tag);
     }
 
     if (query.cursor) {
@@ -2430,21 +2433,26 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
 
           // Preserve recovery against the old grants first. The post-commit
           // epoch disconnect retires all sessions for the old membership.
-          if (sourceCollectionId) {
-            for (let offset = 0; offset < documentRows.length; offset += 500) {
-              const ids = documentRows.slice(offset, offset + 500).map((row) => row.id);
+          for (let offset = 0; offset < documentRows.length; offset += 500) {
+            const ids = documentRows.slice(offset, offset + 500).map((row) => row.id);
+            if (sourceCollectionId) {
               // Historical delegated grants belong to the old collection.
               // Recovery for those editors was preserved before this deletion.
               await client.execute(
                 `DELETE FROM page_shares WHERE shared_by <> ? AND page_id IN (${ids.map(() => "?").join(", ")})`,
                 [workspaceOwnerId, ...ids]
               );
+            }
+            // READ replaces EDIT both when leaving a legacy overlap and when
+            // entering the new collection. Never leave a dormant write grant.
+            for (const collectionId of [sourceCollectionId, destinationCollectionId]) {
+              if (!collectionId) continue;
               await client.execute(
                 `DELETE ps FROM page_shares ps
                  INNER JOIN collection_shares cs ON cs.user_id = ps.user_id
                  WHERE cs.collection_id = ? AND cs.permission = 'READ'
                    AND ps.permission = 'EDIT' AND ps.page_id IN (${ids.map(() => "?").join(", ")})`,
-                [sourceCollectionId, ...ids]
+                [collectionId, ...ids]
               );
             }
           }

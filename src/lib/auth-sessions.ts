@@ -214,6 +214,12 @@ export async function listActiveAuthSessions(
   return { sessions };
 }
 
+export function enrollmentContextHash(userId: string, scope: AuthSessionScope) {
+  return createHash("sha256")
+    .update(JSON.stringify(["brainvault:enrollment:v1", userId, scope.sessionId, scope.authVersion]))
+    .digest("hex");
+}
+
 export async function revokeAuthSession(
   userId: string,
   sessionIdValue: unknown,
@@ -241,6 +247,12 @@ export async function revokeAuthSession(
   if (Number(result.affectedRows ?? 0) !== 1) {
     throw new ApiError(404, "SESSION_NOT_FOUND", "That active session was not found");
   }
+  const context = enrollmentContextHash(userId, { sessionId, authVersion });
+  await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ? AND context_hash = ?", [userId, context]);
+  await client.execute(
+    "DELETE FROM webauthn_challenges WHERE user_id = ? AND kind = 'registration' AND context_hash = ?",
+    [userId, context]
+  );
   return sessionId;
 }
 

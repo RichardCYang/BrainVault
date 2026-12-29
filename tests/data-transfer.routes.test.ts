@@ -5,6 +5,8 @@ import { once } from "node:events";
 import path from "node:path";
 import request from "supertest";
 import type { Response } from "superagent";
+import { toBlock } from "../src/lib/mappers.js";
+import type { BlockRow } from "../src/types/domain.js";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
@@ -555,6 +557,40 @@ function restoreSnapshot() {
 }
 
 describe("Workspace restore sharing", () => {
+  it("restores unsigned bookmark previews as links and regenerates derived content", async () => {
+    const id = "blk_bookmark";
+    const item = {
+      id: "one", url: "https://example.com/post", title: "Article", description: "Text", siteName: "Example",
+      imageUrl: "https://example.com/image.png", faviconUrl: "https://example.com/favicon.ico",
+      verified: true, previewToken: "x".repeat(43)
+    };
+    const block = { ...store.blocks.get(blockId), id, type: "BOOKMARK", markdown: "stale", html_cache: "<p>stale</p>",
+      metadata: JSON.stringify({ bookmark: { title: "Reading", items: [item] } }) };
+    const safe = { ...item, verified: false, imageUrl: "", faviconUrl: "", previewToken: "" };
+    const read = toBlock(block as BlockRow);
+    expect(read.metadata).toMatchObject({ bookmark: { items: [safe] } });
+    expect(read.htmlCache).not.toContain("stale");
+    store.blocks.set(id, block);
+    await saveSnapshot();
+    await restoreSnapshot().expect(200);
+    const restored = store.blocks.get(id)!;
+    expect(JSON.parse(String(restored.metadata))).toMatchObject({ bookmark: { items: [safe], maxItems: 50 } });
+    expect(restored.markdown).toContain(item.title);
+    expect(restored.html_cache).not.toContain("stale");
+  });
+
+  it("rejects an incomplete structured model before replacing live content", async () => {
+    const id = "blk_incomplete";
+    store.blocks.set(id, { ...store.blocks.get(blockId), id, type: "TABLE", metadata: "{}" });
+    await saveSnapshot();
+    store.blocks.delete(id);
+    store.pages.get(pageId)!.title = "Keep this edit";
+    const result = await restoreSnapshot().expect(400);
+    expect(result.body.error.code).toBe("INVALID_DATA_BACKUP");
+    expect(store.pages.get(pageId)!.title).toBe("Keep this edit");
+    expect(store.blocks.has(id)).toBe(false);
+  });
+
   it("rejects invalid root and shard rows before a safety backup is available", async () => {
     store.pages.get(pageId)!.title = "a".repeat(161);
     await expect(prepareUserDataBackup(userId)).rejects.toMatchObject({ code: "INVALID_DATA_BACKUP" });

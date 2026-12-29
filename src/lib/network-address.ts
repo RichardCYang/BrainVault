@@ -196,7 +196,9 @@ function embeddedIpv4Translation(parts: string[]) {
 // Only IPv4-mapped hosts are equivalent to IPv4 peers for authentication.
 // Keep translated IPv6 prefixes distinct from trusted IPv4 proxy addresses.
 export function normalizeClientAddress(value: string): string | null {
-  const address = value.trim().split("%", 1)[0];
+  const input = value.trim();
+  if (input.includes("%") && !net.isIPv6(input)) return null;
+  const address = input.split("%", 1)[0];
   if (net.isIPv4(address)) return address;
   if (!net.isIPv6(address)) return null;
   const parts = expandIpv6(address);

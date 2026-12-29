@@ -200,11 +200,11 @@ export async function publishCustomIconForPage(
 
   await withUserAttachmentLock(safeUserId, async (client) => {
     await beforeMutation?.(client);
-    const page = await client.queryOne<{ owner_id: string }>(
-      "SELECT owner_id FROM pages WHERE id = ?",
+    const page = await client.queryOne<{ id: string; owner_id: string }>(
+      "SELECT id, owner_id FROM pages WHERE id = ?",
       [pageId]
     );
-    if (!page || page.owner_id !== safeUserId) {
+    if (!page || page.id !== pageId || page.owner_id !== safeUserId) {
       throw new ApiError(404, "PAGE_NOT_FOUND", "Page not found");
     }
     const filePath = getCustomIconFilePath(publicPath);

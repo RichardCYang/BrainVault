@@ -41,8 +41,11 @@ describe("Bookmark preview request limits", () => {
         .post("/api/bookmarks/preview")
         .set("Authorization", `Bearer ${token}`)
         .send({ url: "http://localhost:4000/" })
-        .expect(400);
-      expect(response.body.error.code).toBe("BOOKMARK_URL_BLOCKED");
+        .expect(200);
+      expect(response.body).toMatchObject({
+        preview: { verified: false, previewToken: "", imageUrl: "", faviconUrl: "" },
+        warning: { code: "BOOKMARK_FETCH_FAILED" }
+      });
     }
 
     const limited = await request(app)

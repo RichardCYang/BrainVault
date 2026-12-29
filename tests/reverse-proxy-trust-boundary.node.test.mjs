@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeClientAddress } from "../src/lib/network-address.ts";
 import {
   createExpressTrustProxySetting,
   forwardedForAddresses,
@@ -37,6 +38,14 @@ test("forwarded protocol parsing rejects duplicate, comma-delimited, and non-HTT
   assert.equal(forwardedProtocol({ "x-forwarded-proto": "wss" }), null);
 });
 
+
+test("interface scopes are local to IPv6 sockets and never accepted in a forwarded chain", () => {
+  assert.equal(normalizeClientAddress("192.0.2.2%eth0"), null);
+  assert.equal(normalizeClientAddress("fe80::1%eth0"), "fe80::1");
+  for (const value of ["fe80::1%eth0", "192.0.2.2%eth0", "198.51.100.10, fe80::1%eth0"]) {
+    assert.equal(forwardedForAddresses({ "x-forwarded-for": value }), null);
+  }
+});
 
 test("websocket client IP follows the same explicit trusted-proxy boundary", () => {
   const directSpoof = {

@@ -14,7 +14,7 @@ import {
 } from "../lib/auth.js";
 import { disconnectAuthSessionCollaborators, disconnectUserCollaborators } from "../lib/collaboration-server.js";
 import { ApiError } from "../lib/http.js";
-import { clearMfaCeremonyBinding, getOrCreateMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
+import { clearMfaCeremonyBinding, getOrCreateMfaCeremonyBinding, setMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
 import { assertWorkspaceIconReference } from "../lib/custom-icons.js";
 import { iconMutationValueSchema, normalizeIconValue } from "../lib/icon-value.js";
 import { evaluatePasswordLogin } from "../lib/login-lockout.js";
@@ -82,7 +82,7 @@ import {
   registrationRateLimit
 } from "../middleware/auth-rate-limit.js";
 import { getValidatedQuery, validate } from "../middleware/validate.js";
-import { displayLabelSchema, newPasswordSchema, passwordInputSchema, requireUser, usernameSchema } from "../utils/schemas.js";
+import { displayLabelSchema, newPasswordSchema, passwordInputSchema, requireUser, routeIdSchema, usernameSchema } from "../utils/schemas.js";
 import type { UserRow } from "../types/domain.js";
 import {
   consumeMfaStepUpIfRequired,
@@ -190,7 +190,7 @@ const countryLoginPolicySchema = z
   });
 
 const navigationPreferenceSchema = z.object({
-  pageId: z.string().min(1).max(64),
+  pageId: routeIdSchema,
   collapsed: z.boolean()
 }).strict();
 
@@ -308,6 +308,19 @@ authRouter.post(
       const snapshotHash = account?.password_hash;
       const snapshotVersion = normalizeAuthVersion(account?.auth_version);
       const snapshotApproved = Boolean(account) && Number(account?.registration_approved ?? 1) === 1;
+      // Country-policy changes rotate auth_version. Resolve outside the user
+      // lock, then fence this decision with the credential snapshot below.
+      const snapshotMode = account?.country_login_mode;
+      if (account && snapshotApproved && snapshotMode !== "OFF") {
+        try {
+          await enforceCountryLoginPolicy(account.id, snapshotMode, sourceIp);
+        } catch (error) {
+          if (!isPreAuthLoginPolicyDenial(error)) throw error;
+          await verifyPassword(password, await dummyPasswordHash);
+          await padLoginResponse(startedAt);
+          throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
+        }
+      }
       const passwordMatches = await verifyPassword(
         password, snapshotApproved ? snapshotHash! : await dummyPasswordHash
       );
@@ -322,6 +335,7 @@ authRouter.post(
         const approved = Boolean(lockedUser) && snapshotApproved
           && lockedUser!.id === snapshotId
           && lockedUser!.password_hash === snapshotHash
+          && lockedUser!.country_login_mode === snapshotMode
           && normalizeAuthVersion(lockedUser!.auth_version) === snapshotVersion
           && Number(lockedUser!.registration_approved ?? 1) === 1;
         const workingUserId = approved ? lockedUser!.id : syntheticLoginUserId;
@@ -339,30 +353,22 @@ authRouter.post(
         throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
       }
 
-      let policyDenied = false;
-      try {
-        await enforceCountryLoginPolicy(user.id, user.country_login_mode, sourceIp);
-      } catch (error) {
-        if (!isPreAuthLoginPolicyDenial(error)) throw error;
-        policyDenied = true;
-      }
-      if (policyDenied) {
-        await padLoginResponse(startedAt);
-        throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
-      }
-
       const methods = await getMfaMethods(user.id).catch(async (error) => {
         await padLoginResponse(startedAt);
         throw error;
       });
       if (methods.totp || methods.passkey) {
-        const mfaBinding = getOrCreateMfaCeremonyBinding(req, res);
+        const mfaBinding = getOrCreateMfaCeremonyBinding(req);
         const mfaToken = await createMfaLoginSession(
           user.id,
           sourceIp,
           mfaBinding,
           normalizeAuthVersion(user.auth_version)
-        );
+        ).catch(async (error) => {
+          await padLoginResponse(startedAt);
+          throw error;
+        });
+        setMfaCeremonyBinding(res, mfaBinding);
         res.locals.authenticationPending = true;
         clearAuthSessionCookie(res);
         await padLoginResponse(startedAt);
@@ -592,7 +598,7 @@ authRouter.patch(
            LIMIT 1`,
           [pageId, currentUser.id, currentUser.id, currentUser.id]
         );
-        if (!page) throw new ApiError(404, "NOT_FOUND", "Page not found");
+        if (page?.id !== pageId) throw new ApiError(404, "NOT_FOUND", "Page not found");
 
         if (collapsed) {
           await client.execute(

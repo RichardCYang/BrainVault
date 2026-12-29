@@ -13,6 +13,7 @@ vi.mock("../src/lib/db.js", () => ({
 }));
 
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { getAuthTokenExpiresAt, hashPassword, verifyAuthToken } from "../src/lib/auth.js";
 
 let user: Record<string, unknown>;
@@ -36,22 +37,63 @@ beforeEach(async () => {
   database.execute.mockReset().mockResolvedValue({ affectedRows: 1 });
 });
 
-function login(totp: boolean, passkeyCount: number) {
+function login(totp: boolean, passkeyCount: number, failedAttempts = 0, password = "correct-password-123") {
   database.queryOne.mockImplementation(async (sql: string) => {
     if (sql.includes("FROM users WHERE")) return user;
     if (sql.includes("EXISTS(SELECT 1 FROM user_totp_credentials")) {
       return { totp_enabled: Number(totp), passkey_count: passkeyCount };
     }
-    if (sql.includes("MAX(failed_attempts)")) return { failed_attempts: 0 };
+    if (sql.includes("MAX(failed_attempts)")) return { failed_attempts: failedAttempts };
     return undefined;
   });
   return request(createApp())
     .post("/api/auth/login")
     .set("Origin", "http://localhost:4000")
-    .send({ username: "mfa-user", password: "correct-password-123" });
+    .send({ username: "mfa-user", password });
 }
 
 describe("MFA login gate", () => {
+  it("uses the validated proxy address for the MFA session and rejects scoped headers", async () => {
+    const { HTTPS_MODE, TRUST_PROXY_ADDRESSES } = env;
+    try {
+      env.HTTPS_MODE = "proxy";
+      env.TRUST_PROXY_ADDRESSES = ["loopback"];
+      const forwarded = (value: string) => login(true, 0)
+        .set("X-Forwarded-Proto", "https").set("X-Forwarded-For", value);
+      const invalid = await forwarded("fe80::1%eth0").expect(400);
+      expect(invalid.body.error.code).toBe("INVALID_CLIENT_IP");
+      expect(database.queryOne).not.toHaveBeenCalled();
+      await forwarded("::ffff:198.51.100.2").expect(200);
+      const session = database.execute.mock.calls.find(([sql]) => sql.includes("INSERT INTO mfa_login_sessions"));
+      expect(session?.[1][2]).toBe("198.51.100.2");
+    } finally {
+      Object.assign(env, { HTTPS_MODE, TRUST_PROXY_ADDRESSES });
+    }
+  });
+
+  it("applies country restrictions without changing password counters or starting an MFA ceremony", async () => {
+    const previous = env.COUNTRY_POLICY_ALLOW_LOCAL_NETWORK;
+    try {
+      env.COUNTRY_POLICY_ALLOW_LOCAL_NETWORK = false;
+      user.country_login_mode = "ALLOWLIST";
+      database.query.mockResolvedValue([{ country_code: "KR" }]);
+      for (const password of ["wrong-password-123", "correct-password-123"]) {
+        const result = await login(true, 1, 100, password).expect(401);
+        expect(result.body.error.code).toBe("INVALID_CREDENTIALS");
+        expect(result.headers["set-cookie"]).toBeUndefined();
+      }
+      expect(database.execute.mock.calls.some(([sql]) => sql.includes("user_country_login_blocks"))).toBe(true);
+      expect(database.execute.mock.calls.some(([sql]) => /failed_login_attempts|mfa_login_sessions/.test(sql))).toBe(false);
+    } finally {
+      env.COUNTRY_POLICY_ALLOW_LOCAL_NETWORK = previous;
+    }
+  });
+
+  it("does not issue a ceremony cookie when MFA is locked", async () => {
+    const result = await login(true, 1, 100).expect(429);
+    expect(result.body.error.code).toBe("MFA_TEMPORARILY_LOCKED");
+    expect(result.headers["set-cookie"]).toBeUndefined();
+  });
   it("offers a registered passkey alongside TOTP", async () => {
     const response = await login(true, 1).expect(200);
     expect(response.body).toMatchObject({

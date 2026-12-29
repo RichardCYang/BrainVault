@@ -169,11 +169,17 @@ export function createApp() {
       next();
       return;
     }
-    if (env.HTTPS_MODE === "proxy" && getClientIpAddressFromTrustedProxyRequest(
-      req, env.TRUST_PROXY_ADDRESSES, env.TRUST_PROXY_ALLOW_PRIVATE_CLIENTS
-    ) === "unknown") {
-      res.status(400).json({ error: { code: "INVALID_CLIENT_IP", message: "A valid client network address is required" } });
-      return;
+    if (env.HTTPS_MODE === "proxy") {
+      const clientIp = getClientIpAddressFromTrustedProxyRequest(
+        req, env.TRUST_PROXY_ADDRESSES, env.TRUST_PROXY_ALLOW_PRIVATE_CLIENTS
+      );
+      if (clientIp === "unknown") {
+        res.status(400).json({ error: { code: "INVALID_CLIENT_IP", message: "A valid client network address is required" } });
+        return;
+      }
+      // Shadow Express's prototype getter for this request, including the
+      // default express-rate-limit key generator and all authentication paths.
+      Object.defineProperty(req, "ip", { value: clientIp });
     }
     next();
   });

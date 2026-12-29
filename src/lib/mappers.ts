@@ -3,6 +3,7 @@ import { sanitizeDisplayLabel } from "../utils/display-label.js";
 import { renderBlockHtml, sanitizeRenderedBlockHtml } from "./markdown.js";
 import { isCurrentAiChatHtmlCache } from "./ai-chat-cache.js";
 import { validateStoredBlockMetadata } from "./structured-metadata-integrity.js";
+import { normalizeBookmarkMetadata, summarizeBookmarkData } from "./bookmark.js";
 import { boundedPublicProfileImage } from "./public-profile-summary.js";
 import { mapPageBlocks, addPageBlockUsage, emptyPageResourceUsage, assertPageResponseBudget } from "./page-resource-limits.js";
 import { toPublicPageCoverUrl } from "./page-cover.js";
@@ -79,18 +80,23 @@ export function toPage(row: PageRow) {
 }
 
 export function toBlock(row: BlockRow) {
-  const metadata = validateStoredBlockMetadata(row.type, row.metadata);
+  const stored = validateStoredBlockMetadata(row.type, row.metadata);
+  // Preview signatures are server-specific. Never trust a cached preview
+  // after a restore, key rotation or public-origin change.
+  const bookmark = row.type === "BOOKMARK" && stored ? normalizeBookmarkMetadata(stored) : null;
+  const metadata = bookmark ?? stored;
+  const markdown = bookmark ? summarizeBookmarkData(bookmark.bookmark) : row.markdown;
   // Regenerate AI chat HTML when its cache lacks the current renderer version.
   // Fresh caches still undergo type-scoped HTML sanitization on every read.
-  const renderedHtml = (row.type === "AI_CHAT" && !isCurrentAiChatHtmlCache(row.html_cache)) || row.html_cache === null
-    ? renderBlockHtml(row.type, row.markdown, Boolean(row.checked), metadata)
+  const renderedHtml = row.type === "BOOKMARK" || (row.type === "AI_CHAT" && !isCurrentAiChatHtmlCache(row.html_cache)) || row.html_cache === null
+    ? renderBlockHtml(row.type, markdown, Boolean(row.checked), metadata)
     : sanitizeRenderedBlockHtml(row.type, row.html_cache);
   return {
     id: row.id,
     pageId: row.page_id,
     parentBlockId: row.parent_block_id,
     type: row.type,
-    markdown: row.markdown,
+    markdown,
     htmlCache: renderedHtml,
     checked: Boolean(row.checked),
     sortOrder: row.sort_order,

@@ -60,7 +60,8 @@ test("collection sharing API exposes create/update/remove and requires collectio
     /UPDATE page_shares\s+SET generation = \?\s+WHERE page_id = \? AND user_id = \? AND permission = 'EDIT' AND generation = \?/
   );
   assert.match(route, /Number\(rotation\.affectedRows\) !== 1/);
-  assert.match(route, /if \(permission === "READ"\) downgradedTargetPages\.push\(page\)/);
+  assert.match(route, /if \(permission === "READ"\) \{\s*downgradedTargetPages\.push\(page\);\s*continue;/);
+  assert.match(route, /await deleteDirectEditorsMaskedByCollectionRead\(collectionId, \[target\.id\], client\)/);
   assert.match(route, /await preserveRevokedGrantRecovery\(page, ownerId, target\.id, client\)/);
   assert.match(route, /const previousState = await getCollaborationState\(page\.id, client, \{ lock: true \}\)/);
   assert.match(route, /return previousState\?\.document_epoch \?\? null/);

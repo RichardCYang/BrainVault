@@ -1152,6 +1152,12 @@ collaborationRouter.post(
         if (!target) {
           throw new ApiError(400, "SHARE_TARGET_UNAVAILABLE", "The requested account cannot be added");
         }
+        if (access.collectionId && await client.queryOne(
+          "SELECT user_id FROM collection_shares WHERE collection_id = ? AND user_id = ? FOR UPDATE",
+          [access.collectionId, target.id]
+        )) {
+          throw new ApiError(409, "COLLECTION_ACCESS_EXISTS", "Manage this user's access through the collection");
+        }
         firstShare = (await getEffectivePageShareCount(pageId, client, access.collectionId)) === 0;
         if (firstShare) {
           const previousState = await getCollaborationState(pageId, client, { lock: true });

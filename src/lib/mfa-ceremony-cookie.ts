@@ -17,11 +17,13 @@ const cookieOptions = {
   path: "/"
 };
 
-export function getOrCreateMfaCeremonyBinding(req: Request, res: Response) {
-  const binding = readMfaCeremonyBinding(req) ?? createOpaqueToken();
+export function getOrCreateMfaCeremonyBinding(req: Request) {
+  return readMfaCeremonyBinding(req) ?? createOpaqueToken();
+}
+
+export function setMfaCeremonyBinding(res: Response, binding: string) {
   res.cookie(mfaCeremonyCookieName, signCeremonyBinding(mfaCeremonyCookieName, binding), { ...cookieOptions, maxAge: ceremonyLifetimeMs });
   res.setHeader("Cache-Control", "private, no-store");
-  return binding;
 }
 
 export function readMfaCeremonyBinding(req: Request) {

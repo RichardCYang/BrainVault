@@ -69,9 +69,11 @@ beforeEach(async () => {
   path = "/" + id;
   const keys = await createCollectionKeys(id, passphrase);
   key = keys.key;
-  const document = await sealCollectionDocument(key, id, 1, model);
+  const document = await sealCollectionDocument(key, id, 1, model, keys.keySlots);
   const signature = await signCollectionAction(key, { id, keySlots: keys.keySlots, revision: 1 }, "create", null, document);
   record = (await request(app).post("/").send({ id, keySlots: keys.keySlots, document, signature }).expect(201)).body;
+  expect(JSON.stringify(record.keySlots)).toBe(JSON.stringify(keys.keySlots));
+  expect(record.keySlots.version).toBe(3);
 });
 
 describe("encrypted collection authorization", () => {
@@ -98,7 +100,7 @@ describe("encrypted collection authorization", () => {
 
   it("binds writes to the exact document and keeps one previous revision across retries", async () => {
     const grant = await authorize();
-    const document = await sealCollectionDocument(key, id, 2, { ...model, title: "New" });
+    const document = await sealCollectionDocument(key, id, 2, { ...model, title: "New" }, record.keySlots);
     const data = { grant, revision: 1, document, signature: await proof("update", grant, document) };
     await request(app).patch(path).send({ ...data, signature: undefined }).expect(400);
     await request(app).patch(path).send({ ...data, document: record.document }).expect(403);
@@ -117,21 +119,22 @@ describe("encrypted collection authorization", () => {
     record = await open();
     expect(record.deleted).toBe(true);
     grant = await authorize();
-    const document = await sealCollectionDocument(key, id, 2, await openCollectionDocument(key, record));
+    const document = await sealCollectionDocument(key, id, 2, await openCollectionDocument(key, record), record.keySlots);
     await request(app).patch(path).send({
       grant, revision: 1, restore: true, document, signature: await proof("restore", grant, document)
     }).expect(200);
     expect((await open()).deleted).toBe(false);
   });
 
-  it("reads legacy slots without enrolling a writer and keeps portable backups independent of the signing key", async () => {
+  it("exports only the public point and rejects a v3 document presented as a legacy record", async () => {
     const backup = parseCollectionBackup(await exportCollectionBackup(key, record, model));
-    expect(backup.keySlots.signing).toBeUndefined();
-    fixture.row.key_slots = JSON.stringify({ ...backup.keySlots, passkey: null });
+    expect(backup.keySlots.signing).toEqual({ publicKey: record.keySlots.signing.publicKey });
+    fixture.row.key_slots = JSON.stringify({ version: 1, password: backup.keySlots.password, passkey: null });
     const legacy = await open();
     expect(legacy.legacy).toBe(true);
     expect(legacy.challenge).toBeUndefined();
-    expect(await openCollectionDocument(await unlockCollectionKey(legacy, passphrase), legacy)).toEqual(model);
+    await expect(unlockCollectionKey(legacy, passphrase)).rejects.toThrow();
+    await expect(openCollectionDocument(key, legacy)).rejects.toThrow();
     const signature = await proof("create", null, record.document);
     await request(app).post("/").send({ id, keySlots: record.keySlots, document: record.document, signature }).expect(409);
   });

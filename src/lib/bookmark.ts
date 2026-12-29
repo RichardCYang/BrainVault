@@ -264,7 +264,9 @@ export function getBookmarkData(metadata: unknown): BookmarkData {
     // preview fetch path. Rendering still applies an independent URL policy.
     const verified = item.verified === true && hasValidBookmarkPreviewToken({
       url, title, description, imageUrl, faviconUrl, siteName
-    }, previewToken);
+    }, previewToken) && ![url, imageUrl, faviconUrl].some(
+      (value) => value && isSelfOrSubdomainBookmarkFetchHost(new URL(value).hostname)
+    );
     items.push({
       id,
       url,

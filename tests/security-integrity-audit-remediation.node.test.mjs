@@ -169,13 +169,13 @@ test("normalizeTotpBlockIpAddress canonicalizes mapped IPv4, preserves ::1, and 
 
 test("sealCollectionDocument enforces structural schema validation symmetrically with openCollectionDocument", async () => {
   const id = crypto.randomUUID();
-  const { key } = await createCollectionKeys(id, "correct-horse-battery-staple");
+  const { key, keySlots } = await createCollectionKeys(id, "correct-horse-battery-staple");
   await assert.rejects(
-    () => sealCollectionDocument(key, id, 1, { title: "Vault", notes: "corrupted-non-array" }),
+    () => sealCollectionDocument(key, id, 1, { title: "Vault", notes: "corrupted-non-array" }, keySlots),
     /Invalid encrypted collection content/
   );
   await assert.rejects(
-    () => sealCollectionDocument(key, id, 1, { title: "Vault", notes: [{ id: "not-a-uuid", title: "T", body: "B" }] }),
+    () => sealCollectionDocument(key, id, 1, { title: "Vault", notes: [{ id: "not-a-uuid", title: "T", body: "B" }] }, keySlots),
     /Invalid encrypted note/
   );
 });
@@ -214,6 +214,10 @@ test("collection revisions only advance and stay scoped to the account and colle
     assert.equal(await observe(target, 3), false);
     assert.equal(await observe(["usr_b", "enc_1"], 1), true);
     assert.equal(await observe(["usr_a", "enc_2"], 1), true);
+    const signed = { version: 2, signing: { publicKey: "public" } };
+    assert.equal(await deviceCollectionKeys.observeFormat(target, signed), true);
+    assert.equal(await deviceCollectionKeys.observeFormat(target, { version: 1 }), false);
+    assert.equal(await deviceCollectionKeys.observeFormat(target, signed), true);
     assert.equal(stored.get(JSON.stringify(target)), "device-key");
   } finally {
     if (previous === undefined) delete globalThis.indexedDB;
@@ -225,6 +229,8 @@ test("device collection key store forgetAccount removes only the targeted accoun
   const keys = [
     JSON.stringify(["usr_a", "enc_1"]),
     JSON.stringify(["usr_a", "enc_2"]),
+    JSON.stringify(["usr_a", "enc_1", "revision"]),
+    JSON.stringify(["usr_a", "enc_1", "format"]),
     JSON.stringify(["usr_b", "enc_3"])
   ];
   const remaining = new Set(keys);
@@ -277,7 +283,7 @@ test("device collection key store forgetAccount removes only the targeted accoun
   };
   try {
     await deviceCollectionKeys.forgetAccount("usr_a");
-    assert.deepEqual([...remaining], [JSON.stringify(["usr_b", "enc_3"])]);
+    assert.deepEqual([...remaining], keys.slice(2));
   } finally {
     if (previousIndexedDb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = previousIndexedDb;

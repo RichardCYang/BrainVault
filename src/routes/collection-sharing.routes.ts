@@ -398,19 +398,13 @@ async function assertDelegatedReadAllowed(
 async function deleteDirectEditorsMaskedByCollectionRead(
   collectionId: string,
   removedReaders: string[],
-  client: DbClient,
-  ownerId: string,
-  actorId: string
+  client: DbClient
 ) {
   let removed = 0;
   for (const userId of removedReaders) {
-    // Also fence old conflicting grants when a delegation subtree is
-    // revoked. Never silently reveal EDIT by skipping just the DELETE.
-    if (actorId !== ownerId && actorId !== userId) {
-      await assertDelegatedReadAllowed(client, collectionId, userId, ownerId);
-    }
-    // A direct EDIT grant cannot become newly effective as a result of
-    // revocation. Preserve independent direct grants for WRITE and ADMIN.
+    // An existing READ has already superseded EDIT, including old overlaps.
+    // Only admitting a new READ requires issuer authorization. Rechecking it
+    // on removal would let a stale grant prevent revocation of an entire tree.
     const deletion = await client.execute<{ affectedRows: number }>(
       `DELETE ps FROM page_shares ps
        INNER JOIN page_collection_memberships pcm ON pcm.page_id = ps.page_id
@@ -661,11 +655,9 @@ collectionSharingRouter.post(
           const shareCount = await getEffectivePageShareCount(page.id, client, collectionId, { lock: true });
           if (shareCount === 0) firstSharePages.push(page);
 
-          // A collection grant is authoritative even when an older direct EDIT
-          // grant remains stored. Rotate that hidden direct grant in this same
-          // transaction: if the collection grant is later removed, the direct
-          // grant can become authoritative again, and a delayed disconnect for
-          // the superseded generation must not evict that revived session.
+          // READ permanently replaces EDIT after recovery is secured. For
+          // WRITE/ADMIN keep the independent grant but rotate its generation
+          // so delayed disconnects cannot evict a later direct session.
           const directTargetGrant = await client.queryOne<{ generation: string }>(
             `SELECT generation FROM page_shares
              WHERE page_id = ? AND user_id = ? AND permission = 'EDIT'
@@ -673,6 +665,14 @@ collectionSharingRouter.post(
             [page.id, target.id]
           );
           if (directTargetGrant) {
+            overriddenDirectTargetGrants.push({
+              pageId: page.id,
+              shareGeneration: directTargetGrant.generation
+            });
+            if (permission === "READ") {
+              downgradedTargetPages.push(page);
+              continue;
+            }
             const replacementGeneration = createId("share");
             const rotation = await client.execute<{ affectedRows: number }>(
               `UPDATE page_shares
@@ -687,11 +687,6 @@ collectionSharingRouter.post(
                 "A direct page grant changed while collection sharing was being applied."
               );
             }
-            overriddenDirectTargetGrants.push({
-              pageId: page.id,
-              shareGeneration: directTargetGrant.generation
-            });
-            if (permission === "READ") downgradedTargetPages.push(page);
           }
         }
         const fencedPageIds = [...new Set([
@@ -704,6 +699,9 @@ collectionSharingRouter.post(
           // READ replaces the direct EDIT authority, so preserve any local write
           // that can no longer be replayed into the live shared document.
           await preserveRevokedGrantRecovery(page, ownerId, target.id, client);
+        }
+        if (downgradedTargetPages.length) {
+          await deleteDirectEditorsMaskedByCollectionRead(collectionId, [target.id], client);
         }
         const replacedDocumentLineages: Array<{ pageId: string; documentEpoch: string }> = [];
         for (const page of firstSharePages) {
@@ -737,7 +735,8 @@ collectionSharingRouter.post(
         collectionId, targetId: result.targetId,
         previousPermission: null, permission: result.created.permission,
         previousGeneration: null, generation: result.created.share_generation,
-        revokedCollectionGrants: 0, revokedDirectGrants: 0
+        revokedCollectionGrants: 0,
+        revokedDirectGrants: result.created.permission === "READ" ? result.overriddenDirectTargetGrants.length : 0
       });
       for (const lineage of result.replacedDocumentLineages) {
         disconnectPageCollaboratorsForDocumentEpoch(
@@ -822,7 +821,7 @@ collectionSharingRouter.patch(
           throw new ApiError(403, "COLLECTION_GRANT_ISSUER_REQUIRED", "Only the owner or issuing administrator can change this grant");
         }
 
-        if (actor.id !== ownerId && permission === "READ") {
+        if (actor.id !== ownerId && permission === "READ" && existing.permission !== "READ") {
           await assertDelegatedReadAllowed(client, collectionId, sharedUserId, ownerId);
         }
 
@@ -891,11 +890,9 @@ collectionSharingRouter.patch(
         if (cascadedDirectGrants.length > 0) {
           await deleteDelegatedDirectGrants(pages, revokedGrantorIds, client);
         }
-        const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(
-          collectionId,
-          cascadedCollectionGrants.filter((grant) => grant.permission === "READ").map((grant) => grant.userId),
-          client, ownerId, actor.id
-        );
+        const readers = cascadedCollectionGrants.filter((grant) => grant.permission === "READ").map((grant) => grant.userId);
+        if (permission === "READ" || existing.permission === "READ") readers.push(sharedUserId);
+        const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(collectionId, readers, client);
 
         const updated = (await getCollectionShareRows(collectionId, client))
           .find((row) => row.id === sharedUserId);
@@ -1047,7 +1044,7 @@ collectionSharingRouter.delete(
           await deleteDelegatedDirectGrants(pages, revokedGrantorIds, client);
         }
         const removedMaskedDirectGrantCount = await deleteDirectEditorsMaskedByCollectionRead(
-          collectionId, removedReaders, client, ownerId, actor.id
+          collectionId, removedReaders, client
         );
 
         const removedDocumentLineages: Array<{ pageId: string; documentEpoch: string }> = [];

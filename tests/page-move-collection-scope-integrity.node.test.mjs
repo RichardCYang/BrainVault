@@ -144,7 +144,8 @@ test("page PATCH validates the full locked subtree before parent or membership m
   assert.match(cleanup, /cs\.user_id = ps\.user_id/);
   assert.match(cleanup, /cs\.collection_id = \? AND cs\.permission = 'READ'/);
   assert.match(cleanup, /ps\.permission = 'EDIT' AND ps\.page_id IN/);
-  assert.match(cleanup, /\[sourceCollectionId, \.\.\.ids\]/);
+  assert.match(patchRoute.slice(revokeDelegated, removeMasked), /for \(const collectionId of \[sourceCollectionId, destinationCollectionId\]\)/);
+  assert.match(cleanup, /\[collectionId, \.\.\.ids\]/);
   assert.ok(membershipRewrite > scopeValidation,
     "collection memberships must not be rewritten before subtree authorization");
 

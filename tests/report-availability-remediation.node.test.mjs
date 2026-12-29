@@ -215,7 +215,8 @@ test("BV-43: owner recovery revalidates the current session and clears only its 
 function publicationHarness() {
   const transfer = erase("src/lib/data-transfer.ts");
   const rows = [];
-  const { restoreCustomIconPublications } = factory(section(transfer,
+  const { restoreCustomIconPublications } = factory(
+    section(transfer, "async function insertRestoreRows", "async function importRows(") + section(transfer,
     "async function restoreCustomIconPublications(", "const restoreJournalIntegrityDomain"), {
     invalidBackup: (message) => { throw new ApiError(400, "INVALID_BACKUP", message); },
     customIconPublicPath: (owner, file) => `/upload/icons/${owner}/${file}`

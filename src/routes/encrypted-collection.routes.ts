@@ -39,7 +39,7 @@ const legacySlotsSchema = z.object({
   passkey: z.object({ credentialId: base64url(1, 1023), salt: base64url(32), wrapped: envelope(48) }).strict().nullable()
 }).strict();
 const signedSlotsSchema = legacySlotsSchema.extend({
-  version: z.literal(2),
+  version: z.literal([2, 3]),
   signing: z.object({ publicKey: base64url(65), wrapped: envelope(48, 272) }).strict()
 }).strict();
 const keySlotsSchema = z.discriminatedUnion("version", [legacySlotsSchema, signedSlotsSchema]);
@@ -47,7 +47,7 @@ const documentSchema = envelope(17, maxDocumentBytes);
 const stepUpSchema = z.object({ stepUpToken: base64url(32).optional() }).strict();
 const openSchema = stepUpSchema.extend({ previous: z.boolean().optional() }).strict();
 const createSchema = stepUpSchema.extend({
-  id: idSchema, keySlots: signedSlotsSchema, document: documentSchema, signature: base64url(64)
+  id: idSchema, keySlots: signedSlotsSchema.extend({ version: z.literal(3) }), document: documentSchema, signature: base64url(64)
 }).strict();
 const unlockSchema = z.object({ challenge: base64url(40), revision: revisionSchema, signature: base64url(64) }).strict();
 const mutationSchema = z.object({ grant: base64url(40), revision: revisionSchema, signature: base64url(64) }).strict();
@@ -227,7 +227,7 @@ function toOpened(row: CollectionRow, ownerId: string, scope: AuthSessionBoundar
       iv: row.document_iv.toString("base64url"),
       ciphertext: row.document_ciphertext.toString("base64url")
     },
-    ...(keySlots.version === 2 && {
+    ...(keySlots.version !== 1 && {
       challenge: writeGrant(ownerId, row.id, grantScope(scope, row, "unlock")).toString("base64url")
     })
   };
@@ -271,7 +271,7 @@ encryptedCollectionRouter.post("/", parseEncryptedJson, validate({ body: createS
     if (existing) return existing;
     const usage = await client.queryOne<{ total: number }>(
       `SELECT COUNT(*) AS total FROM encrypted_collections
-       WHERE owner_id = ? AND JSON_VALUE(key_slots, '$.version') = 2
+       WHERE owner_id = ? AND JSON_VALUE(key_slots, '$.version') IN (2, 3)
          AND (deleted_at IS NULL OR deleted_at > CURRENT_TIMESTAMP(3) - INTERVAL ? DAY)`,
       [ownerId, deletedCollectionRetentionDays]
     );

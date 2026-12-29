@@ -17,7 +17,7 @@ import { db, transaction, type DbClient } from "../lib/db.js";
 import { disconnectUserCollaborators } from "../lib/collaboration-server.js";
 import { normalizeAuthVersion, verifyPassword } from "../lib/auth.js";
 import { ApiError } from "../lib/http.js";
-import { assertCurrentAuthSession, createAuthSession, type AuthSessionScope } from "../lib/auth-sessions.js";
+import { assertCurrentAuthSession, createAuthSession, enrollmentContextHash, type AuthSessionScope } from "../lib/auth-sessions.js";
 import { clearMfaCeremonyBinding, readMfaCeremonyBinding } from "../lib/mfa-ceremony-cookie.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress, recordLoginAttempt, type LoginAttemptOutcome } from "../lib/login-history.js";
@@ -1161,15 +1161,16 @@ mfaRouter.post(
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
         await client.execute(
           `INSERT INTO mfa_totp_setups
-             (token_hash, user_id, secret_ciphertext, secret_iv, secret_tag, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+             (token_hash, user_id, secret_ciphertext, secret_iv, secret_tag, expires_at, context_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
             hashOpaqueToken(setupToken),
             lockedUser.id,
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.tag,
-            expiresAt(totpSetupLifetimeMs)
+            expiresAt(totpSetupLifetimeMs),
+            enrollmentContextHash(lockedUser.id, authScope)
           ]
         );
         return { ok: true as const };
@@ -1220,9 +1221,9 @@ mfaRouter.post(
         const setup = await client.queryOne<TotpSetupRow>(
           `SELECT token_hash, user_id, secret_ciphertext, secret_iv, secret_tag, expires_at
            FROM mfa_totp_setups
-           WHERE token_hash = ? AND user_id = ? AND expires_at > CURRENT_TIMESTAMP(3)
+           WHERE token_hash = ? AND user_id = ? AND context_hash = ? AND expires_at > CURRENT_TIMESTAMP(3)
            FOR UPDATE`,
-          [setupTokenHash, lockedUser.id]
+          [setupTokenHash, lockedUser.id, enrollmentContextHash(lockedUser.id, authScope)]
         );
         if (!setup) throw new ApiError(400, "TOTP_SETUP_EXPIRED", "The authenticator setup expired");
 
@@ -1386,7 +1387,7 @@ mfaRouter.post(
           lockedUser.id,
           "registration",
           options.challenge,
-          null,
+          enrollmentContextHash(lockedUser.id, authScope),
           {
             name,
             webauthnUserId: options.user.id,
@@ -1416,7 +1417,7 @@ mfaRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { challengeToken, response } = req.body as z.infer<typeof passkeyRegistrationSchema>;
-      const challenge = await consumeChallenge(challengeToken, user.id, "registration", null);
+      const challenge = await consumeChallenge(challengeToken, user.id, "registration", enrollmentContextHash(user.id, authScope));
       const metadata = parseMetadata(challenge.metadata);
       if (Number(metadata.authVersion) !== expectedAuthVersion) {
         throw new ApiError(400, "WEBAUTHN_CHALLENGE_EXPIRED", "The passkey challenge expired");

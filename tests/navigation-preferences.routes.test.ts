@@ -39,7 +39,8 @@ beforeEach(() => {
   database.query.mockResolvedValue([]);
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
     if (sql.includes("FROM users WHERE id = ?")) return { ...user };
-    if (sql.includes("FROM pages p") && params[1] === "pg_visible") return { id: "pg_visible" };
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
+    if (sql.includes("FROM pages p") && params[0] === "pg_visible") return { id: "pg_visible" };
     return undefined;
   });
   database.execute.mockResolvedValue({ affectedRows: 1 });
@@ -65,11 +66,11 @@ describe("Navigation collapse preferences", () => {
     });
     expect(database.query).toHaveBeenCalledWith(
       expect.stringContaining("FROM user_navigation_collapsed_pages np"),
-      [user.id, user.id, user.id]
+      [user.id, user.id, user.id, user.id]
     );
     expect(database.query).toHaveBeenCalledWith(
       expect.stringContaining("FROM user_navigation_page_order no"),
-      [user.id, user.id, user.id]
+      [user.id, user.id, user.id, user.id]
     );
   });
 

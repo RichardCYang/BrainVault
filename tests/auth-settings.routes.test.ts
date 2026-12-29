@@ -217,6 +217,10 @@ describe("Account settings routes", () => {
       .set("Authorization", `Bearer ${token}`)
       .expect(401);
     expect(revoked.body.error.code).toBe("SESSION_REVOKED");
+    const setup = database.execute.mock.calls.find(([sql]) => sql.includes("DELETE FROM mfa_totp_setups"));
+    expect(setup?.[0]).toContain("context_hash = ?");
+    expect(setup?.[1]).toEqual([user.id, expect.stringMatching(/^[a-f0-9]{64}$/)]);
+    expect(database.execute).toHaveBeenCalledWith(expect.stringContaining("kind = 'registration' AND context_hash = ?"), setup?.[1]);
     await request(createApp()).get("/api/auth/me").set("Authorization", `Bearer ${otherToken}`).expect(200);
   });
 

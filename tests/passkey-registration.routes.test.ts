@@ -52,27 +52,38 @@ function registration(challenge: string, publicKey: Buffer) {
 let existingKeys: { credential_id: Buffer; public_key: Buffer; transports: string }[];
 
 beforeEach(() => {
-  let challenge: unknown;
+  let challenge: { challenge: unknown; metadata: unknown; context: unknown } | undefined;
   let saved: unknown;
   existingKeys = [];
   db.query.mockReset().mockResolvedValue(existingKeys);
   db.queryOne.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
     if (sql.includes("FROM users WHERE id")) return user;
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0] };
-    if (sql.includes("FROM webauthn_challenges")) return challenge;
+    if (sql.includes("FROM webauthn_challenges")) return challenge?.context === params[3] ? challenge : undefined;
     if (sql.includes("FROM mfa_step_up_sessions")) return { token_hash: params[0] };
     if (sql.includes("AS passkey_count")) return { totp_enabled: 0, passkey_count: existingKeys.length };
     if (sql.includes("COUNT(*) AS total")) return { total: existingKeys.length };
     if (sql.includes("FROM user_passkeys")) return saved;
   });
   db.execute.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
-    if (sql.includes("INSERT INTO webauthn_challenges")) challenge = { challenge: params[3], metadata: params[5] };
+    if (sql.includes("INSERT INTO webauthn_challenges")) challenge = { challenge: params[3], metadata: params[5], context: params[4] };
     if (sql.includes("INSERT INTO user_passkeys")) saved = { id: params[0], public_key: params[4] };
     return { affectedRows: 1 };
   });
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+it("only accepts a registration challenge in its originating session", async () => {
+  const { body } = await post(base + "/options").send({ currentPassword, name: "Key" }).expect(200);
+  const response = registration(body.options.challenge, createPasskeyFixture("ec").publicKey);
+  const data = { challengeToken: body.challengeToken, response };
+  const other = signAuthToken({ sub: user.id, username: user.username, authVersion: 1, sessionId: "ses_second" });
+  const rejected = await request(createApp()).post(base).set("Origin", origin)
+    .set("Cookie", `${authSessionCookieName}=${other}`).send(data).expect(400);
+  expect(rejected.body.error.code).toBe("WEBAUTHN_CHALLENGE_EXPIRED");
+  await post(base).send(data).expect(201);
+});
 
 it("only offers a phone setup link for an authenticated HTTPS WebAuthn site", async () => {
   const path = base + "/phone-setup.png";

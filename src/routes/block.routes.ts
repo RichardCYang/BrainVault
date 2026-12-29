@@ -737,8 +737,8 @@ function isAuthoritativePartialMutationReplay(basePageContentVersion: number | u
 
 async function assertParentBlock(parentBlockId: string | null | undefined, pageId: string, client: DbClient = db) {
   if (!parentBlockId) return;
-  const parent = await client.queryOne("SELECT id FROM blocks WHERE id = ? AND page_id = ?", [parentBlockId, pageId]);
-  if (!parent) throw new ApiError(400, "INVALID_PARENT_BLOCK", "Parent block must exist on the same page");
+  const parent = await client.queryOne<{ id: string }>("SELECT id FROM blocks WHERE id = ? AND page_id = ?", [parentBlockId, pageId]);
+  if (parent?.id !== parentBlockId) throw new ApiError(400, "INVALID_PARENT_BLOCK", "Parent block must exist on the same page");
   const rows = await client.query<{ id: string; parent_block_id: string | null }>(
     "SELECT id, parent_block_id FROM blocks WHERE page_id = ?", [pageId]
   );

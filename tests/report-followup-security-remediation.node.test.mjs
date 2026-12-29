@@ -35,6 +35,8 @@ test("BV-37 bookmark image rendering rejects application API paths by default", 
   assert.equal(context.imageSource("/ap\ti/data/export", { allowData: false }), null);
   assert.equal(context.imageSource("/%61pi/data/export", { allowData: false }), null);
   assert.equal(context.imageSource("/safe/../api/data/export", { allowData: false }), null);
+  assert.equal(context.imageSource("/assets%2f..%2fapi/thumbnail", { allowData: false }), null);
+  assert.equal(context.imageSource("/assets%252f..%252fAPI/thumbnail", { allowData: false }), null);
   assert.equal(
     context.imageSource("/api/pages/page-1/cover?v=1", {
       allowData: false,

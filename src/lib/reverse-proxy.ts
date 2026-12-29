@@ -158,6 +158,8 @@ export function forwardedForAddresses(headers: IncomingHttpHeaders) {
   if (Array.isArray(value) && value.length !== 1) return null;
   const candidate = Array.isArray(value) ? value[0] : value;
   if (typeof candidate !== "string" || !candidate.trim()) return [];
+  // Interface scopes only have meaning on the host owning the socket.
+  if (candidate.includes("%")) return null;
 
   const addresses = candidate
     .split(",")

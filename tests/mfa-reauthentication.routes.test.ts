@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { env } from "../src/config/env.js";
 import { signAuthToken } from "../src/lib/auth.js";
+import { generateTotpCode } from "../src/lib/mfa.js";
 import { authSessionCookieName } from "../src/lib/session-cookie.js";
 
 const db = vi.hoisted(() => ({ query: vi.fn(), queryOne: vi.fn(), execute: vi.fn() }));
@@ -23,6 +24,7 @@ const routes = [
 ] as const;
 
 let cookie: string;
+let otherCookie: string;
 let state: {
   used: boolean;
   failed_login_attempts: number;
@@ -34,6 +36,9 @@ let state: {
 beforeEach(() => {
   const user = { id: randomBytes(8).toString("hex"), username: "test", auth_version: 1, country_login_mode: "OFF", password_hash };
   cookie = `${authSessionCookieName}=${signAuthToken({ sub: user.id, username: user.username, authVersion: 1 })}`;
+  otherCookie = `${authSessionCookieName}=${signAuthToken({
+    sub: user.id, username: user.username, authVersion: 1, sessionId: "ses_other"
+  })}`;
   state = {
     used: false,
     failed_login_attempts: env.AUTH_LOGIN_LOCK_THRESHOLD - 1,
@@ -68,6 +73,28 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+it("binds TOTP setup to the initiating session until verification", async () => {
+  const setup = await request(app).post("/api/auth/mfa/totp/setup").set("Origin", env.PUBLIC_ORIGIN)
+    .set("Cookie", cookie).send({ currentPassword: password, stepUpToken: randomBytes(32).toString("base64url") }).expect(200);
+  const [hash, userId, secret_ciphertext, secret_iv, secret_tag, , context] =
+    db.execute.mock.calls.find(([sql]) => sql.includes("INSERT INTO mfa_totp_setups"))![1];
+  expect(context).toMatch(/^[a-f0-9]{64}$/);
+  const query = db.queryOne.getMockImplementation()!;
+  db.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+    if (sql.includes("FROM mfa_totp_setups")) {
+      expect(sql).toContain("context_hash = ?");
+      return params[0] === hash && params[1] === userId && params[2] === context
+        ? { secret_ciphertext, secret_iv, secret_tag } : undefined;
+    }
+    return query(sql, params);
+  });
+  const verify = (session: string) => request(app).post("/api/auth/mfa/totp/verify")
+    .set("Origin", env.PUBLIC_ORIGIN).set("Cookie", session)
+    .send({ setupToken: setup.body.setupToken, code: generateTotpCode(setup.body.secret) });
+  expect((await verify(otherCookie).expect(400)).body.error.code).toBe("TOTP_SETUP_EXPIRED");
+  await verify(cookie).expect(200);
+});
 
 describe("Password change with MFA", () => {
   const send = (stepUpToken?: string) => request(app).post("/api/auth/password")

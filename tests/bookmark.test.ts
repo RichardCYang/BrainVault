@@ -215,8 +215,11 @@ describe("bookmark data normalization and rendering", () => {
     expect(html).toContain("Unsafe &lt;script&gt;");
     expect(html).not.toContain("<script>");
 
-    const sanitized = renderBlockHtml("BOOKMARK", "", false, metadata);
-    expect(sanitized).toContain('referrerpolicy="no-referrer"');
+    // Stored metadata must contain canonical URLs and no duplicate items.
+    const sanitized = renderBlockHtml("BOOKMARK", "", false, { bookmark: getBookmarkData(metadata) });
+    expect(renderBlockHtml("BOOKMARK", "", false, metadata)).not.toContain("https://example.com/post");
+    expect(sanitized).not.toContain("<img");
+    expect(sanitized).toContain('rel="noopener noreferrer"');
     expect(sanitized).toContain('target="_blank"');
     expect(sanitized).not.toContain("javascript:");
   });

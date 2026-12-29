@@ -369,8 +369,10 @@ test("stored block metadata is revalidated before rendering and response project
   assert.match(integrity, /export function validateStoredBlockMetadata/);
   assert.match(integrity, /metadataSchema\.safeParse\(decoded\)/);
   assert.match(integrity, /assertStructuredBlockMetadataIntegrity\(type, envelope\.data\)/);
-  assert.match(mappers, /const metadata = validateStoredBlockMetadata\(row\.type, row\.metadata\)/);
-  assert.match(mappers, /renderBlockHtml\(row\.type, row\.markdown, Boolean\(row\.checked\), metadata\)/);
+  assert.match(mappers, /const stored = validateStoredBlockMetadata\(row\.type, row\.metadata\)/);
+  assert.match(mappers, /const bookmark = row\.type === "BOOKMARK" && stored \? normalizeBookmarkMetadata\(stored\) : null/);
+  assert.match(mappers, /const metadata = bookmark \?\? stored/);
+  assert.match(mappers, /renderBlockHtml\(row\.type, markdown, Boolean\(row\.checked\), metadata\)/);
   assert.match(markdown, /const safeMetadata = validateStoredBlockMetadata\(type, metadata\)/);
   assert.match(history, /metadata: validateStoredBlockMetadata\(block\.type, block\.metadata\)/);
 });
