@@ -19647,6 +19647,7 @@ body.auth-mode {
 }
 
 .auth-passkey-login[aria-disabled="true"]:not(:disabled),
+#account-passkey-register[aria-disabled="true"]:not(:disabled),
 #auth-submit[aria-disabled="true"]:not(:disabled) {
   cursor: progress;
   opacity: 0.5;

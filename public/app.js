@@ -1451,6 +1451,7 @@ const elements = {
   accountPasskeyName: $("#account-passkey-name"),
   accountPasskeyRegistrationTarget: $("#account-passkey-registration-target"),
   accountPasskeyRegistrationHelp: $("#account-passkey-registration-help"),
+  accountPasskeyRegistrationMessage: $("#account-passkey-registration-message"),
   accountPasskeyRegister: $("#account-passkey-register"),
   accountPasskeySupport: $("#account-passkey-support"),
   accountPasskeyList: $("#account-passkey-list"),
@@ -2595,7 +2596,12 @@ function prepareRegistrationOptions(options) {
     ...options,
     challenge: base64UrlToArrayBuffer(options.challenge),
     user: { ...options.user, id: base64UrlToArrayBuffer(options.user.id) },
-    extensions: { ...options.extensions, prf: {} },
+    // Firefox on Windows can reject an empty PRF request before showing the
+    // chooser (Mozilla bug 2106402). Request PRF with a disposable input.
+    extensions: {
+      ...options.extensions,
+      prf: { eval: { first: crypto.getRandomValues(new Uint8Array(32)) } }
+    },
     excludeCredentials: (options.excludeCredentials ?? []).map((credential) => ({
       ...credential,
       id: base64UrlToArrayBuffer(credential.id)
@@ -2616,11 +2622,14 @@ function prepareAuthenticationOptions(options) {
 
 function serializeRegistrationCredential(credential) {
   const response = credential.response;
+  // PRF output is local key material and is never needed for registration.
+  const clientExtensionResults = { ...credential.getClientExtensionResults() };
+  delete clientExtensionResults.prf;
   const serialized = {
     id: credential.id,
     rawId: arrayBufferToBase64Url(credential.rawId),
     type: credential.type,
-    clientExtensionResults: credential.getClientExtensionResults(),
+    clientExtensionResults,
     response: {
       clientDataJSON: arrayBufferToBase64Url(response.clientDataJSON),
       attestationObject: arrayBufferToBase64Url(response.attestationObject),
@@ -2660,8 +2669,9 @@ function serializeAuthenticationCredential(credential, clientExtensionResults = 
   return serialized;
 }
 
-async function createWebAuthnCredential(options) {
+async function createWebAuthnCredential(options, { trigger = null } = {}) {
   if (!isWebAuthnSupported()) throw new Error(t("mfa.passkeyUnsupported"));
+  assertWebAuthnForeground(trigger);
   const credential = await navigator.credentials.create({ publicKey: prepareRegistrationOptions(options) });
   if (!credential) throw new Error(t("mfa.passkeyOperationCancelled"));
   return serializeRegistrationCredential(credential);
@@ -2740,6 +2750,9 @@ function normalizeWebAuthnError(error) {
 }
 
 function normalizePasskeyRegistrationError(error, registrationTarget) {
+  if (error?.name === "UnknownError") {
+    return new Error(t("errors.PASSKEY_REGISTRATION_FAILED"));
+  }
   if (registrationTarget === "remote") {
     if (error?.name === "NotAllowedError" || error?.name === "AbortError") {
       return new Error(t("mfa.passkeyRemoteOperationCancelled"));
@@ -5173,7 +5186,7 @@ function requireMfaPassword() {
   return null;
 }
 
-async function requestMfaStepUpToken({ trigger = null, action, resourceId = null } = {}) {
+async function requestMfaStepUpToken({ trigger = null, action, resourceId = null, setMessage = setAccountMessage } = {}) {
   const passkeys = Array.isArray(state.mfaStatus.passkeys) ? state.mfaStatus.passkeys : [];
   if (!state.mfaStatus.totpEnabled && !passkeys.length) return null;
   if (typeof action !== "string" || !action) throw new Error(t("mfa.stepUpRequired"));
@@ -5200,7 +5213,7 @@ async function requestMfaStepUpToken({ trigger = null, action, resourceId = null
   const setupError = passkeySetupError();
   if (setupError) throw new Error(setupError);
   if (!isWebAuthnSupported()) throw new Error(t("mfa.stepUpPasskeyRequired"));
-  setAccountMessage(t("mfa.stepUpPasskeyPrompt"));
+  setMessage(t("mfa.stepUpPasskeyPrompt"));
   const optionsData = await api("/api/auth/mfa/step-up/passkey/options", { method: "POST", body: scope });
   const response = await getWebAuthnCredential(optionsData.options, { trigger });
   const result = await api("/api/auth/mfa/step-up/passkey/verify", {
@@ -5321,10 +5334,21 @@ function renderPasskeyList() {
 
 function setAccountPasskeyRegistering(registering) {
   state.accountPasskeyRegistering = Boolean(registering);
-  const disabled = !isWebAuthnSupported() || state.accountPasskeyRegistering || Boolean(passkeySetupError());
-  elements.accountPasskeyRegister.disabled = disabled;
+  const unavailable = !isWebAuthnSupported() || Boolean(passkeySetupError());
+  const disabled = unavailable || state.accountPasskeyRegistering;
+  // Keep the initiating button focusable while fetching WebAuthn options.
+  elements.accountPasskeyRegister.disabled = unavailable;
+  elements.accountPasskeyRegister.setAttribute("aria-disabled", String(disabled));
   elements.accountPasskeyName.disabled = disabled;
   elements.accountPasskeyRegistrationTarget.disabled = disabled;
+}
+
+function setPasskeyRegistrationMessage(message = "", isError = false) {
+  const status = elements.accountPasskeyRegistrationMessage;
+  status.textContent = message;
+  status.classList.toggle("hidden", !message);
+  status.classList.toggle("error", isError);
+  if (message) status.scrollIntoView?.({ block: "nearest" });
 }
 
 function renderMfaSettings() {
@@ -24531,18 +24555,20 @@ elements.accountTotpDisable.addEventListener("click", async (event) => {
 
 elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (state.accountPasskeyRegistering) return;
   const targetKey = getAccountAvatarTargetKey(state.user);
   const currentPassword = requireMfaPassword();
   if (!targetKey || !currentPassword) return;
   const name = elements.accountPasskeyName.value.trim();
   const registrationTarget = getPasskeyRegistrationTarget();
   if (!name) {
-    setAccountMessage(t("mfa.nameRequired"), true);
+    setPasskeyRegistrationMessage(t("mfa.nameRequired"), true);
     elements.accountPasskeyName.focus();
     return;
   }
-  if (!isWebAuthnSupported()) {
-    setAccountMessage(t("mfa.passkeyUnsupported"), true);
+  const setupError = passkeySetupError();
+  if (setupError || !isWebAuthnSupported()) {
+    setPasskeyRegistrationMessage(setupError || t("mfa.passkeyUnsupported"), true);
     return;
   }
 
@@ -24551,15 +24577,17 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
   try {
     const stepUpToken = await requestMfaStepUpToken({
       trigger: elements.accountPasskeyRegister,
-      action: "passkey-register"
+      action: "passkey-register",
+      setMessage: setPasskeyRegistrationMessage
     });
-    setAccountMessage(t(registrationTarget === "remote" ? "mfa.passkeyAddingRemote" : "mfa.passkeyAdding"));
+    if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
+    setPasskeyRegistrationMessage(t(registrationTarget === "remote" ? "mfa.passkeyAddingRemote" : "mfa.passkeyAdding"));
     const optionsData = await api("/api/auth/mfa/passkeys/options", {
       method: "POST",
       body: { currentPassword, name, registrationTarget, ...(stepUpToken ? { stepUpToken } : {}) }
     });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
-    const response = await createWebAuthnCredential(optionsData.options);
+    const response = await createWebAuthnCredential(optionsData.options, { trigger: elements.accountPasskeyRegister });
     if (!isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) return;
     await api("/api/auth/mfa/passkeys", {
       method: "POST",
@@ -24572,11 +24600,11 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
     elements.accountPasskeyRegisterForm.reset();
     await loadMfaSettings({ showLoading: false });
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) {
-      setAccountMessage(t("mfa.passkeyAdded"));
+      setPasskeyRegistrationMessage(t("mfa.passkeyAdded"));
     }
   } catch (error) {
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) {
-      setAccountMessage(normalizePasskeyRegistrationError(error, registrationTarget).message, true);
+      setPasskeyRegistrationMessage(normalizePasskeyRegistrationError(error, registrationTarget).message, true);
     }
   } finally {
     if (isCurrentAccountSecurityOperation(accountSecurityOperationGuards.passkeyRegister, operation)) {
@@ -24585,6 +24613,8 @@ elements.accountPasskeyRegisterForm.addEventListener("submit", async (event) => 
   }
 });
 
+elements.accountPasskeyRegisterForm.addEventListener("reset", () => setPasskeyRegistrationMessage());
+elements.accountPasskeyRegisterForm.addEventListener("input", () => setPasskeyRegistrationMessage());
 elements.accountPasskeyRegistrationTarget.addEventListener("change", () => {
   void refreshPasskeyRegistrationSupport();
 });

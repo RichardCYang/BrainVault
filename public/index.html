@@ -1188,8 +1188,9 @@
                         <option value="remote" data-i18n="mfa.passkeyRegistrationRemote">Phone or tablet by QR code</option>
                       </select>
                     </div>
-                    <button id="account-passkey-register" type="submit" data-i18n="mfa.addPasskey">Add passkey</button>
+                    <button id="account-passkey-register" type="submit" aria-describedby="account-passkey-registration-message" data-i18n="mfa.addPasskey">Add passkey</button>
                   </form>
+                  <div id="account-passkey-registration-message" class="account-settings-message hidden" role="status" aria-live="polite"></div>
                   <div id="account-passkey-registration-help" class="field-help" data-i18n="mfa.passkeyRegistrationAutomaticHint">Use the normal browser chooser, or select QR registration to explicitly request a nearby phone or tablet.</div>
                   <div id="account-passkey-support" class="field-help"></div>
                   <div id="account-passkey-list" class="passkey-list" aria-live="polite"></div>
