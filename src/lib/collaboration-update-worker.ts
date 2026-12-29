@@ -87,6 +87,7 @@ type CollaborationUpdateValidationSuccess = {
   relocatedBlocks: number;
   workspaceChange: {
     contentDelta: number;
+    nonAttachmentCount: number;
     addedBlockIds: string[];
     repairIds?: string[];
     addedAttachments?: CollaborationMaterialization["blocks"];
@@ -249,6 +250,7 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
       }
       workspaceChange = {
         contentDelta: projected.bytes - projectedDocument(prior).bytes,
+          nonAttachmentCount: projected.blocks.reduce((count, block) => count + Number(block.type !== "ATTACHMENT"), 0),
         repairIds,
         addedBlockIds: materialization.blocks.filter((block) => !previous.has(block.id)).map((block) => block.id),
         ...(addedAttachments.length ? { addedAttachments } : {})

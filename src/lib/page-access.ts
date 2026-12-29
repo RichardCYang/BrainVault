@@ -176,7 +176,8 @@ export async function getPageAccess(
     `SELECT ${pageRowProjection()} FROM pages WHERE id = ?${lockPage ? " FOR UPDATE" : ""}`,
     [pageId]
   );
-  if (!page) throw notFound("Page");
+  // SQL ignores case, but rooms, grants and filesystem keys require the stored spelling.
+  if (!page || page.id !== pageId) throw notFound("Page");
 
   // A page-row locking read is current, but it does not refresh an InnoDB
   // REPEATABLE READ snapshot that an earlier plain SELECT established. Direct
@@ -263,13 +264,13 @@ export async function getOwnedPage(pageId: string, ownerId: string, client: DbCl
     `SELECT ${pageRowProjection()} FROM pages WHERE id = ? AND owner_id = ?`,
     [pageId, ownerId]
   );
-  if (!page) throw notFound("Page");
+  if (!page || page.id !== pageId) throw notFound("Page");
   return page;
 }
 
 export async function getBlockAccess(blockId: string, userId: string, client: DbClient = db) {
   const block = await client.queryOne<BlockRow>("SELECT * FROM blocks WHERE id = ?", [blockId]);
-  if (!block) throw notFound("Block");
+  if (!block || block.id !== blockId) throw notFound("Block");
   try {
     const access = await getPageAccess(block.page_id, userId, client);
     return { block, access };
@@ -299,7 +300,7 @@ export function toAccessPayload(
       : access.role === "OWNER"
         ? "OWNER"
         : "EDIT",
-    collectionId: access.collectionId,
+    collectionId: access.scope === "PAGE" ? null : access.collectionId,
     canEdit,
     canManageSharing,
     canManagePage: canAdminister,

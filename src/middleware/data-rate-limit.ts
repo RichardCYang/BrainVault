@@ -55,8 +55,8 @@ export function dataExportConcurrencyLimit(req: Request, res: Response, next: Ne
     });
     return;
   }
-  // Leave one archive slot for snapshots so download delivery cannot consume it.
-  if (activeDataExportCount >= Math.max(1, env.DATA_EXPORT_MAX_CONCURRENT - 1)) {
+  // Snapshot creation already owns separate standard and safety slots.
+  if (activeDataExportCount >= env.DATA_EXPORT_MAX_CONCURRENT) {
     res.setHeader("Retry-After", "5");
     res.status(503).json({
       error: {

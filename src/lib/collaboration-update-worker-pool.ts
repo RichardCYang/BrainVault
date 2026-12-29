@@ -44,6 +44,7 @@ type HistoryMaterializationRequest = {
 export type CollaborationValidationResult = {
   workspaceChange?: {
     contentDelta: number;
+    nonAttachmentCount: number;
     addedBlockIds: string[];
     repairIds?: string[];
     addedAttachments?: CollaborationMaterialization["blocks"];

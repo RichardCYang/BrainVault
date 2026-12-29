@@ -685,7 +685,7 @@ const restorePageDeleteReceiptInvalidationIndex = dataTransferSource.indexOf(
   'DELETE FROM page_delete_mutations'
 );
 const restoreBlockOrderReceiptInvalidationIndex = dataTransferSource.indexOf(
-  'DELETE FROM block_order_mutations WHERE owner_id = ?'
+  'DELETE receipts FROM block_order_mutations receipts'
 );
 const restoreBlockMoveReceiptInvalidationIndex = dataTransferSource.indexOf(
   'DELETE bmm FROM block_move_mutations bmm'

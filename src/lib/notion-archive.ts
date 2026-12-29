@@ -1,6 +1,6 @@
 import { posix as path } from "node:path";
 import MarkdownIt from "markdown-it";
-import { DomUtils, parseDocument } from "htmlparser2";
+import { DomHandler, DomUtils, Parser, parseDocument } from "htmlparser2";
 import { env } from "../config/env.js";
 import { sanitizeDisplayLabel } from "../utils/display-label.js";
 import { maxPageHierarchyDepth } from "../utils/hierarchy.js";
@@ -24,7 +24,7 @@ const notionIdPattern = /(?:^|[ -])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-
 const partPattern = /^export(?:block)?-[a-f0-9-]+(?:-part-\d+)?\.zip$/i;
 const imageTypes = new Map([
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
-  [".gif", "image/gif"], [".webp", "image/webp"], [".bmp", "image/bmp"]
+  [".gif", "image/gif"], [".webp", "image/webp"]
 ]);
 const markdown = new MarkdownIt({ html: true, linkify: true, breaks: true });
 
@@ -222,17 +222,20 @@ function nearestPage(directory: string, byStem: Map<string, Document>) {
   return undefined;
 }
 
-function parseHtml(source: string) {
-  const document = parseDocument(source);
-  const pending = [{ node: document as ReturnType<typeof parseDocument> | (typeof document.children)[number], depth: 0 }];
-  while (pending.length) {
-    const { node, depth } = pending.pop()!;
-    if (depth > 128) tooLarge("The Notion document contains excessively nested HTML.");
-    if ("children" in node) {
-      for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
-    }
+class NotionDomHandler extends DomHandler {
+  private nodes = 0;
+
+  protected override addNode(node: HtmlNode) {
+    if (this.tagStack.length > 128) tooLarge("The Notion document contains excessively nested HTML.");
+    if (++this.nodes > 200_000) tooLarge("The Notion document contains too many HTML nodes.");
+    super.addNode(node);
   }
-  return document;
+}
+
+function parseHtml(source: string) {
+  const handler = new NotionDomHandler();
+  new Parser(handler).end(source);
+  return handler.root;
 }
 
 type HtmlNode = ReturnType<typeof parseDocument>["children"][number];

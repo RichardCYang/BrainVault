@@ -57,7 +57,7 @@ function collaborationSessionPageKey(req: Request) {
   const userId = typeof req.user?.id === "string" ? req.user.id : "";
   const pageId = typeof req.params?.pageId === "string" ? req.params.pageId : "";
   return userId && pageId
-    ? hashRateLimitKey("collaboration-session-page", `${userId}:${pageId}`)
+    ? hashRateLimitKey("collaboration-session-page", `${userId}:${pageId.toLowerCase()}`)
     : `ip:${clientIpKey(req)}`;
 }
 

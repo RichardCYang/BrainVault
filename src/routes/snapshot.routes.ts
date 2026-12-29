@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { abortOnIdleStream } from "../lib/stream-idle-timeout.js";
 import { z } from "zod";
 import {
   createWorkspaceSnapshot,
@@ -67,7 +68,15 @@ snapshotRouter.get<SnapshotRouteParams>("/:snapshotId/diff",
       const diff = await diffWorkspaceSnapshot(user.id, req.params.snapshotId);
       if (res.destroyed) return;
       await transaction((client) => assertCurrentAuthSessionBoundary(user.id, authScope, client));
-      if (!res.destroyed) res.json({ diff });
+      if (!res.destroyed) {
+        const socket = res.socket;
+        if (socket) {
+          const stop = abortOnIdleStream(() => socket.bytesWritten, () => res.destroy(), 8 * 1024);
+          res.once("finish", stop);
+          res.once("close", stop);
+        }
+        res.json({ diff });
+      }
     } finally {
       finishDataExportProcessing(res);
     }

@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { readUint8, readVarInt, readVarUint } from "lib0/decoding";
 import { assertYjsDeleteSetBudget } from "./yjs-delete-set-budget.js";
 
 export class InvalidYjsUpdateError extends Error {
@@ -26,9 +27,61 @@ export type ValidatedYjsUpdate = {
 // excessive number of top-level update sections.
 const maxYjsClientSections = 100_000;
 const maxYjsTotalStructs = 100_000;
+const maxAnyValues = 100_000;
+const maxAnyDepth = 32;
+const maxAnyCollectionLength = 10_000;
 
 class BoundedUpdateDecoderV1 extends Y.UpdateDecoderV1 {
   private structsRead = 0;
+  private remainingValues = maxAnyValues;
+
+  // lib0's readAny recurses internally. Walk the V1 value tags first without
+  // allocating their containers. All values share the bounded update cursor
+  // and a single node budget, including separate items in one ContentAny.
+  private skipBytes(length: number) {
+    const cursor = this.restDecoder;
+    if (!Number.isSafeInteger(length) || length < 0 || length > cursor.arr.length - cursor.pos) {
+      throw new InvalidYjsUpdateError("Invalid collaboration value length");
+    }
+    cursor.pos += length;
+  }
+
+  private scanValue(depth: number) {
+    if (depth > maxAnyDepth || --this.remainingValues < 0) {
+      throw new InvalidYjsUpdateError("The collaboration update exceeds its value budget");
+    }
+    const cursor = this.restDecoder;
+    const tag = readUint8(cursor);
+    switch (tag) {
+      case 127: case 126: case 121: case 120: return; // undefined, null, booleans
+      case 125: readVarInt(cursor); return;
+      case 124: this.skipBytes(4); return;
+      case 123: case 122: this.skipBytes(8); return;
+      case 119: case 116: this.skipBytes(readVarUint(cursor)); return; // string or binary
+      case 118: case 117: {
+        const count = readVarUint(cursor);
+        if (count > maxAnyCollectionLength || count > this.remainingValues) {
+          throw new InvalidYjsUpdateError("The collaboration collection is too large");
+        }
+        for (let index = 0; index < count; index++) {
+          if (tag === 118) this.skipBytes(readVarUint(cursor)); // object key
+          this.scanValue(depth + 1);
+        }
+        return;
+      }
+      default: throw new InvalidYjsUpdateError("Unknown collaboration value type");
+    }
+  }
+
+  override readAny() {
+    const start = this.restDecoder.pos;
+    this.scanValue(0);
+    const end = this.restDecoder.pos;
+    this.restDecoder.pos = start;
+    const value = super.readAny();
+    if (this.restDecoder.pos !== end) throw new InvalidYjsUpdateError();
+    return value;
+  }
 
   readInfo() {
     this.structsRead += 1;

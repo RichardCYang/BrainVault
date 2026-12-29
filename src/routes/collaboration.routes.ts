@@ -1,10 +1,10 @@
 import { Router, raw } from "express";
 import { z } from "zod";
 import { db, transaction, type DbClient } from "../lib/db.js";
-import { admitPageProjection, assertPagesFitSharedDocument, assertStoredPageResourceBudget, addPageBlockUsage, emptyPageResourceUsage } from "../lib/page-resource-limits.js";
+import { admitPageProjection, assertPagesFitSharedDocument, assertSharedBlockCount, assertStoredPageResourceBudget, addPageBlockUsage, emptyPageResourceUsage } from "../lib/page-resource-limits.js";
 import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
 import { requireRecentAuthentication, requireAuth, requireRequestAuthScope } from "../middleware/auth.js";
-import { reserveMediaDownload } from "../middleware/workspace-read-limits.js";
+import { reserveMediaDownload, workspaceQueryRateLimit } from "../middleware/workspace-read-limits.js";
 import {
   collaborationSessionPageRateLimit,
   collaborationShareAccountRateLimit,
@@ -93,6 +93,7 @@ import {
   deleteRecoveryCandidate,
   directRecoveryLineageKey,
   getRecoveryCandidate,
+  readRecoveryDownloadInfo,
   grantDirectPageRecovery,
   grantLegacyYjsPageRecovery,
   grantYjsPageRecovery,
@@ -1280,7 +1281,7 @@ collaborationRouter.delete(
            FOR UPDATE`,
           [pageId, sharedUserId]
         );
-        if (!existingShare) throw notFound("Page share");
+        if (!existingShare || existingShare.user_id !== sharedUserId) throw notFound("Page share");
         if (existingShare.generation !== expectedGeneration) {
           throw new ApiError(
             409,
@@ -1521,20 +1522,22 @@ collaborationRouter.get("/recovery/candidates", async (req, res, next) => {
 
 collaborationRouter.get(
   "/recovery/candidates/:candidateId",
+  workspaceQueryRateLimit,
   validate({ params: recoveryCandidateParamsSchema }),
   async (req, res, next) => {
     try {
       const user = requireUser(req.user);
-      const candidate = await getRecoveryCandidate(String(req.params.candidateId), user.id);
-      if (req.method === "GET") {
-        await reserveMediaDownload(user.id, candidate.payload.length, res);
-      }
+      const candidate = await readRecoveryDownloadInfo(String(req.params.candidateId), user.id);
+      const head = req.method === "HEAD";
+      if (!head) await reserveMediaDownload(user.id, candidate.bytes, res);
+      const content = head ? null : await getRecoveryCandidate(candidate, user.id);
       const safeFilename = `${candidate.id}-${candidate.kind === "DIRECT_DRAFT" ? "draft.json" : "yjs.bin"}`;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
-      res.setHeader("X-BrainVault-Recovery-SHA256", candidate.payload_sha256);
-      res.send(candidate.payload);
+      res.setHeader("X-BrainVault-Recovery-SHA256", candidate.sha256);
+      res.setHeader("Content-Length", String(candidate.bytes));
+      res.end(content?.payload);
     } catch (error) {
       next(error);
     }
@@ -1569,7 +1572,7 @@ collaborationRouter.post(
     try {
       const user = requireUser(req.user);
       const authScope = requireRequestAuthScope(req);
-      const pageId = String(req.params.pageId);
+      const requestedPageId = String(req.params.pageId);
       if (!collaborationSessionSchema.safeParse(req.body).success) {
         throw new ApiError(
           409,
@@ -1587,7 +1590,8 @@ collaborationRouter.post(
       }
       const session = await transaction(async (client) => {
         await assertCurrentAuthSessionBoundary(user.id, authScope, client);
-        const access = await getPageAccess(pageId, user.id, client, { lockPage: true });
+        const access = await getPageAccess(requestedPageId, user.id, client, { lockPage: true });
+        const pageId = access.page.id;
         assertShareablePage(access.page);
         if (access.shareCount < 1) {
           throw new ApiError(409, "COLLABORATION_DISABLED", "Add at least one shared user to enable collaboration");
@@ -1603,6 +1607,7 @@ collaborationRouter.post(
         );
         return { access, collaborationState, documentBlocks };
       });
+      const pageId = session.access.page.id;
       const authVersion = authScope.authVersion;
       const ticket = signCollaborationToken({
         sub: user.id,
@@ -2182,6 +2187,7 @@ collaborationRouter.put(
               expectedFinalBlockIds.add(row.id);
             }
           }
+          assertSharedBlockCount(expectedFinalBlockIds.size);
           const currentBlockIds = new Set(currentBlocks.map((row) => row.id));
           const canonicalBlockSetMatches = currentBlockIds.size === expectedFinalBlockIds.size
             && [...expectedFinalBlockIds].every((blockId) => currentBlockIds.has(blockId));

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
-import { assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage, pageResourceLimits } from "../src/lib/page-resource-limits.js";
+import { assertSharedBlockCount, assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage, pageResourceLimits } from "../src/lib/page-resource-limits.js";
 
 process.env.NODE_ENV ??= "test";
 const { prepareBlockContent } = await import("../src/lib/collaboration-block-content.ts");
@@ -109,7 +109,7 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
     },
     ApiError, CollaborationDocumentError, CollaborationValidationCapacityError, attachmentTombstoneBytes,
     CollaborationValidationResourceLimitError, CollaborationHistoryTimeoutError,
-    Buffer, console, reserveBackupResourceIds, assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage,
+    Buffer, console, reserveBackupResourceIds, assertSharedBlockCount, assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage,
     toBlocksWithinPageBudget: (blocks) => blocks,
     requireUser: (user) => user,
     requireRequestAuthScope: () => ({ authVersion: 1, workspaceGeneration: 1 }),

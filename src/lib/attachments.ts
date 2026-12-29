@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { syncPath } from "./storage-sync.js";
-import { link, lstat, mkdir, open, readdir, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
+import { assertImageDimensionsWithinLimit } from "./image-dimensions.js";
 import { env } from "../config/env.js";
 import { assessAttachmentFileCountLimit, assessAttachmentStorageLimit } from "./attachment-storage-limit.js";
 import { dataTransferResourceLimits } from "./data-transfer-limits.js";
@@ -187,6 +188,37 @@ async function readAttachmentHeader(filePath: string) {
   }
 }
 
+const previewTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const maxPreviewBytes = 32 * 1024 * 1024;
+let inspectingBytes = 0;
+
+export function canPreviewAttachment(mimeType: string) {
+  return previewTypes.has(mimeType);
+}
+
+// The container parsers inspect all frames. Bound both the individual read
+// and concurrent buffers, independently of the general upload size setting.
+export async function inspectAttachmentImage(handle: FileHandle, mimeType: string, size: number) {
+  if (!canPreviewAttachment(mimeType) || !Number.isSafeInteger(size) || size < 1 || size > maxPreviewBytes) {
+    throw new ApiError(413, "ATTACHMENT_IMAGE_LIMIT", "Previewable images must be at most 32 MiB");
+  }
+  if (inspectingBytes + size > 3 * maxPreviewBytes) {
+    throw new ApiError(503, "ATTACHMENT_IMAGE_BUSY", "Image inspection is busy. Retry shortly.");
+  }
+  inspectingBytes += size;
+  try {
+    const bytes = Buffer.allocUnsafe(size);
+    for (let offset = 0; offset < size;) {
+      const result = await handle.read(bytes, offset, size - offset, offset);
+      if (!result.bytesRead) throw new ApiError(415, "ATTACHMENT_IMAGE_TRUNCATED", "Incomplete attachment image");
+      offset += result.bytesRead;
+    }
+    assertImageDimensionsWithinLimit(mimeType, bytes);
+  } finally {
+    inspectingBytes -= size;
+  }
+}
+
 export async function inspectStoredAttachmentContent(filePath: string, declaredMimeType: string) {
   const mimeType = canonicalizeAttachmentMimeType(declaredMimeType);
   if (!isSafeAttachmentMimeType(mimeType) || isActiveAttachmentMimeType(mimeType)) {
@@ -201,6 +233,15 @@ export async function inspectStoredAttachmentContent(filePath: string, declaredM
   const expectedSignatures = signatureKindsByMimeType.get(mimeType);
   if (expectedSignatures && (!signature || !expectedSignatures.has(signature))) {
     throw new ApiError(415, "ATTACHMENT_CONTENT_TYPE_MISMATCH", "Attachment content does not match its declared media type");
+  }
+  const detected = signature && detectedMimeTypeBySignature.get(signature);
+  if (detected && canPreviewAttachment(detected)) {
+    const handle = await open(filePath, "r");
+    try {
+      await inspectAttachmentImage(handle, detected, (await handle.stat()).size);
+    } finally {
+      await handle.close();
+    }
   }
   return signature;
 }

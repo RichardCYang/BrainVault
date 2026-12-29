@@ -202,7 +202,7 @@ dataRouter.get(
           await transaction((client) => assertCurrentAuthSessionBoundary(user.id, authScope, client));
           if (res.destroyed) throw new Error("Export connection closed");
           if (!res.headersSent && nextCheck === 0) {
-            if (socket) stopIdleTimeout = abortOnIdleStream(() => socket.bytesWritten, () => res.destroy());
+            if (socket) stopIdleTimeout = abortOnIdleStream(() => socket.bytesWritten, () => res.destroy(), 8 * 1024);
             res.status(200);
             res.setHeader("Content-Type", "application/zip");
             res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -300,6 +300,7 @@ dataRouter.post(
       const safetySnapshot = !wantsRestoreWithoutSafetySnapshot(req.header(restoreSafetySnapshotSkipHeader));
       const result = await importUserDataBackup(user.id, uploadPath, authScope, undefined, {
         admission,
+        cancelled: () => res.destroyed,
         beforeReplace: safetySnapshot
           ? async () => { safetyCopy = await createPreRestoreSafetySnapshot(user.id, authScope); }
           : undefined

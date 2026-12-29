@@ -4,7 +4,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import multer from "multer";
 import { z } from "zod";
 import { db, transaction, type DbClient, type DbValue } from "../lib/db.js";
-import { admitPageProjection, assertStoredPageResourceBudget, addPageBlockUsage, pageResourceLimits } from "../lib/page-resource-limits.js";
+import { admitPageProjection, assertSharedUploadCapacity, assertStoredPageResourceBudget, addPageBlockUsage, pageResourceLimits } from "../lib/page-resource-limits.js";
 import { compactBlockOrderSchema, expandCompactBlockOrder } from "../lib/block-order-request.js";
 import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
 import { changedAccordionImages } from "../lib/accordion-image-references.js";
@@ -24,6 +24,8 @@ import {
   getAttachmentFilePath,
   getAttachmentInfo,
   getAttachmentStorageUsage,
+  canPreviewAttachment,
+  inspectAttachmentImage,
   inspectAttachmentUpload,
   lockUserAttachmentGeneration,
   moveAttachmentFile,
@@ -1104,6 +1106,7 @@ blockRouter.post(
             throw new ApiError(409, "PAGE_ARCHIVED", "Restore the page before adding an attachment");
           }
           await assertParentBlock(body.parentBlockId, pageId, client);
+          if (lockedAccess.shareCount > 0) await assertSharedUploadCapacity(client, pageId);
           const currentAttachmentUsage = await getAttachmentStorageUsage(ownerId);
           assertAttachmentStorageLimit(
             currentAttachmentUsage.bytes,
@@ -1277,8 +1280,6 @@ blockRouter.post(
   }
 );
 
-const inlineAttachmentImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
-
 blockRouter.get("/blocks/:blockId/attachment", validate({ params: idParamSchema }), async (req, res, next) => {
   try {
     const user = requireUser(req.user);
@@ -1330,8 +1331,12 @@ blockRouter.get("/blocks/:blockId/attachment", validate({ params: idParamSchema 
 
     try {
       const preview = req.query.preview === "image";
-      if (preview && !inlineAttachmentImageTypes.has(claimedAttachment.info.mimeType)) throw notFound("Attachment preview");
+      if (preview && !canPreviewAttachment(claimedAttachment.info.mimeType)) throw notFound("Attachment preview");
       if (req.method === "GET") await reserveMediaDownload(user.id, claimedAttachment.size, res);
+      if (preview && req.method === "GET") {
+        // Positional reads leave the authorized handle at byte zero for streaming.
+        await inspectAttachmentImage(claimedAttachment.handle, claimedAttachment.info.mimeType, claimedAttachment.size);
+      }
       if (preview) res.setHeader("Content-Disposition", "inline");
       else res.attachment(sanitizeAttachmentDownloadFilename(claimedAttachment.info.originalName));
       res.setHeader("Cache-Control", "private, no-store");

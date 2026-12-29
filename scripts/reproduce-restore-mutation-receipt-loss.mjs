@@ -239,7 +239,7 @@ const result = {
       && !currentTransfer.includes("mutationReceipts.pageVersionResets")
       && !currentTransfer.includes("mutationReceipts.blockCreates"),
     restoreInvalidatesBlockOrderReceipts:
-      currentTransfer.includes('DELETE FROM block_order_mutations WHERE owner_id = ?')
+      currentTransfer.includes('DELETE receipts FROM block_order_mutations receipts')
       && !currentTransfer.includes("FROM block_order_mutations m")
       && !currentTransfer.includes("INSERT INTO block_order_mutations"),
     deliberatelyDoesNotPreserveBlockDeleteReceipts:
@@ -254,7 +254,8 @@ const result = {
       fixedDeleteRetry.conflicted && fixedDeleteRetry.state.files.has(restoredAttachmentId),
     restoreInvalidatesPageDeleteReceipts:
       currentTransfer.includes('DELETE FROM page_delete_mutations')
-      && currentTransfer.includes('workspace_owner_id IS NULL AND actor_id = ?'),
+      && currentTransfer.includes('workspace_owner_id IS NULL AND EXISTS')
+      && currentTransfer.includes('o.resource_id = page_delete_mutations.page_id AND o.owner_id = ?'),
     preservingPageDeleteReceiptWouldDeleteRetainedAttachment:
       unsafePreservedPageDeleteRetry.replayed
       && !unsafePreservedPageDeleteRetry.state.files.has(retainedOrphanAttachmentId),

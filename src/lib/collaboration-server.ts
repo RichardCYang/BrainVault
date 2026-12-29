@@ -3,7 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Server as HttpsServer } from "node:https";
 import type { Socket } from "node:net";
 import { createHash } from "node:crypto";
-import { assertStoredPageResourceBudget } from "./page-resource-limits.js";
+import { assertSharedBlockCount, assertStoredPageResourceBudget } from "./page-resource-limits.js";
 import { cancelActiveBackupExports } from "./active-backup-exports.js";
 import { z } from "zod";
 import { createId } from "./id.js";
@@ -1674,7 +1674,15 @@ export class PageCollaborationHub {
         }
 
         if (validation.workspaceChange) {
-          const { addedBlockIds, addedAttachments = [], contentDelta } = validation.workspaceChange;
+          const { addedBlockIds, addedAttachments = [], contentDelta, nonAttachmentCount } = validation.workspaceChange;
+          if (addedBlockIds.length > addedAttachments.length) {
+            // SQL retains uploads even when a client has not adopted them yet.
+            const uploads = await dbClient.queryOne<{ total: number }>(
+              "SELECT COUNT(*) AS total FROM blocks WHERE page_id = ? AND type = 'ATTACHMENT' FOR UPDATE",
+              [room.pageId]
+            );
+            assertSharedBlockCount(nonAttachmentCount + Number(uploads?.total));
+          }
           await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, contentDelta);
           await reserveCollaborationBlocks(dbClient, access.page.owner_id, room.pageId, addedBlockIds, addedAttachments,
             validation.workspaceChange.repairIds);
@@ -1699,7 +1707,7 @@ export class PageCollaborationHub {
           if (client.socket.isOpen) client.socket.close(1008, "Invalid collaboration update");
           return null;
         }
-        if (error instanceof ApiError && ["WORKSPACE_STORAGE_LIMIT", "INVALID_CUSTOM_ICON", "INVALID_ICON"].includes(error.code)) {
+        if (error instanceof ApiError && ["WORKSPACE_STORAGE_LIMIT", "SHARED_PAGE_BLOCK_LIMIT_EXCEEDED", "INVALID_CUSTOM_ICON", "INVALID_ICON"].includes(error.code)) {
           if (client.socket.isOpen) client.socket.close(1008, error.message);
           return null;
         }

@@ -21,6 +21,26 @@ export const dataTransferResourceLimits = Object.freeze({
   maxShardBytes: 16 * 1024 * 1024
 });
 
+// v7+ removed the inline array ceilings to support larger workspaces. Bound
+// the work per section by the same row overheads used by workspace storage,
+// while retaining at least the legacy allowance for each section.
+export function backupShardRowLimits(budgetBytes: number) {
+  const limits = dataTransferResourceLimits;
+  const contentRows = Math.floor(budgetBytes / 384);
+  const relationRows = Math.floor(budgetBytes / 256);
+  return {
+    blocks: Math.max(limits.maxBlocks, contentRows),
+    pageComments: Math.max(limits.maxPageComments, contentRows),
+    pageVersions: Math.max(limits.maxPageVersions, relationRows),
+    // Every restored tag needs a page link. Retain the previous v8 allowance.
+    tags: Math.max(limits.maxPageTags, relationRows),
+    pageTags: Math.max(limits.maxPageTags, relationRows),
+    pageShares: Math.max(limits.maxPageShares, relationRows),
+    collectionShares: Math.max(limits.maxPageShares, relationRows),
+    customIconPublications: Math.max(limits.maxCustomIconPublications, relationRows)
+  };
+}
+
 /**
  * Bytes of backup JSON one export or restore may hold in memory. A restore
  * keeps roughly twice its JSON size as objects, and up to every configured

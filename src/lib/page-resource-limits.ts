@@ -34,6 +34,26 @@ export const sharedPageResourceLimits = Object.freeze({
   maxBlocks: 5_000
 });
 
+export function assertSharedBlockCount(count: number) {
+  if (!Number.isSafeInteger(count) || count < 0 || count > sharedPageResourceLimits.maxBlocks) {
+    throw new ApiError(409, "SHARED_PAGE_BLOCK_LIMIT_EXCEEDED", "The shared page has reached its block limit");
+  }
+}
+
+// The page lock serializes uploads with Yjs commits. Until the next checkpoint,
+// reserve space for accepted IDs that have not yet appeared in SQL.
+export async function assertSharedUploadCapacity(client: DbClient, pageId: string) {
+  const stored = await client.queryOne<{ total: number }>(
+    "SELECT COUNT(*) AS total FROM blocks WHERE page_id = ? FOR UPDATE", [pageId]
+  );
+  const pending = await client.queryOne<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM pending_collaboration_blocks pending
+     LEFT JOIN blocks b ON b.id = pending.block_id
+     WHERE pending.page_id = ? AND b.id IS NULL FOR UPDATE`, [pageId]
+  );
+  assertSharedBlockCount(Number(stored?.total) + Number(pending?.total) + 1);
+}
+
 /**
  * Refuses to make pages shared, or to open them for live editing, when they
  * hold more blocks than a shared document can. Counts only; no bodies are read.

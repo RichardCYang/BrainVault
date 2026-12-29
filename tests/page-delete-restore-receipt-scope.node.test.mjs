@@ -29,7 +29,7 @@ test("restore cleanup is scoped to the target workspace and indexed", () => {
 
   assert.match(
     transfer,
-    /DELETE FROM page_delete_mutations[\s\S]*workspace_owner_id = \?[\s\S]*workspace_owner_id IS NULL AND actor_id = \?[\s\S]*\[userId, userId\]/
+    /DELETE FROM page_delete_mutations[\s\S]*workspace_owner_id = \?[\s\S]*workspace_owner_id IS NULL AND EXISTS[\s\S]*o\.kind = 'page' AND o\.resource_id = page_delete_mutations\.page_id AND o\.owner_id = \?[\s\S]*\[userId, userId\]/
   );
   assert.doesNotMatch(transfer, /WHERE actor_id = \? OR workspace_owner_id = \?/);
   assert.match(

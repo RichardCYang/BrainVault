@@ -73,7 +73,7 @@ test("each shard is read and validated on its own, within fixed bounds", () => {
   assert.match(load, /totalBytes > dataBudget/);
   assert.match(load, /rows\.length !== shard\.rows/);
   // Both readers load shards before relations are validated, and accept shard entries only when declared.
-  assert.equal(transfer.split("await loadBackupShards(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits);\n  validateManifestRelations(manifest);").length - 1, 2);
+  assert.equal(transfer.match(/await loadBackupShards\(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits(?:, checkProgress)?\);\n  validateManifestRelations\(manifest\);/g)?.length, 2);
   assert.equal(transfer.split("...(manifest.shards ?? []).map((item) => item.path)").length - 1, 2);
 });
 

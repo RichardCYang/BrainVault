@@ -372,13 +372,17 @@ beforeEach(async () => {
       const [id, title, icon, coverUrl, coverPositionX, coverPositionY, archived, collection, ownerId, parentPageId, editVersion, contentVersion, createdAt, updatedAt] = params;
       store.pages.set(String(id), { id, title, icon, cover_url: coverUrl, cover_position_x: coverPositionX, cover_position_y: coverPositionY, is_archived: archived, is_collection: collection, owner_id: ownerId, parent_page_id: parentPageId, edit_version: editVersion, content_version: contentVersion, created_at: createdAt, updated_at: updatedAt });
     } else if (sql.includes("INSERT INTO blocks")) {
-      const [id, importedPageId, parentBlockId, type, markdown, htmlCache, checked, sortOrder, metadata, editVersion, createdAt, updatedAt] = params;
-      store.blocks.set(String(id), { id, page_id: importedPageId, parent_block_id: parentBlockId, type, markdown, html_cache: htmlCache, checked, sort_order: sortOrder, metadata, edit_version: editVersion, created_at: createdAt, updated_at: updatedAt });
+      for (let offset = 0; offset < params.length; offset += 12) {
+        const [id, importedPageId, parentBlockId, type, markdown, htmlCache, checked, sortOrder, metadata, editVersion, createdAt, updatedAt] = params.slice(offset, offset + 12);
+        store.blocks.set(String(id), { id, page_id: importedPageId, parent_block_id: parentBlockId, type, markdown, html_cache: htmlCache, checked, sort_order: sortOrder, metadata, edit_version: editVersion, created_at: createdAt, updated_at: updatedAt });
+      }
     } else if (sql.startsWith("INSERT INTO tags")) {
       const [id, owner_id, name, createdAt] = params;
       store.tags.set(String(id), { id, owner_id, name, created_at: createdAt });
     } else if (sql.startsWith("INSERT INTO page_tags")) {
-      store.pageTags.push({ page_id: String(params[0]), tag_id: String(params[1]) });
+      for (let offset = 0; offset < params.length; offset += 2) {
+        store.pageTags.push({ page_id: String(params[offset]), tag_id: String(params[offset + 1]) });
+      }
     } else if (sql.includes("INSERT INTO collection_shares")) {
       store.collectionShares.push({
         collection_id: String(params[0]), user_id: String(params[1]), permission: String(params[2]),
@@ -393,13 +397,15 @@ beforeEach(async () => {
         shared_at: String(params[5])
       });
     } else if (sql.includes("INSERT INTO page_versions")) {
-      const [importedPageId, revision, pageEditVersion, pageContentVersion, actors, source, changeCount, changeSummary, changes, createdAt] = params;
-      store.pageVersions.push({
-        page_id: String(importedPageId), revision: Number(revision), page_edit_version: Number(pageEditVersion),
-        page_content_version: Number(pageContentVersion), actors: String(actors), source: String(source),
-        change_count: Number(changeCount), change_summary: String(changeSummary), changes: String(changes),
-        created_at: String(createdAt)
-      });
+      for (let offset = 0; offset < params.length; offset += 10) {
+        const [importedPageId, revision, pageEditVersion, pageContentVersion, actors, source, changeCount, changeSummary, changes, createdAt] = params.slice(offset, offset + 10);
+        store.pageVersions.push({
+          page_id: String(importedPageId), revision: Number(revision), page_edit_version: Number(pageEditVersion),
+          page_content_version: Number(pageContentVersion), actors: String(actors), source: String(source),
+          change_count: Number(changeCount), change_summary: String(changeSummary), changes: String(changes),
+          created_at: String(createdAt)
+        });
+      }
     } else if (sql.includes("INSERT INTO user_navigation_collapsed_pages")) {
       store.navigationCollapsedPageIds.add(String(params[1]));
     } else if (sql.includes("INSERT INTO user_navigation_page_order")) {
@@ -946,6 +952,24 @@ describe("Complete data transfer routes", () => {
     expect(store.customIcons.has(removedIconId)).toBe(false);
     expect(store.customIconRemovals.get(removedHash)?.removed_at).toBe("2026-07-17 00:04:00.000000");
     await rm(zipPath, { force: true });
+  });
+
+  it("allows the separate retained deletion history but bounds ordinary history", async () => {
+    for (let revision = 1; revision <= 1200; revision++) {
+      store.pageVersions.push({
+        page_id: pageId, revision, page_edit_version: 7, page_content_version: 11,
+        actors: "[]", source: "PAGE_UPDATE", change_count: 0, changes: "[]", created_at: grantDate,
+        change_summary: JSON.stringify({
+          baseline: 0, pageCreated: 0, pageFields: [], blocksCreated: 0, blocksUpdated: 0,
+          blocksDeleted: revision <= 200 ? 1 : 0, blocksMoved: 0
+        })
+      });
+    }
+    await saveSnapshot();
+    const zipPath = path.join(snapshotDir, `${snapshotId}.zip`);
+    expect((await readUserDataBackupManifest(zipPath)).data.pageVersions).toHaveLength(1200);
+    store.pageVersions[0].change_summary = store.pageVersions[1199].change_summary;
+    await expect(prepareUserDataBackup(userId)).rejects.toMatchObject({ code: "INVALID_DATA_BACKUP" });
   });
 
   it("exports and restores database rows, page shares, page history, navigation state, and exact attachment bytes", async () => {

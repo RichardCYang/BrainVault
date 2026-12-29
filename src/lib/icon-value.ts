@@ -132,13 +132,16 @@ export function isInlineImageIconValue(value: string) {
 }
 
 export function isRemoteImageIconValue(value: string) {
-  return /^image:\s*https?:\/\//i.test(value.trim());
+  return /^image:\s*https?:/i.test(value.trim());
 }
 
 // Inline image data and external remote URLs remain readable for legacy rows and
 // backup compatibility, but new mutations must use built-in icons/emoji or the
 // bounded workspace custom-icon upload endpoint (aligned with CSP img-src).
 export const iconMutationValueSchema = iconValueSchema.refine(
+  (value) => !/[\u0000-\u001f\u007f]/.test(value),
+  "Icon contains control characters"
+).refine(
   (value) => !isInlineImageIconValue(value),
   "Upload custom icon files through the custom icon endpoint instead of embedding image data"
 ).refine(

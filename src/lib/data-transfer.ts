@@ -37,7 +37,7 @@ import {
   isServerCustomIconPath,
   maxCustomIconStorageBytes
 } from "./custom-icons.js";
-import { db, transaction, type DbClient } from "./db.js";
+import { db, transaction, type DbClient, type DbValue } from "./db.js";
 import {
   assertCurrentAuthSession,
   assertCurrentAuthSessionBoundary,
@@ -78,11 +78,14 @@ import {
   parsePageVersionActorsJson,
   parsePageVersionChangesJson,
   pageVersionChangesForBackup,
+  pageVersionMaxRowsPerPage,
+  pageVersionMaxRetainedDeletionRowsPerPage,
   maxRestoredPageVersionRevision,
   isPageVersionOmittedValue,
   parsePageVersionSummaryJson
 } from "./page-version-history.js";
 import {
+  backupShardRowLimits,
   dataTransferResourceLimits,
   measureJsonUtf8BytesWithinLimit
 } from "./data-transfer-limits.js";
@@ -840,15 +843,27 @@ function dataRestoreMemoryBudgetError(requiredBytes: bigint, budgetBytes: bigint
   );
 }
 
+export function assertBackupShardCounts(shards: readonly BackupShard[], budgetBytes: number) {
+  const remaining = backupShardRowLimits(budgetBytes);
+  for (const { section, rows } of shards) {
+    // Each shard's decoded length must equal its declaration (parseBackupShard).
+    if (rows > remaining[section]) invalidBackup(`Too many ${section} records in the backup`);
+    remaining[section] -= rows;
+  }
+}
+
 async function loadBackupShards(
   zipPath: string,
   entryByName: Map<string, Awaited<ReturnType<typeof readZipDirectory>>[number]>,
   manifest: BrainVaultBackup,
   manifestBytes: bigint,
-  enforceConfiguredSizeLimits: boolean
+  enforceConfiguredSizeLimits: boolean,
+  checkProgress?: () => void
 ) {
   if (manifest.version < shardedBackupVersion) return;
   const dataBudget = BigInt(backupDataBudgetBytes());
+  // Existing server-owned snapshots must survive a later quota reduction.
+  if (enforceConfiguredSizeLimits) assertBackupShardCounts(manifest.shards ?? [], Number(dataBudget));
   // The budget follows this server's heap and concurrency settings, so a
   // backup made on a larger server can be refused here although it is intact.
   // Measure it before reading any shard, and say which setting decides it.
@@ -864,6 +879,7 @@ async function loadBackupShards(
   const collected = new Map<ShardedSection, ShardRows>(sections.map((section) => [section, []]));
   const replacements = new Map<string, string>();
   for (const shard of manifest.shards ?? []) {
+    checkProgress?.();
     const entry = entryByName.get(shard.path);
     if (!entry) invalidBackup(`${shard.path} is missing`);
     if (entry.uncompressedSize > BigInt(dataTransferResourceLimits.maxShardBytes)) invalidBackup(`${shard.path} is too large`);
@@ -877,13 +893,6 @@ async function loadBackupShards(
     });
     const rows = parseBackupShard(shard, buffer, replacements);
     const target = collected.get(shard.section)!;
-    // v8 supports workspaces larger than the inline row limits. Each
-    // imported tag must have at least one page link (charged at 256 bytes).
-    // Restored grants are bounded by the locked live grants for every source.
-    if (enforceConfiguredSizeLimits && shard.section === "tags"
-      && target.length + rows.length > Math.max(dataTransferResourceLimits.maxPageTags, Number(dataBudget / 256n))) {
-      invalidBackup("Too many tag records in the backup");
-    }
     for (const row of rows) target.push(row);
   }
   for (const [section, rows] of collected) setShardedSectionRows(manifest, section, rows);
@@ -1880,9 +1889,18 @@ function validateManifestRelations(manifest: BrainVaultBackup) {
   }
   orderByParent(pages, (item) => item.id, (item) => item.parent_page_id);
 
+  const historyCounts = new Map<string, { total: number; ordinary: number }>();
   for (const version of pageVersions) {
     const page = pageById.get(version.page_id);
     if (!page) invalidBackup(`Page version page is missing: ${version.page_id}`);
+    const counts = historyCounts.get(version.page_id) ?? { total: 0, ordinary: 0 };
+    counts.total++;
+    if (!isBlockDeletionHistoryEntry(version)) counts.ordinary++;
+    if (counts.ordinary > pageVersionMaxRowsPerPage
+      || counts.total > pageVersionMaxRowsPerPage + pageVersionMaxRetainedDeletionRowsPerPage) {
+      invalidBackup(`Too many page versions: ${version.page_id}`);
+    }
+    historyCounts.set(version.page_id, counts);
     if (version.page_edit_version > Number(page.edit_version ?? 1)) {
       invalidBackup(`Page version edit version exceeds the current page version: ${version.page_id}`);
     }
@@ -2688,6 +2706,7 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
     }
     const { root: rootManifest, shards } = shardBackupManifest(manifest);
     if (enforceConfiguredSizeLimits) {
+      assertBackupShardCounts(shards, maxDataBytes);
       const measuredManifestBytes = measureJsonUtf8BytesWithinLimit(rootManifest, maxManifestBytes - 1);
       if (measuredManifestBytes === null) {
         throw new ApiError(
@@ -3201,6 +3220,33 @@ async function createRestoreEditVersion(client: DbClient, userId: string, manife
   return restoreVersion;
 }
 
+// Keep bound parameters and parent-first order. Large rows go alone, small
+// rows share a round trip without retaining a second full copy of the section.
+async function insertRestoreRows<T>(
+  client: DbClient, statement: string, rows: readonly T[], project: (row: T) => DbValue[]
+) {
+  let params: DbValue[] = [];
+  let bytes = 0;
+  const groups: string[] = [];
+  const flush = async () => {
+    if (!groups.length) return;
+    await client.execute(`${statement} VALUES ${groups.join(", ")}`, params);
+    groups.length = 0;
+    params = [];
+    bytes = 0;
+  };
+  for (const row of rows) {
+    const values = project(row);
+    const size = values.reduce<number>((sum, value) =>
+      sum + (typeof value === "string" ? Buffer.byteLength(value) : 16), 0);
+    if (groups.length >= 250 || bytes + size > 512 * 1024) await flush();
+    groups.push(`(${values.map(() => "?").join(", ")})`);
+    params.push(...values);
+    bytes += size;
+  }
+  await flush();
+}
+
 async function importRows(
   client: DbClient,
   userId: string,
@@ -3220,14 +3266,20 @@ async function importRows(
   await client.execute(
     `DELETE FROM page_delete_mutations
      WHERE workspace_owner_id = ?
-        OR (workspace_owner_id IS NULL AND actor_id = ?)`,
+        OR (workspace_owner_id IS NULL AND EXISTS (
+          SELECT 1 FROM backup_resource_owners o
+          WHERE o.kind = 'page' AND o.resource_id = page_delete_mutations.page_id AND o.owner_id = ?
+        ))`,
     [userId, userId]
   );
   // Block-order receipts are page-generation scoped. A full restore replaces every
   // owned page/block with a new optimistic-version generation, so a delayed
   // pre-restore reorder must conflict against restoreVersion instead of being
   // falsely acknowledged by an old receipt before version validation.
-  await client.execute("DELETE FROM block_order_mutations WHERE owner_id = ?", [userId]);
+  await client.execute(
+    `DELETE receipts FROM block_order_mutations receipts
+     INNER JOIN pages p ON p.id = receipts.page_id WHERE p.owner_id = ?`, [userId]
+  );
   // Preserve notion_import_receipts across workspace restores so a concurrent
   // Notion import locked on IN_PROGRESS cannot hit an invariant failure when
   // finalizing its receipt row after the restore transaction commits.
@@ -3345,27 +3397,23 @@ async function importRows(
   // checks before they can affect or acknowledge the restored workspace.
   const orderedBlocks = orderByParent(manifest.data.blocks, (item) => item.id, (item) => item.parent_block_id);
   const pageUsage = new Map<string, PageResourceUsage>();
-  for (const block of orderedBlocks) {
-    const restoredMetadata = rebindBlockMetadataCustomIcons(
-      block,
-      manifest.source.userId,
-      userId
-    );
-    const htmlCache = renderBlockHtml(block.type, block.markdown, Boolean(block.checked), restoredMetadata);
-    const usage = pageUsage.get(block.page_id) ?? emptyPageResourceUsage();
-    addPageBlockUsage(usage, { markdown: block.markdown, metadata: restoredMetadata, htmlCache });
-    pageUsage.set(block.page_id, usage);
-    await client.execute(
-      `INSERT INTO blocks
-       (id, page_id, parent_block_id, type, markdown, html_cache, checked, sort_order, metadata, edit_version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        block.id, block.page_id, block.parent_block_id, block.type, block.markdown,
-        htmlCache,
+  await insertRestoreRows(client, `INSERT INTO blocks
+    (id, page_id, parent_block_id, type, markdown, html_cache, checked, sort_order, metadata, edit_version, created_at, updated_at)`,
+    orderedBlocks, (block) => {
+      const restoredMetadata = rebindBlockMetadataCustomIcons(
+        block,
+        manifest.source.userId,
+        userId
+      );
+      const htmlCache = renderBlockHtml(block.type, block.markdown, Boolean(block.checked), restoredMetadata);
+      const usage = pageUsage.get(block.page_id) ?? emptyPageResourceUsage();
+      addPageBlockUsage(usage, { markdown: block.markdown, metadata: restoredMetadata, htmlCache });
+      pageUsage.set(block.page_id, usage);
+      return [
+        block.id, block.page_id, block.parent_block_id, block.type, block.markdown, htmlCache,
         block.checked, block.sort_order, restoredMetadata, restoreVersion, block.created_at, block.updated_at
-      ]
-    );
-  }
+      ];
+    });
 
   if (pageShares.length || collectionShares.length) {
     const sharedCollections = new Set(collectionShares.map((share) => share.collectionId));
@@ -3397,22 +3445,17 @@ async function importRows(
     tagIdMap.set(tag.id, row.id);
   }
 
-  for (const relation of manifest.data.pageTags) {
+  await insertRestoreRows(client, "INSERT INTO page_tags (page_id, tag_id)", manifest.data.pageTags, (relation) => {
     const targetTagId = tagIdMap.get(relation.tag_id);
     if (!targetTagId) invalidBackup(`Tag mapping is missing: ${relation.tag_id}`);
-    await client.execute("INSERT INTO page_tags (page_id, tag_id) VALUES (?, ?)", [relation.page_id, targetTagId]);
-  }
+    return [relation.page_id, targetTagId];
+  });
 
-  for (const comment of pageComments) {
-    await client.execute(
-      `INSERT INTO page_comments (id, page_id, user_id, body, edit_version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        comment.id, comment.pageId, comment.userId, comment.body,
-        restoreVersion, comment.createdAt, comment.updatedAt
-      ]
-    );
-  }
+  await insertRestoreRows(client,
+    "INSERT INTO page_comments (id, page_id, user_id, body, edit_version, created_at, updated_at)",
+    pageComments, (comment) => [
+      comment.id, comment.pageId, comment.userId, comment.body, restoreVersion, comment.createdAt, comment.updatedAt
+    ]);
 
   for (const share of pageShares) {
     await client.execute(
@@ -3440,34 +3483,29 @@ async function importRows(
   }
 
   if (manifest.version >= completeWorkspaceBackupVersion) {
-    for (const version of manifest.data.pageVersions ?? []) {
-      await client.execute(
-        `INSERT INTO page_versions
-         (page_id, revision, page_edit_version, page_content_version, actors, source, change_count, change_summary, changes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          version.page_id,
-          version.revision,
-          version.page_edit_version,
-          version.page_content_version,
-          JSON.stringify(parsePageVersionActorsJson(
-            rebindPageVersionActorsJson(
-              version.actors,
-              manifest.source.userId,
-              manifest.source.username,
-              restoredOwner
-            )
-          )),
-          version.source,
-          version.change_count,
-          JSON.stringify(parsePageVersionSummaryJson(version.change_summary)),
-          JSON.stringify(parsePageVersionChangesJson(
-            rebindPageVersionChangesJson(version.changes, manifest.source.userId, userId)
-          )),
-          version.created_at
-        ]
-      );
-    }
+    await insertRestoreRows(client, `INSERT INTO page_versions
+      (page_id, revision, page_edit_version, page_content_version, actors, source, change_count, change_summary, changes, created_at)`,
+      manifest.data.pageVersions ?? [], (version) => [
+        version.page_id,
+        version.revision,
+        version.page_edit_version,
+        version.page_content_version,
+        JSON.stringify(parsePageVersionActorsJson(
+          rebindPageVersionActorsJson(
+            version.actors,
+            manifest.source.userId,
+            manifest.source.username,
+            restoredOwner
+          )
+        )),
+        version.source,
+        version.change_count,
+        JSON.stringify(parsePageVersionSummaryJson(version.change_summary)),
+        JSON.stringify(parsePageVersionChangesJson(
+          rebindPageVersionChangesJson(version.changes, manifest.source.userId, userId)
+        )),
+        version.created_at
+      ]);
     for (const pageId of manifest.data.navigationCollapsedPageIds ?? []) {
       await client.execute(
         `INSERT INTO user_navigation_collapsed_pages (user_id, page_id) VALUES (?, ?)`,
@@ -3530,18 +3568,16 @@ async function importRows(
 async function restoreCustomIconPublications(client: DbClient, userId: string, manifest: BrainVaultBackup) {
   const pageIds = new Set(manifest.data.pages.map((page) => page.id));
   const fileNames = new Set((manifest.customIcons ?? []).map((icon) => icon.fileName));
-  for (const publication of manifest.customIconPublications ?? []) {
-    // Repeat the boundary check at the write site as defense in depth. A
-    // malformed grant aborts the restore transaction instead of widening access.
-    if (!pageIds.has(publication.page_id) || !fileNames.has(publication.fileName)) {
-      invalidBackup("Custom icon publication references a page or file outside this backup");
-    }
-    await client.execute(
-      `INSERT INTO custom_icon_page_publications (page_id, owner_id, file_path, created_at)
-       VALUES (?, ?, ?, ?)`,
-      [publication.page_id, userId, customIconPublicPath(userId, publication.fileName), publication.created_at]
-    );
-  }
+  await insertRestoreRows(client,
+    "INSERT INTO custom_icon_page_publications (page_id, owner_id, file_path, created_at)",
+    manifest.customIconPublications ?? [], (publication) => {
+      // Repeat the boundary check at the write site as defense in depth. A
+      // malformed grant aborts the restore transaction instead of widening access.
+      if (!pageIds.has(publication.page_id) || !fileNames.has(publication.fileName)) {
+        invalidBackup("Custom icon publication references a page or file outside this backup");
+      }
+      return [publication.page_id, userId, customIconPublicPath(userId, publication.fileName), publication.created_at];
+    });
 }
 
 const restoreJournalIntegrityDomain = "brainvault:data-restore-journal:v1";
@@ -4211,6 +4247,7 @@ export async function importUserDataBackup(
   commitBoundaryGuard?: DataRestoreCommitBoundaryGuard,
   options: DataTransferOptions & {
     admission?: DataRestoreAdmission;
+    cancelled?: () => boolean;
     /**
      * Runs after the backup was fully read and checked, before the workspace is
      * replaced, and only when this operation has not committed already.
@@ -4218,6 +4255,12 @@ export async function importUserDataBackup(
     beforeReplace?: () => Promise<void>;
   } = {}
 ) {
+  const deadline = performance.now() + env.DATA_IMPORT_TIMEOUT_MS;
+  const checkProgress = () => {
+    if (options.cancelled?.()) throw new ApiError(400, "REQUEST_ABORTED", "Restore connection closed");
+    if (performance.now() >= deadline) throw new ApiError(408, "DATA_IMPORT_TIMEOUT", "Restore processing timed out");
+  };
+  checkProgress();
   const admission = options.admission ?? await admitDataRestore(userId, authScope, createId("restore"));
   if (admission.userId !== userId) throw new Error("Restore admission belongs to another account");
   const archiveSha256 = (await inspectFile(zipPath)).sha256;
@@ -4271,8 +4314,9 @@ export async function importUserDataBackup(
     if (error instanceof ApiError) throw error;
     invalidBackup("The backup manifest is invalid");
   }
-  await loadBackupShards(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits);
+  await loadBackupShards(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits, checkProgress);
   validateManifestRelations(manifest);
+  checkProgress();
   await remapTransferredBlockConflicts(userId, manifest);
   // Check source/count limits before staging files or deleting existing data.
   // Generated HTML is measured incrementally inside importRows' transaction.
@@ -4376,6 +4420,7 @@ export async function importUserDataBackup(
       ...(restoresCustomIcons ? [mkdir(stagedCustomIconDir, { recursive: true })] : [])
     ]);
     for (const attachment of manifest.attachments) {
+      checkProgress();
       const entry = entryByName.get(attachment.path);
       if (!entry) invalidBackup(`Attachment entry is missing: ${attachment.path}`);
       if (entry.uncompressedSize.toString() !== attachment.size || entry.crc32 !== attachment.crc32) {
@@ -4401,12 +4446,14 @@ export async function importUserDataBackup(
       try {
         await inspectStoredAttachmentContent(outputPath, attachmentInfo.mimeType);
       } catch (error) {
+        if (error instanceof ApiError && error.statusCode === 503) throw error;
         invalidBackup(`Attachment content is not allowed: ${attachment.blockId}`, {
           reason: error instanceof Error ? error.message : "invalid attachment content"
         });
       }
     }
     for (const retained of retainedAttachments) {
+      checkProgress();
       const entry = entryByName.get(retained.path);
       if (!entry) invalidBackup(`Retained attachment entry is missing: ${retained.path}`);
       if (entry.uncompressedSize.toString() !== retained.size || entry.crc32 !== retained.crc32) {
@@ -4431,12 +4478,14 @@ export async function importUserDataBackup(
         // be usable as a restore-only executable smuggling channel.
         await inspectStoredAttachmentContent(outputPath, "application/octet-stream");
       } catch (error) {
+        if (error instanceof ApiError && error.statusCode === 503) throw error;
         invalidBackup(`Retained attachment content is not allowed: ${retained.fileName}`, {
           reason: error instanceof Error ? error.message : "invalid attachment content"
         });
       }
     }
     for (const pageCover of manifest.pageCovers ?? []) {
+      checkProgress();
       const entry = entryByName.get(pageCover.path);
       if (!entry) invalidBackup(`Page cover entry is missing: ${pageCover.path}`);
       if (
@@ -4466,6 +4515,7 @@ export async function importUserDataBackup(
       }
     }
     for (const customIcon of manifest.customIcons ?? []) {
+      checkProgress();
       const entry = entryByName.get(customIcon.path);
       if (!entry) invalidBackup(`Custom icon entry is missing: ${customIcon.path}`);
       if (
@@ -4500,7 +4550,9 @@ export async function importUserDataBackup(
     await syncPath(operationRoot);
     // A malformed backup has been rejected by now, so this does not save a
     // safety snapshot for an import that could never have run.
+    checkProgress();
     await options.beforeReplace?.();
+    checkProgress();
 
     let movedOldAttachments = false;
     let movedOldCustomIcons = false;
@@ -4604,8 +4656,17 @@ export async function importUserDataBackup(
         // second check also catches a session that expired during restore planning.
         await assertCurrentDataRestoreAuthentication(client, userId, authScope);
         const priorUsage = enforceConfiguredSizeLimits ? await readWorkspaceUsage(client, userId) : null;
+        // A cancellation here still rolls back the transaction. Once directory
+        // replacement starts, finish the journal/commit protocol uninterrupted.
+        const guardedClient: DbClient = {
+          ...client,
+          execute(sql, params) {
+            checkProgress();
+            return client.execute(sql, params);
+          }
+        };
         await importRows(
-          client,
+          guardedClient,
           userId,
           manifest,
           restoreVersion,
@@ -4624,6 +4685,7 @@ export async function importUserDataBackup(
           }
         }
 
+        checkProgress();
         await mkdir(path.dirname(targetAttachmentDir), { recursive: true });
         if (await pathExists(targetAttachmentDir)) {
           await rename(targetAttachmentDir, oldAttachmentDir);

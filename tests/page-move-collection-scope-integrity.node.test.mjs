@@ -135,6 +135,9 @@ test("page PATCH validates the full locked subtree before parent or membership m
   assert.ok(parentUpdate > scopeValidation,
     "the parent edge must not change before subtree authorization");
   const preserve = patchRoute.indexOf("await preserveRecoveryGrantsForPages(", parentUpdate);
+  const revokeDelegated = patchRoute.indexOf("DELETE FROM page_shares WHERE shared_by <> ? AND page_id IN", preserve);
+  assert.ok(revokeDelegated > preserve && revokeDelegated < membershipRewrite);
+  assert.match(patchRoute.slice(revokeDelegated, membershipRewrite), /\[workspaceOwnerId, \.\.\.ids\]/);
   const removeMasked = patchRoute.indexOf("DELETE ps FROM page_shares ps", preserve);
   assert.ok(preserve > parentUpdate && removeMasked > preserve && membershipRewrite > removeMasked);
   const cleanup = patchRoute.slice(removeMasked, membershipRewrite);

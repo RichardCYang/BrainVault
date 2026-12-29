@@ -39,6 +39,7 @@ const tableScope = new Map([
   // snapshot catalog and its archives recursively is deliberately out of scope.
   ["page_storage_usage", "operational"],
   ["backup_resource_owners", "security"],
+  ["workspace_block_reservation_usage", "security"],
   ["workspace_snapshots", "snapshot-catalog"],
 
   ["block_create_mutations", "operational"],

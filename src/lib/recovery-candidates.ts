@@ -376,7 +376,24 @@ export async function listRecoveryCandidates(userId: string) {
   );
 }
 
-export async function getRecoveryCandidate(candidateId: string, userId: string) {
+export async function readRecoveryDownloadInfo(candidateId: string, userId: string) {
+  const row = await db.queryOne<{
+    id: string; kind: RecoveryCandidateKind; payload_sha256: string; payload_bytes: number | bigint;
+  }>(
+    `SELECT id, kind, payload_sha256, OCTET_LENGTH(payload) AS payload_bytes
+     FROM page_recovery_candidates WHERE id = ? AND principal_id = ?`,
+    [candidateId, userId]
+  );
+  if (!row) throw notFound("Recovery candidate");
+  const bytes = Number(row.payload_bytes);
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > maxRecoveryCandidateBytes
+    || !/^[a-f0-9]{64}$/i.test(row.payload_sha256)) {
+    throw new ApiError(500, "RECOVERY_CANDIDATE_INTEGRITY_FAILED", "Invalid recovery candidate metadata");
+  }
+  return { id: row.id, kind: row.kind, bytes, sha256: row.payload_sha256 };
+}
+
+export async function getRecoveryCandidate(info: Awaited<ReturnType<typeof readRecoveryDownloadInfo>>, userId: string) {
   const row = await db.queryOne<{
     id: string;
     page_id: string;
@@ -393,8 +410,8 @@ export async function getRecoveryCandidate(candidateId: string, userId: string) 
     `SELECT id, page_id, principal_id, owner_id, lineage_key, kind, source_id, generation,
             payload_sha256, payload, created_at
      FROM page_recovery_candidates
-     WHERE id = ? AND principal_id = ?`,
-    [candidateId, userId]
+     WHERE id = ? AND principal_id = ? AND payload_sha256 = ? AND OCTET_LENGTH(payload) = ?`,
+    [info.id, userId, info.sha256, info.bytes]
   );
   if (!row) throw notFound("Recovery candidate");
 

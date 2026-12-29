@@ -83,6 +83,11 @@ afterEach(async () => {
 });
 
 describe("Notion archive import", () => {
+  it("stops building a document once the HTML depth limit is reached", async () => {
+    const { archive, nextFile } = await writeArchive([["Note.html", "<div>".repeat(129) + "note" + "</div>".repeat(129)]]);
+    await expect(planNotionImport(archive, nextFile)).rejects.toMatchObject({ code: "NOTION_ZIP_TOO_LARGE" });
+  });
+
   it("stores the same complete Unicode filename in the block and attachment metadata", async () => {
     const base = "x".repeat(254);
     const file = base + "📎.png";

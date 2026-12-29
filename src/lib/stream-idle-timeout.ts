@@ -1,14 +1,17 @@
 import type { Request, Response } from "express";
 
-export function abortOnIdleStream(readProgress: () => number, abort: () => void) {
+export function abortOnIdleStream(readProgress: () => number, abort: () => void, minBytesPerSecond = 0) {
   let progress = readProgress();
   let lastProgressAt = performance.now();
   const timer = setInterval(() => {
     const current = readProgress();
-    if (current !== progress) {
+    const elapsed = performance.now() - lastProgressAt;
+    // For large transfers require sustained progress over a full window.
+    if (minBytesPerSecond && elapsed < 30_000) return;
+    if (current > progress && current - progress >= minBytesPerSecond * elapsed / 1000) {
       progress = current;
       lastProgressAt = performance.now();
-    } else if (performance.now() - lastProgressAt >= 30_000) {
+    } else if (elapsed >= 30_000) {
       clearInterval(timer);
       abort();
     }

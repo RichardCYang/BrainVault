@@ -1816,6 +1816,8 @@ pageRouter.get("/:pageId/cover", validate({ params: idParamSchema }), async (req
     });
     if (!row?.cover_url?.startsWith("data:")) throw notFound("Page cover");
 
+    // Charge the decoded size before image validation, including HEAD and 304.
+    await reserveMediaDownload(user.id, Math.ceil(row.cover_url.length * 3 / 4), res);
     let inspectedCover: ReturnType<typeof inspectCustomCoverDataUrl>;
     try {
       inspectedCover = inspectCustomCoverDataUrl(row.cover_url);
@@ -1832,7 +1834,6 @@ pageRouter.get("/:pageId/cover", validate({ params: idParamSchema }), async (req
       return;
     }
 
-    if (req.method === "GET") await reserveMediaDownload(user.id, bytes.length, res);
     res.setHeader("Content-Type", mimeType);
     res.setHeader("Content-Length", String(bytes.length));
     res.setHeader("Content-Disposition", "inline");
@@ -1862,6 +1863,8 @@ pageRouter.get("/:pageId", admitPageProjection, validate({ params: idParamSchema
 pageRouter.get(
   "/:pageId/versions",
   requireRecentAuthentication,
+  workspaceQueryRateLimit,
+  admitPageProjection,
   validate({ params: idParamSchema, query: pageVersionListQuerySchema }),
   async (req, res, next) => {
     try {
@@ -2063,6 +2066,8 @@ pageRouter.delete(
 pageRouter.get(
   "/:pageId/versions/:versionId",
   requireRecentAuthentication,
+  workspaceQueryRateLimit,
+  admitPageProjection,
   validate({ params: pageVersionParamsSchema }),
   async (req, res, next) => {
     try {
@@ -2413,6 +2418,12 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
           if (sourceCollectionId) {
             for (let offset = 0; offset < documentRows.length; offset += 500) {
               const ids = documentRows.slice(offset, offset + 500).map((row) => row.id);
+              // Historical delegated grants belong to the old collection.
+              // Recovery for those editors was preserved before this deletion.
+              await client.execute(
+                `DELETE FROM page_shares WHERE shared_by <> ? AND page_id IN (${ids.map(() => "?").join(", ")})`,
+                [workspaceOwnerId, ...ids]
+              );
               await client.execute(
                 `DELETE ps FROM page_shares ps
                  INNER JOIN collection_shares cs ON cs.user_id = ps.user_id

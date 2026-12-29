@@ -71,6 +71,19 @@ function browserSanitize(html, allowAiControls = false) {
   return target;
 }
 
+it("applies the same local image path policy before and after rendering", () => {
+  for (const [path, accepted] of [
+    ["/notes/cover.png", true], ["/api/blocks/blk_note/attachment?preview=image", true],
+    ["/%2fapi/pages", false], ["/assets/..//api/pages", false],
+    ["/%252fapi", false], ["/assets%2f..%2fapi/pages", false]
+  ]) {
+    const html = `<img src="${path}">`;
+    for (const output of [sanitizeRenderedBlockHtml("MARKDOWN", html), browserSanitize(html).innerHTML]) {
+      expect(output.includes("src="), path).toBe(accepted);
+    }
+  }
+});
+
 describe("BV-2026-001 content classes", () => {
   const chromeClasses = ["account-settings-layer", "account-settings-backdrop", "account-settings-dialog",
     "share-page-layer", "emoji-picker-layer", "mobile-sidebar-backdrop", "kanban-card-style-panel",

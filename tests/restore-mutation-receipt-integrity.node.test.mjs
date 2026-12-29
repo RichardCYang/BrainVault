@@ -62,8 +62,9 @@ test("restore keeps durable reset/create tombstones but invalidates page-generat
     'DELETE FROM page_delete_mutations'
   );
   const blockOrderReceiptInvalidationIndex = transfer.indexOf(
-    'DELETE FROM block_order_mutations WHERE owner_id = ?'
+    'DELETE receipts FROM block_order_mutations receipts'
   );
+  assert.match(transfer, /INNER JOIN pages p ON p\.id = receipts\.page_id WHERE p\.owner_id = \?/);
   const blockMoveReceiptInvalidationIndex = transfer.indexOf(
     'DELETE bmm FROM block_move_mutations bmm'
   );
