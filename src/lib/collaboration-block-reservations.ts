@@ -1,17 +1,42 @@
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import type { DbClient } from "./db.js";
 import type { BlockRow } from "../types/domain.js";
 import { reserveBackupResourceIds } from "./backup-resource-owners.js";
 import { CollaborationDocumentError } from "./collaboration-document.js";
 import type { CollaborationMaterialization } from "./collaboration-materialization.js";
 
+export function collaborationBlockPrefix(ownerId: string, pageId: string) {
+  const namespace = createHash("sha256").update(JSON.stringify([ownerId, pageId])).digest("hex").slice(0, 24);
+  return `blk_${namespace}_`;
+}
+
 export async function reserveCollaborationBlocks(
   dbClient: DbClient,
   ownerId: string,
   pageId: string,
   addedBlockIds: readonly string[],
-  addedAttachments: CollaborationMaterialization["blocks"]
+  addedAttachments: CollaborationMaterialization["blocks"],
+  repairIds: readonly string[] = []
 ) {
+  // Allow older IDs to be reintroduced only on their original page, before
+  // consulting or reserving anything in the global ownership map.
+  const prefix = collaborationBlockPrefix(ownerId, pageId);
+  const generated = new Set(repairIds);
+  const legacy = addedBlockIds.filter((id) =>
+    !generated.has(id) && !(id.startsWith(prefix) && /^[a-f0-9]{32}$/.test(id.slice(prefix.length)))
+  );
+  for (let offset = 0; offset < legacy.length; offset += 500) {
+    const ids = legacy.slice(offset, offset + 500);
+    const rows = await dbClient.query<{ id: string }>(
+      `SELECT id FROM blocks WHERE page_id = ? AND id IN (${ids.map(() => "?").join(", ")}) FOR UPDATE`,
+      [pageId, ...ids]
+    );
+    const current = new Set(rows.map((row) => row.id));
+    if (ids.some((id) => !current.has(id))) {
+      throw new CollaborationDocumentError("BLOCK_ID_CONFLICT", "Invalid block identifier");
+    }
+  }
   await reserveBackupResourceIds(dbClient, ownerId, "block", addedBlockIds);
   const uploads = new Map(addedAttachments.map((block) => [block.id, block]));
   const ordered = [...addedBlockIds].sort();

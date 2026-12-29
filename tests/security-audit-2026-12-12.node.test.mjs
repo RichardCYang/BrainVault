@@ -121,15 +121,12 @@ test("F-03 & F-08: direct page share deletion fences Yjs tail under FOR UPDATE a
   );
   assert.doesNotMatch(deleteShare, /SELECT MAX\(id\) AS max_update_id FROM page_yjs_updates/);
 
-  const prepareFn = sliceSection(
-    collabRoutes,
-    "function prepareBlockContent(",
-    "function canonicalJsonForComparison("
-  );
+  const prepareFn = await readProjectFile("src/lib/collaboration-block-content.ts");
+  assert.match(collabRoutes, /import \{ prepareBlockContent \} from "\.\.\/lib\/collaboration-block-content\.js"/);
   assert.match(prepareFn, /if \(type === "ACCORDION"\)[\s\S]*summarizeAccordionData\(getAccordionData\(metadata\)\)/);
   assert.match(prepareFn, /if \(type === "TREEVIEW"\)[\s\S]*summarizeTreeViewData\(getTreeViewData\(metadata\)\)/);
   assert.match(collabRoutes, /changedAccordionImages\(block\.type, block\.metadata, existing\?\.metadata\)/);
-  assert.match(collabRoutes, /assertNewAccordionImages\(addedAccordionImages, attachmentOwnerId, attachmentOwnerId, client\)/);
+  assert.match(collabRoutes, /assertNewAccordionImages\(addedAccordionImages, attachmentOwnerId, user\.id, client\)/);
 });
 
 test("F-04: backup restore preserves notion_import_receipts and notion-import requires recent authentication", async () => {

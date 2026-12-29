@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sanitizeDisplayLabel } from "./display-label.js";
+import { windowsReservedDeviceNamePattern } from "../lib/id.js";
 import {
   bcryptPasswordLimitMessage,
   isPasswordWithinBcryptLimit,
@@ -47,6 +48,9 @@ export const usernameSchema = z
   .transform((value) => value.toLowerCase());
 
 export const routeIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/, "Invalid resource identifier");
+export const portableIdSchema = routeIdSchema.refine(
+  (id) => !windowsReservedDeviceNamePattern.test(id), "Identifier is reserved on Windows"
+);
 
 export const safeVersionSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 

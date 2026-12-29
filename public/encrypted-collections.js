@@ -11,6 +11,7 @@ import {
   openCollectionDocument,
   parseCollectionBackup,
   sealCollectionDocument,
+  signCollectionAction,
   unlockCollectionKey
 } from "./encrypted-collection-crypto.js";
 
@@ -61,6 +62,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
   let pendingWrite = null;
 
   const unsaved = () => editVersion !== savedVersion;
+  const recovery = () => opened && (opened.deleted || opened.revision !== opened.headRevision);
   const available = () => dialog.open && scope && isCurrentScope(scope);
   const request = (path, options, signal) => api(path, { ...options, signal, mutationTimeoutMs: 15_000 });
   const deviceKeyTarget = (id) => [scope.targetKey, id];
@@ -82,10 +84,14 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     if (active) return;
     find("create").disabled = !security;
     find("restore").disabled = !security;
-    save.disabled = !unsaved();
-    addNote.disabled = !model || model.notes.length >= encryptedCollectionMaxNotes;
+    const readOnly = Boolean(opened?.legacy || recovery());
+    title.readOnly = noteTitle.readOnly = noteBody.readOnly = readOnly;
+    save.textContent = text(opened?.legacy ? "upgrade" : recovery() ? "recover" : "save");
+    save.disabled = !readOnly && !unsaved();
+    find("delete").disabled = readOnly;
+    addNote.disabled = readOnly || !model || model.notes.length >= encryptedCollectionMaxNotes;
     notes.disabled = !model?.notes.length;
-    removeNote.disabled = !note;
+    removeNote.disabled = readOnly || !note;
   }
 
   function clearSecrets() {
@@ -131,7 +137,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       await action(controller.signal, check);
     } catch (error) {
       if (available() && !controller.signal.aborted) {
-        const message = error?.code === "ENCRYPTED_COLLECTION_CONFLICT" ? text("conflict") : error?.message;
+        const message = error?.code === "ENCRYPTED_COLLECTION_CONFLICT" ? text("conflict")
+          : error?.code === "ENCRYPTED_COLLECTION_GRANT_REQUIRED" && opened ? text("unlockAgain") : error?.message;
         showStatus(message || t("errors.unknown"), true);
       }
     } finally {
@@ -167,8 +174,18 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         date: formatDateTime(new Date(collection.createdAt), { dateStyle: "medium", timeStyle: "short" }),
         id: collection.id.slice(0, 8)
       });
+      if (collection.deleted) button.textContent += " · " + text("trash");
+      if (collection.legacy) button.textContent += " · " + text("legacy");
       button.addEventListener("click", () => startForm("unlock", collection));
       item.append(button);
+      if (collection.hasPrevious) {
+        const previous = document.createElement("button");
+        previous.type = "button";
+        previous.className = "secondary";
+        previous.textContent = text("previous") + " · " + collection.id.slice(0, 8);
+        previous.addEventListener("click", () => startForm("unlock", { ...collection, previous: true }));
+        item.append(previous);
+      }
       list.append(item);
     }
     showStatus(message);
@@ -181,7 +198,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
 
   function syncAuthFields() {
     const restoring = formMode === "restore";
-    const creating = formMode === "create" || formMode === "copy";
+    const creating = ["create", "copy", "upgrade"].includes(formMode);
     const usesPassword = formMode !== "unlock" || !["prf", "totp-device"].includes(method.value);
     const usesTotpCode = ["totp", "totp-device"].includes(method.value);
     showField("new-title", newTitle, creating);
@@ -193,6 +210,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     find("remember-row").classList.toggle("hidden", method.value !== "totp" || !globalThis.indexedDB);
     const help = [];
     if (formMode === "copy") help.push(text("copyHelp"));
+    if (formMode === "upgrade" || selected?.legacy) help.push(text("legacyHelp"));
+    if (selected?.previous || selected?.deleted) help.push(text("recoverHelp"));
     if (creating) help.push(text("passphraseHelp"));
     if (restoring) help.push(text("restoreHelp"));
     if (formMode === "unlock" && method.value === "totp") help.push(text("totpHelp"));
@@ -204,7 +223,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     clearSecrets();
     formMode = mode;
     selected = collection;
-    if (mode === "copy") newTitle.value = collection.title;
+    if (mode === "copy" || mode === "upgrade") newTitle.value = collection.title;
     if (mode !== "unlock") {
       creationId = crypto.randomUUID();
       createAttemptSalt = crypto.getRandomValues(new Uint8Array(32));
@@ -281,7 +300,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     title.value = model.title;
     setPanel(editor);
     renderNotes();
-    showStatus();
+    showStatus(record.legacy ? text("legacyHelp") : recovery() ? text("recoverHelp") : "");
   }
 
   async function configureDeviceKey(id, collectionKey, rememberDevice, check) {
@@ -305,15 +324,29 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     return current;
   }
 
+  async function authorizeWrites(record, collectionKey, signal, check) {
+    if (record.keySlots.version === 1) return;
+    const { id, headRevision: revision, challenge } = record;
+    const signature = await signCollectionAction(collectionKey, { ...record, revision }, "unlock", challenge);
+    check();
+    const result = await request(`${endpoint}/${id}/unlock`, {
+      method: "POST", body: { challenge, revision, signature }
+    }, signal);
+    check();
+    record.grant = result.grant;
+  }
+
   async function unlock(methodValue, passphrase, totpCode, rememberDevice, signal, check) {
     const { id } = selected;
     const prf = methodValue === "prf" ? selected.passkey : null;
     const { stepUpToken, passkey } = await verify(methodValue, "encrypted-collection-open", id, totpCode, prf, signal, check);
     try {
       check();
-      const record = await request(`${endpoint}/${id}/open`, { method: "POST", body: { stepUpToken } }, signal);
+      const previous = Boolean(selected.previous);
+      const record = await request(`${endpoint}/${id}/open`, { method: "POST", body: { stepUpToken, previous } }, signal);
       check();
-      if (record.id !== id || !Number.isSafeInteger(record.revision) || record.revision < 1) {
+      if (record.id !== id || !Number.isSafeInteger(record.revision) || record.revision < 1
+        || record.headRevision !== record.revision + Number(previous)) {
         throw new Error(text("decryptFailed"));
       }
       let deviceKey;
@@ -325,13 +358,14 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       const { collectionKey, document } = await decryptRecord(record, passphrase, passkey, deviceKey);
       check();
       // Only remember revisions authenticated by a successful decryption.
-      if (!await observeRevision(id, record.revision, check)) {
+      if (!previous && !await observeRevision(id, record.revision, check)) {
         const proceed = await showConfirmDialog({
           title: text("olderRevision"), message: text("olderRevisionConfirm"), confirmLabel: text("unlock"), danger: true
         });
         check();
         if (!proceed) return;
       }
+      await authorizeWrites(record, collectionKey, signal, check);
       openEditor(record, collectionKey, document);
       await configureDeviceKey(id, collectionKey, rememberDevice, check);
     } finally {
@@ -360,6 +394,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
 
   async function create(methodValue, passphrase, totpCode, rememberDevice, newDocument, signal, check) {
     const id = creationId;
+    const completion = formMode === "copy" ? text("copyComplete") : text("saved");
     const attemptFingerprint = await fingerprintCreateAttempt(methodValue, passphrase);
     const createdPreviously = async () => (await request(endpoint, {}, signal)).collections.some((item) => item.id === id);
     if (verifyCreateOutcome && await createdPreviously()) {
@@ -369,7 +404,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         && pendingCreateFingerprint === attemptFingerprint
       );
       if (sameCredentials) {
-        await loadList(signal, check, text("saved"));
+        await loadList(signal, check, completion);
       } else {
         await loadList(signal, check);
         showStatus(text("createOutcomeMismatch"), true);
@@ -383,23 +418,28 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       check();
       const { key: collectionKey, keySlots } = await createCollectionKeys(id, passphrase, passkey);
       const document = await sealDocument(collectionKey, id, 1, newDocument);
+      const signature = await signCollectionAction(collectionKey, { id, keySlots, revision: 1 }, "create", null, document);
       check();
       pendingCreateFingerprint = attemptFingerprint;
       let record;
       try {
-        record = await request(endpoint, { method: "POST", body: { id, keySlots, document, stepUpToken } }, signal);
+        record = await request(endpoint, { method: "POST", body: { id, keySlots, document, signature, stepUpToken } }, signal);
       } catch (error) {
         check();
         if (!error.ambiguous && error.code !== "ENCRYPTED_COLLECTION_CONFLICT") throw error;
         verifyCreateOutcome = true;
         if (!(await createdPreviously())) throw error;
-        await loadList(signal, check, text("saved"));
+        await loadList(signal, check, completion);
         return;
       }
       check();
-      if (record.id !== id || record.revision !== 1) throw new Error(text("decryptFailed"));
+      if (record.id !== id || record.revision !== 1 || record.headRevision !== 1) throw new Error(text("decryptFailed"));
+      // Creation committed even if the separate unlock request fails.
+      verifyCreateOutcome = true;
+      await authorizeWrites(record, collectionKey, signal, check);
       await observeRevision(id, 1, check);
       openEditor(record, collectionKey, newDocument);
+      showStatus(completion);
       await configureDeviceKey(id, collectionKey, rememberDevice, check);
     } finally {
       passkey?.output.fill(0);
@@ -425,21 +465,24 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
 
   async function saveDocument(signal, check) {
     while (unsaved()) {
-      const { id, revision, grant } = opened;
+      const { id, headRevision: revision, grant, deleted: restore } = opened;
       if (!pendingWrite) {
         const version = editVersion;
         const document = await sealDocument(key, id, revision + 1, model);
         check();
-        pendingWrite = { version, document };
+        const signature = await signCollectionAction(key, { ...opened, revision }, restore ? "restore" : "update", grant, document);
+        check();
+        pendingWrite = { version, document, signature };
       }
       const pending = pendingWrite;
       const result = await request(`${endpoint}/${id}`, {
-        method: "PATCH", body: { grant, revision, document: pending.document }
+        method: "PATCH", body: { grant, revision, restore, document: pending.document, signature: pending.signature }
       }, signal);
       check();
       if (result.revision !== revision + 1) throw new Error(text("olderRevision"));
       await observeRevision(id, result.revision, check);
-      opened = { ...opened, revision: result.revision, grant: result.grant ?? opened.grant, document: pending.document };
+      opened = { ...opened, revision: result.revision, headRevision: result.revision,
+        deleted: false, grant: result.grant, document: pending.document };
       savedVersion = pending.version;
       pendingWrite = null;
     }
@@ -452,10 +495,35 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     return showConfirmDialog({ title: text("unsaved"), message: text(message), confirmLabel: text("discardButton"), danger: true });
   }
 
+  async function lockCollection(signal, check, closing = false) {
+    const target = opened;
+    const collectionKey = key;
+    clearSecrets();
+    setPanel(listPanel);
+    if (target?.grant) {
+      const { id, grant, headRevision: revision } = target;
+      try {
+        const signature = await signCollectionAction(collectionKey, { ...target, revision }, "lock", grant);
+        check();
+        await request(`${endpoint}/${id}/lock`, { method: "POST", body: { grant, revision, signature } }, signal);
+        check();
+      } catch {
+        check();
+        showStatus(text("lockFailed"), true);
+        return;
+      }
+    }
+    if (closing) {
+      reset();
+      trigger.focus();
+    } else {
+      await loadList(signal, check);
+    }
+  }
+
   async function close() {
     if (active || !available() || !(await canDiscard()) || !available()) return;
-    reset();
-    trigger.focus();
+    void run((signal, check) => lockCollection(signal, check, true));
   }
 
   async function openDialog(source = null) {
@@ -513,7 +581,8 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         if (passphrase !== repeated) throw new Error(text("passphrasesDiffer"));
         if (!newTitle.value.trim()) throw new Error(text("titleRequired"));
         const collectionTitle = newTitle.value.trim();
-        const copied = formMode === "copy" ? await copyNotes(selected.id, signal) : [];
+        const copied = formMode === "copy" ? await copyNotes(selected.id, signal)
+          : formMode === "upgrade" ? selected.notes : [];
         newDocument = { title: collectionTitle, notes: copied };
       }
       check();
@@ -543,9 +612,13 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     renderNotes();
     markDirty();
   });
-  save.addEventListener("click", () => void run(saveDocument));
+  save.addEventListener("click", () => {
+    if (opened?.legacy) return startForm("upgrade", model);
+    if (recovery() && !unsaved()) markDirty();
+    void run(saveDocument);
+  });
   find("lock").addEventListener("click", async () => {
-    if (await canDiscard() && available()) void run(loadList);
+    if (await canDiscard() && available()) void run(lockCollection);
   });
   find("backup").addEventListener("click", () => void run(async (_signal, check) => {
     const { id, revision } = opened;
@@ -601,9 +674,11 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         deleteButton
       );
       check();
+      const signature = await signCollectionAction(key, opened, "delete", grant);
+      check();
       await request(`${endpoint}/${id}`, {
         method: "DELETE",
-        body: { grant, revision, ...(stepUpToken ? { stepUpToken } : {}) }
+        body: { grant, revision, signature, ...(stepUpToken ? { stepUpToken } : {}) }
       }, signal);
       check();
       if (globalThis.indexedDB) await deviceCollectionKeys.forget(deviceKeyTarget(id)).catch(() => {});

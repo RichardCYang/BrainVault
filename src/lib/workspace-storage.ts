@@ -47,7 +47,7 @@ export async function reserveCollaborationStorage(client: DbClient, pageId: stri
   if (delta) {
     await client.execute("UPDATE page_collaboration_state SET pending_content_growth = pending_content_growth + ? WHERE page_id = ?", [delta, pageId]);
   }
-  if (delta < 0) return;
+  // A shrinking document can still append to the owner's version history.
   const usage = await readWorkspaceUsage(client, ownerId);
   const { env } = await import("../config/env.js");
   const limit = workspaceDataBudgetBytes(env);

@@ -100,6 +100,7 @@ import { bindEncryptedCollections } from "./encrypted-collections.js";
 import { encryptedCollectionMaxBytes, encryptedCollectionMaxNotes } from "./encrypted-collection-crypto.js";
 import { rebaseCommittedBlockContent, rebaseCommittedPageTitle } from "./save-rebase.js";
 import {
+  createCollaborationBlockId,
   createPageCollaboration,
   decodeCollaborationRecoveryRecords,
   getCollaborativeDeleteSubtreeSnapshot,
@@ -6716,7 +6717,9 @@ function renderIconValue(container, iconValue, fallback = "📄") {
 
 function hydrateAccordionIcons(root = document) {
   root?.querySelectorAll?.(".rendered-accordion-item-icon[data-icon-value]").forEach((container) => {
-    renderIconValue(container, container.dataset.iconValue, "📄");
+    const value = container.dataset.iconValue;
+    if (getCustomImageSource(value)?.startsWith("/api/")) return;
+    renderIconValue(container, value, "📄");
   });
 }
 
@@ -20832,7 +20835,7 @@ async function createEmptyBlock(
       throw new Error(t("errors.SHARED_PAGE_BLOCK_LIMIT_EXCEEDED"));
     }
     const block = {
-      id: createClientId("blk"),
+      id: createCollaborationBlockId(session.blockIdPrefix),
       type,
       markdown,
       checked: false,

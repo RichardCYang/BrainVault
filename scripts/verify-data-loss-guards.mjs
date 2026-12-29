@@ -886,7 +886,10 @@ assert(
   "Backup restore can accept structured metadata that the editor will silently truncate"
 );
 
-const structuredSaveSources = [blockRouteSource, collaborationRouteSource];
+const collaborationBlockContent = readFileSync(new URL("../src/lib/collaboration-block-content.ts", import.meta.url), "utf8");
+assert(collaborationRouteSource.includes('import { prepareBlockContent } from "../lib/collaboration-block-content.js"'),
+  "The collaboration route must use the same block projection as storage admission");
+const structuredSaveSources = [blockRouteSource, collaborationRouteSource + collaborationBlockContent];
 for (const source of structuredSaveSources) {
   assert(
     source.includes("assertLosslessStructuredMetadata")

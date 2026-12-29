@@ -44,17 +44,17 @@ function isPrivateIpv4(address: string) {
 }
 
 export function expandIpv6(address: string) {
-  const normalized = address.toLowerCase().split("%")[0];
+  let normalized = address.toLowerCase().split("%")[0];
   if (normalized.includes(".")) {
     const lastColon = normalized.lastIndexOf(":");
     const ipv4 = normalized.slice(lastColon + 1);
     if (net.isIPv4(ipv4)) {
       const number = ipv4ToNumber(ipv4);
-      address = `${normalized.slice(0, lastColon)}:${((number >>> 16) & 0xffff).toString(16)}:${(number & 0xffff).toString(16)}`;
+      normalized = `${normalized.slice(0, lastColon)}:${((number >>> 16) & 0xffff).toString(16)}:${(number & 0xffff).toString(16)}`;
     }
   }
 
-  const [left, right = ""] = address.toLowerCase().split("::");
+  const [left, right = ""] = normalized.split("::");
   const leftParts = left ? left.split(":") : [];
   const rightParts = right ? right.split(":") : [];
   const missing = Math.max(0, 8 - leftParts.length - rightParts.length);

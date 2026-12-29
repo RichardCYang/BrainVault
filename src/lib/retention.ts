@@ -3,9 +3,14 @@ import { db } from "./db.js";
 
 let tagCursor = "";
 export const deletedCommentRetentionDays = 30;
+export const deletedCollectionRetentionDays = 30;
 export const loginHistoryRetentionMonths = 13;
 
 export async function pruneExpiredWorkspaceRecords() {
+  await db.execute(
+    `DELETE FROM encrypted_collections WHERE deleted_at <= CURRENT_TIMESTAMP(3) - INTERVAL ? DAY
+     ORDER BY deleted_at LIMIT 32`, [deletedCollectionRetentionDays]
+  );
   await db.execute(
     `DELETE FROM user_login_attempts WHERE attempted_at < CURRENT_TIMESTAMP(3) - INTERVAL ? MONTH
      ORDER BY attempted_at LIMIT 500`, [loginHistoryRetentionMonths]

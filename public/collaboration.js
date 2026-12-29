@@ -63,9 +63,10 @@ async function loadYjs() {
   return yjsPromise;
 }
 
-function createClientId(prefix = "blk") {
-  const value = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `${prefix}_${value}`.slice(0, 64);
+export function createCollaborationBlockId(prefix) {
+  if (!/^blk_[a-f0-9]{24}_$/.test(prefix)) throw new Error("Refresh the collaboration session before adding a block");
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return prefix + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function isPlainObject(value) {
@@ -803,7 +804,7 @@ function normalizeBlock(block) {
   const type = String(block?.type || "MARKDOWN");
   const numericSortOrder = Number(block?.sortOrder);
   return {
-    id: String(block?.id || createClientId("blk")).slice(0, 64),
+    id: String(block?.id ?? "").slice(0, 64),
     type: COLLABORATIVE_BLOCK_TYPES.has(type) ? type : "MARKDOWN",
     markdown: requireBlockMarkdownWithinLimit(block?.markdown),
     checked: Boolean(block?.checked),
@@ -1589,6 +1590,7 @@ class PageCollaborationSession {
     baseMetadata = undefined
   } = {}) {
     const normalized = normalizeBlock(block);
+    if (!normalized.id) normalized.id = createCollaborationBlockId(this.blockIdPrefix);
     let committed = normalized;
     return this.commitLocalMutation(({ blocks, deletedAttachments }) => {
       if (
@@ -2184,6 +2186,7 @@ class PageCollaborationSession {
         return;
       }
       this.documentEpoch = documentEpoch;
+      this.blockIdPrefix = session.blockIdPrefix;
       if (this.canEdit && this.recoveryLoadedEpoch !== documentEpoch) {
         this.restoreLocalRecovery(documentEpoch);
         this.recoveryLoadedEpoch = documentEpoch;

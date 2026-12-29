@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { z } from "zod";
-import { blockTypeSchema, metadataSchema } from "../utils/schemas.js";
+import { blockTypeSchema, displayLabelSchema, metadataSchema, portableIdSchema as collaborationBlockIdSchema } from "../utils/schemas.js";
 import {
   CollaborationDocumentError,
   validateCollaborationBlockHierarchy
@@ -39,9 +39,7 @@ const maxCollaborationAttachmentTombstones = 10_000;
 const maxYjsValueDepth = 128;
 const maxYjsValueNodes = 200_000;
 
-const collaborationTitleSchema = z.string().max(160).refine((value) => value.trim().length > 0, {
-  message: "Page title cannot be blank"
-});
+const collaborationTitleSchema = displayLabelSchema(160);
 
 const collaborationBlockSchema = z.object({
   id: z.string().min(1).max(64),
@@ -67,7 +65,6 @@ const collaborationBlockKeys = new Set([
 // object clone can trigger prototype setters or ambiguous downstream behavior.
 // Collaboration metadata fails closed instead of risking a semantic rewrite.
 const unsafeObjectKeys = new Set(["__proto__", "prototype", "constructor"]);
-const collaborationBlockIdSchema = z.string().regex(/^[a-zA-Z0-9_-]+$/).min(1).max(64);
 
 export type MaterializedCollaborationBlock = z.infer<typeof collaborationBlockSchema> & {
   metadata: Record<string, unknown> | null;
@@ -592,6 +589,7 @@ export function validateCollaborationCandidate(
   materialization: CollaborationMaterialization;
   repaired: boolean;
   relocatedBlocks: number;
+  repairIds?: string[];
 } {
   let removedRetained = false;
   // Clear retained entries before persistence, even when no other merge
@@ -623,7 +621,8 @@ export function validateCollaborationCandidate(
       candidate: repaired,
       materialization: readCollaborationMaterialization(repaired.document),
       repaired: true,
-      relocatedBlocks: report.relocatedBlocks
+      relocatedBlocks: report.relocatedBlocks,
+      repairIds: report.repairIds
     };
   }
 }
@@ -631,6 +630,7 @@ export function validateCollaborationCandidate(
 export type CollaborationRepairReport = {
   /** New blocks that now hold text a limit would otherwise have cut off. */
   relocatedBlocks: number;
+  repairIds?: string[];
 };
 
 const validBlockTypesByLengthDesc = [...blockTypeSchema.options].sort((a, b) => b.length - a.length);
@@ -846,7 +846,10 @@ export function repairCollaborationDocument(document: Y.Doc, report?: Collaborat
     if (continuations.length) {
       placeOverflowContinuations(continuations, live, budget);
       for (const { id, map } of continuations) live.set(id, map);
-      if (report) report.relocatedBlocks += continuations.length;
+      if (report) {
+        report.relocatedBlocks += continuations.length;
+        report.repairIds = continuations.map(({ id }) => id);
+      }
     }
 
     // Hierarchy: a parent a peer deleted, a cycle from two crossing moves, or

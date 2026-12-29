@@ -97,7 +97,7 @@ import { createApp } from "../src/app.js";
 import { attachmentUploadRoot, getAttachmentFilePath } from "../src/lib/attachments.js";
 import { customIconUploadRoot } from "../src/lib/custom-icons.js";
 import { signAuthToken } from "../src/lib/auth.js";
-import { prepareUserDataBackup, writeUserDataBackup } from "../src/lib/data-transfer.js";
+import { prepareUserDataBackup, readUserDataBackupManifest, writeUserDataBackup } from "../src/lib/data-transfer.js";
 import { readZipDirectory, readZipEntryBuffer } from "../src/lib/zip.js";
 
 // Version 7 keeps blocks, history, comments, tag relations and icon
@@ -540,6 +540,58 @@ function restoreSnapshot() {
 }
 
 describe("Workspace restore sharing", () => {
+  it("rejects invalid root and shard rows before a safety backup is available", async () => {
+    store.pages.get(pageId)!.title = "a".repeat(161);
+    await expect(prepareUserDataBackup(userId)).rejects.toMatchObject({ code: "INVALID_DATA_BACKUP" });
+    store.pages.get(pageId)!.title = "Restorable";
+    store.blocks.set("CON", { ...store.blocks.get(blockId), id: "CON", type: "MARKDOWN", metadata: null });
+    await expect(prepareUserDataBackup(userId)).rejects.toMatchObject({ code: "INVALID_DATA_BACKUP" });
+  });
+
+  it.each(["legacy", "migration"])("rebinds non-file block IDs consistently during %s recovery", async (mode) => {
+    const parent = "blk_original";
+    store.blocks.set(parent, { ...store.blocks.get(blockId), id: parent, type: "MARKDOWN", markdown: "CON", metadata: null });
+    store.blocks.get(blockId)!.parent_block_id = parent;
+    store.pageVersions.push({
+      page_id: pageId, revision: 1, page_edit_version: 7, page_content_version: 11,
+      actors: "[]", source: "COLLABORATION", change_count: 2,
+      change_summary: JSON.stringify({ baseline: 0, pageCreated: 0, pageFields: [], blocksCreated: 1, blocksUpdated: 1, blocksDeleted: 0, blocksMoved: 0 }),
+      changes: JSON.stringify([
+        { kind: "block-created", block: { id: parent, type: "MARKDOWN", markdown: "CON", checked: false, sortOrder: 0, metadata: null, parentBlockId: null } },
+        { kind: "block-updated", blockId, blockType: "ATTACHMENT", fields: [{ field: "parentBlockId", before: null, after: parent }] }
+      ]), created_at: grantDate
+    });
+    const plan = await prepareUserDataBackup(userId);
+    if (mode === "legacy") {
+      for (const shard of plan.shardFiles) {
+        shard.buffer = Buffer.from(shard.buffer.toString().replaceAll(parent, "CON"));
+      }
+    } else {
+      const root = JSON.parse(plan.manifestBuffer.toString());
+      root.source.userId = "usr_original";
+      plan.manifestBuffer = Buffer.from(JSON.stringify(root));
+      const query = store.query.getMockImplementation()!;
+      store.query.mockImplementation((sql: string, params: unknown[]) =>
+        sql.includes("SELECT resource_id FROM backup_resource_owners") ? [{ resource_id: parent }] : query(sql, params));
+    }
+    const zipPath = path.join(attachmentUploadRoot, ".data-transfer", `${mode}-blocks.zip`);
+    const output = createWriteStream(zipPath);
+    await writeUserDataBackup(plan, output);
+    output.end();
+    await once(output, "close");
+    const preview = await readUserDataBackupManifest(zipPath);
+    if (mode === "legacy") expect(preview.data.blocks.find((row) => row.type === "MARKDOWN")!.id).toMatch(/^blk_[a-f0-9]{32}$/);
+    await request(createApp()).post("/api/data/import").set("Authorization", `Bearer ${token}`)
+      .set("X-Restore-Operation-Id", "repair_identifiers").attach("backup", zipPath).expect(200);
+    const id = store.blocks.get(blockId)!.parent_block_id as string;
+    expect(id).toMatch(/^blk_[a-f0-9]{32}$/);
+    expect(store.blocks.get(id)?.markdown).toBe("CON");
+    const changes = JSON.parse(store.pageVersions[0].changes);
+    expect(changes[0].block.id).toBe(id);
+    expect(changes[1].fields[0].after).toBe(id);
+    expect(await readFile(getAttachmentFilePath(userId, blockId))).toEqual(originalBytes);
+  });
+
   it.each([1, 2, 3, 4, 5, 6, 7, 8, 9] as const)("keeps the live delegation chain for v%i snapshots", async (version) => {
     setupDelegation();
     await saveSnapshot(version);

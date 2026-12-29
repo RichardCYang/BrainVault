@@ -168,7 +168,7 @@ test("collaborative block creation rechecks navigation inside the queued Yjs com
     // The shared-page block limit check counts the blocks on the page.
     flattenBlocks(blocks) { return blocks ?? []; },
     SHARED_PAGE_MAX_BLOCKS: 5000,
-    createClientId() { return "blk-stale"; },
+    createCollaborationBlockId() { return "blk-stale"; },
     getBlockSiblings() { return []; },
     t(key) { return key; },
     getBlockCreateTask() { throw new Error("direct create branch must not run"); },

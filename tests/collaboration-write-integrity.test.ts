@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DbClient } from "../src/lib/db.js";
-import { reserveCollaborationBlocks } from "../src/lib/collaboration-block-reservations.js";
+import { collaborationBlockPrefix, reserveCollaborationBlocks } from "../src/lib/collaboration-block-reservations.js";
+import { reserveCollaborationStorage } from "../src/lib/workspace-storage.js";
+import { createDefaultAccordionData, summarizeAccordionData } from "../src/lib/accordion.js";
 
 const port = vi.hoisted(() => ({ on: vi.fn(), postMessage: vi.fn() }));
 vi.mock("node:worker_threads", async (importOriginal) => ({
@@ -38,6 +40,50 @@ function validate(edit: (block: Y.Map<unknown>, doc: Y.Doc) => void) {
 }
 
 describe("collaboration update admission", () => {
+  it("leaves SQL attachment usage charged when the map omits an upload", () => {
+    const result = validate((_, doc) => doc.getMap("blocks").delete(file.id));
+    expect(result.workspaceChange.contentDelta).toBe(0);
+  });
+
+  it("accounts for the stored summary, metadata and escaping", () => {
+    const accordion = createDefaultAccordionData();
+    accordion.items[0].content = '서울 "봄"\n'.repeat(50);
+    const result = validate((_, doc) => {
+      const items = new Y.Array();
+      items.insert(0, accordion.items.map((item) => new Y.Map<unknown>(Object.entries(item))));
+      const data = new Y.Map<unknown>(Object.entries({ ...accordion, items }));
+      doc.getMap("blocks").set("blk_test", new Y.Map<unknown>(Object.entries({
+        type: "ACCORDION", markdown: "", sortOrder: 20, checked: false,
+        metadata: new Y.Map([["accordion", data]]), parentBlockId: null
+      })));
+    });
+    expect(result.ok).toBe(true);
+    expect(result.workspaceChange.contentDelta).toBe(384 + Buffer.byteLength(JSON.stringify(summarizeAccordionData(accordion)))
+      + Buffer.byteLength(JSON.stringify(JSON.stringify({ accordion }))));
+  });
+
+  it.each([-500, 0, 500])("enforces the history budget for a content change of %i bytes", async (delta) => {
+    const client = {
+      queryOne: vi.fn().mockResolvedValueOnce({ id: "owner" }).mockResolvedValueOnce({ content: 0, history: Number.MAX_SAFE_INTEGER }),
+      execute: vi.fn()
+    } as unknown as DbClient;
+    await expect(reserveCollaborationStorage(client, "page", "owner", delta))
+      .rejects.toMatchObject({ code: "WORKSPACE_STORAGE_LIMIT" });
+  });
+
+  it("limits new client IDs to the assigned page and workspace before global reservations", async () => {
+    const client = { execute: vi.fn(), queryOne: vi.fn(), query: vi.fn(async () => []) } as unknown as DbClient;
+    const id = collaborationBlockPrefix("owner", "page") + "a".repeat(32);
+    for (const [owner, page, candidate] of [["different", "page", id], ["owner", "other", id], ["owner", "page", "short"]]) {
+      await expect(reserveCollaborationBlocks(client, owner, page, [candidate], []))
+        .rejects.toMatchObject({ code: "BLOCK_ID_CONFLICT" });
+    }
+    expect(client.execute).not.toHaveBeenCalled();
+    await expect(reserveCollaborationBlocks(client, "owner", "page", [id], [])).resolves.toBeUndefined();
+    const repaired = "blk_" + "b".repeat(32);
+    await expect(reserveCollaborationBlocks(client, "owner", "page", [repaired], [], [repaired])).resolves.toBeUndefined();
+  });
+
   it("allows moving an attachment and disallows changing its contents", () => {
     expect(validate((block) => block.set("sortOrder", 20))).toMatchObject({ ok: true, changed: true });
     for (const [key, value] of Object.entries({ markdown: "new.txt", checked: true, metadata: null })) {
@@ -52,7 +98,7 @@ describe("collaboration update admission", () => {
   });
 
   it("rejects other pages' reserved and materialized block IDs", async () => {
-    const other = { page_id: "other", id: "blk_text", type: "TEXT" };
+    const other = { page_id: "other", id: collaborationBlockPrefix("owner", "page") + "d".repeat(32), type: "TEXT" };
     for (const pending of [true, false]) {
       const client = {
         execute: vi.fn(),

@@ -1,10 +1,11 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual, webcrypto } from "node:crypto";
 import { json, Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { assertCurrentAuthSessionBoundary, type AuthSessionBoundaryScope } from "../lib/auth-sessions.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { ApiError } from "../lib/http.js";
+import { deletedCollectionRetentionDays } from "../lib/retention.js";
 import { requireAuth, requireJsonRequestBody, requireRequestAuthScope } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { workspaceQueryRateLimit } from "../middleware/workspace-read-limits.js";
@@ -32,21 +33,58 @@ function envelope(minBytes: number, maxBytes = minBytes) {
   return z.object({ iv: base64url(12), ciphertext: base64url(minBytes, maxBytes) }).strict();
 }
 
-const keySlotsSchema = z.object({
+const legacySlotsSchema = z.object({
   version: z.literal(1),
   password: z.object({ salt: base64url(32), wrapped: envelope(48) }).strict(),
   passkey: z.object({ credentialId: base64url(1, 1023), salt: base64url(32), wrapped: envelope(48) }).strict().nullable()
 }).strict();
+const signedSlotsSchema = legacySlotsSchema.extend({
+  version: z.literal(2),
+  signing: z.object({ publicKey: base64url(65), wrapped: envelope(48, 272) }).strict()
+}).strict();
+const keySlotsSchema = z.discriminatedUnion("version", [legacySlotsSchema, signedSlotsSchema]);
 const documentSchema = envelope(17, maxDocumentBytes);
-const openSchema = z.object({ stepUpToken: base64url(32).optional() }).strict();
-const createSchema = openSchema.extend({ id: idSchema, keySlots: keySlotsSchema, document: documentSchema }).strict();
-const mutationSchema = z.object({ grant: base64url(40), revision: revisionSchema }).strict();
+const stepUpSchema = z.object({ stepUpToken: base64url(32).optional() }).strict();
+const openSchema = stepUpSchema.extend({ previous: z.boolean().optional() }).strict();
+const createSchema = stepUpSchema.extend({
+  id: idSchema, keySlots: signedSlotsSchema, document: documentSchema, signature: base64url(64)
+}).strict();
+const unlockSchema = z.object({ challenge: base64url(40), revision: revisionSchema, signature: base64url(64) }).strict();
+const mutationSchema = z.object({ grant: base64url(40), revision: revisionSchema, signature: base64url(64) }).strict();
 const deleteSchema = mutationSchema.extend({ stepUpToken: base64url(32).optional() }).strict();
-const updateSchema = mutationSchema.extend({ document: documentSchema }).strict();
+const updateSchema = mutationSchema.extend({ document: documentSchema, restore: z.boolean().optional() }).strict();
 
 type KeySlots = z.infer<typeof keySlotsSchema>;
-type CollectionSummary = { id: string; key_slots: string; created_at: Date; updated_at: Date };
-type CollectionRow = CollectionSummary & { revision: number; document_iv: Buffer; document_ciphertext: Buffer };
+type CollectionSummary = {
+  id: string; key_slots: string; created_at: Date; updated_at: Date; deleted_at: Date | null; has_previous: number;
+};
+type CollectionRow = CollectionSummary & {
+  revision: number; document_iv: Buffer; document_ciphertext: Buffer; unlock_generation: number;
+};
+type GrantScope = AuthSessionBoundaryScope & { generation: number; purpose: "unlock" | "write" };
+
+function grantScope(scope: AuthSessionBoundaryScope, row: CollectionRow, purpose: GrantScope["purpose"]): GrantScope {
+  return { ...scope, generation: row.unlock_generation, purpose };
+}
+
+async function verifyProof(
+  slots: KeySlots, id: string, action: "create" | "unlock" | "update" | "restore" | "delete" | "lock",
+  revision: number, token: string | null, signature: string, document?: z.infer<typeof documentSchema>
+) {
+  if (slots.version === 1) {
+    throw new ApiError(409, "ENCRYPTED_COLLECTION_LEGACY", "Create a signed copy before editing this collection");
+  }
+  const payload = Buffer.from(JSON.stringify([
+    "brainvault:encrypted-collection:proof:v1", id, action, revision, token,
+    document?.iv ?? null, document?.ciphertext ?? null
+  ]));
+  const valid = await webcrypto.subtle.importKey(
+    "raw", Buffer.from(slots.signing.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]
+  ).then((key) => webcrypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" }, key, Buffer.from(signature, "base64url"), payload
+  )).catch(() => false);
+  if (!valid) throw new ApiError(403, "ENCRYPTED_COLLECTION_PROOF_REQUIRED", "Invalid collection signature");
+}
 
 function parseStoredKeySlots(raw: string): KeySlots {
   let decoded: unknown;
@@ -68,15 +106,21 @@ function toSummary(row: CollectionSummary, keySlots: KeySlots = parseStoredKeySl
     id: row.id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    deleted: Boolean(row.deleted_at),
+    hasPrevious: Boolean(row.has_previous),
+    legacy: keySlots.version === 1,
     passkey: passkey && { credentialId: passkey.credentialId, salt: passkey.salt }
   };
 }
 
-function readCollection(client: DbClient, ownerId: string, id: string) {
+function readCollection(client: DbClient, ownerId: string, id: string, previous = false) {
   return client.queryOne<CollectionRow>(
-    `SELECT id, key_slots, revision, document_iv, document_ciphertext, created_at, updated_at
-     FROM encrypted_collections WHERE owner_id = ? AND id = ? FOR UPDATE`,
-    [ownerId, id]
+    `SELECT id, key_slots, revision, created_at, updated_at, deleted_at, unlock_generation,
+            previous_iv IS NOT NULL AS has_previous,
+            ${previous ? "previous_iv AS document_iv, previous_ciphertext AS document_ciphertext" : "document_iv, document_ciphertext"}
+     FROM encrypted_collections WHERE owner_id = ? AND id = ?
+       AND (deleted_at IS NULL OR deleted_at > CURRENT_TIMESTAMP(3) - INTERVAL ? DAY) FOR UPDATE`,
+    [ownerId, id, deletedCollectionRetentionDays]
   );
 }
 
@@ -88,19 +132,20 @@ function conflict() {
   return new ApiError(409, "ENCRYPTED_COLLECTION_CONFLICT", "The encrypted collection changed in another session");
 }
 
-// Authorizes writes within the same live account session after step-up, with a
-// bounded TTL so locking a collection in the UI does not leave a 7-day grant.
-// This capability has no role in deriving or transporting the collection key.
+// An open challenge and a post-proof grant have separate MAC domains.
+// Neither can authorize a mutation without its action-specific signature.
 function writeGrantMac(
   ownerId: string,
   id: string,
-  scope: AuthSessionBoundaryScope,
+  scope: GrantScope,
   unlockedAtMs: bigint,
   issuedAtMs: bigint
 ) {
   return createHmac("sha256", env.JWT_SECRET)
     .update(JSON.stringify([
-      "brainvault:encrypted-collection:write:v3",
+      "brainvault:encrypted-collection:write:v4",
+      scope.purpose,
+      scope.generation,
       ownerId,
       id,
       scope.sessionId,
@@ -116,7 +161,7 @@ function writeGrantMac(
 function writeGrant(
   ownerId: string,
   id: string,
-  scope: AuthSessionBoundaryScope,
+  scope: GrantScope,
   unlockedAtMs = Date.now(),
   issuedAtMs = Date.now()
 ) {
@@ -128,7 +173,7 @@ function writeGrant(
   return Buffer.concat([timestamps, writeGrantMac(ownerId, id, scope, unlockedBigInt, issuedBigInt)]);
 }
 
-function assertWriteGrant(grant: string, ownerId: string, id: string, scope: AuthSessionBoundaryScope) {
+function assertWriteGrant(grant: string, ownerId: string, id: string, scope: GrantScope) {
   const decoded = Buffer.from(grant, "base64url");
   if (decoded.length !== 40) {
     throw new ApiError(403, "ENCRYPTED_COLLECTION_GRANT_REQUIRED", "Unlock this encrypted collection before editing it");
@@ -170,18 +215,21 @@ async function assertRecentAuthenticationIfNoMfa(req: Request, client: DbClient,
   }
 }
 
-function toOpened(row: CollectionRow, ownerId: string, scope: AuthSessionBoundaryScope) {
+function toOpened(row: CollectionRow, ownerId: string, scope: AuthSessionBoundaryScope, previous = false) {
   const keySlots = parseStoredKeySlots(row.key_slots);
-  const now = Date.now();
+  if (previous && (!row.has_previous || row.revision < 2)) throw conflict();
   return {
     ...toSummary(row, keySlots),
     keySlots,
-    revision: row.revision,
+    revision: previous ? row.revision - 1 : row.revision,
+    headRevision: row.revision,
     document: {
       iv: row.document_iv.toString("base64url"),
       ciphertext: row.document_ciphertext.toString("base64url")
     },
-    grant: writeGrant(ownerId, row.id, scope, now, now).toString("base64url")
+    ...(keySlots.version === 2 && {
+      challenge: writeGrant(ownerId, row.id, grantScope(scope, row, "unlock")).toString("base64url")
+    })
   };
 }
 
@@ -190,12 +238,14 @@ encryptedCollectionRouter.use(requireAuth, workspaceQueryRateLimit);
 
 const parseEncryptedJson = [requireJsonRequestBody, json({ limit: "720kb", inflate: false })];
 
-encryptedCollectionRouter.get("/", async (req, res) => {
+encryptedCollectionRouter.get("/", async (req: Request, res: Response) => {
   const { id: ownerId } = requireUser(req.user);
   const rows = await db.query<CollectionSummary>(
-    `SELECT id, key_slots, created_at, updated_at FROM encrypted_collections
-     WHERE owner_id = ? ORDER BY created_at, id LIMIT ?`,
-    [ownerId, maxCollections]
+    `SELECT id, key_slots, created_at, updated_at, deleted_at, previous_iv IS NOT NULL AS has_previous
+     FROM encrypted_collections WHERE owner_id = ?
+       AND (deleted_at IS NULL OR deleted_at > CURRENT_TIMESTAMP(3) - INTERVAL ? DAY)
+     ORDER BY created_at, id LIMIT ?`,
+    [ownerId, deletedCollectionRetentionDays, maxCollections * 2]
   );
   res.json({ collections: rows.map((row) => toSummary(row)) });
 });
@@ -203,26 +253,30 @@ encryptedCollectionRouter.get("/", async (req, res) => {
 encryptedCollectionRouter.post("/", parseEncryptedJson, validate({ body: createSchema }), async (req: Request, res: Response) => {
   const { id: ownerId } = requireUser(req.user);
   const scope = requireRequestAuthScope(req);
-  const { id, keySlots, document, stepUpToken } = req.body as z.infer<typeof createSchema>;
+  const { id, keySlots, document, stepUpToken, signature } = req.body as z.infer<typeof createSchema>;
+  await verifyProof(keySlots, id, "create", 1, null, signature, document);
   const row = await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const existing = await readCollection(client, ownerId, id);
     const keySlotsJson = JSON.stringify(keySlots);
-    if (existing && (existing.revision !== 1 || existing.key_slots !== keySlotsJson
+    if (existing && (existing.deleted_at || existing.revision !== 1 || existing.key_slots !== keySlotsJson
       || existing.document_iv.toString("base64url") !== document.iv
       || existing.document_ciphertext.toString("base64url") !== document.ciphertext)) {
       throw conflict();
     }
-    // Even an exact retry returns a new write grant. Matching sealed bytes
-    // establishes idempotency, but does not authorize issuing that grant.
+    // Matching sealed bytes establishes idempotency only. A retry still
+    // requires fresh step-up and returns only an unlock challenge.
     await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-create", id);
     if (existing) return existing;
     const usage = await client.queryOne<{ total: number }>(
-      "SELECT COUNT(*) AS total FROM encrypted_collections WHERE owner_id = ?", [ownerId]
+      `SELECT COUNT(*) AS total FROM encrypted_collections
+       WHERE owner_id = ? AND JSON_VALUE(key_slots, '$.version') = 2
+         AND (deleted_at IS NULL OR deleted_at > CURRENT_TIMESTAMP(3) - INTERVAL ? DAY)`,
+      [ownerId, deletedCollectionRetentionDays]
     );
     if (Number(usage?.total) >= maxCollections) {
-      throw new ApiError(409, "ENCRYPTED_COLLECTION_LIMIT", "An account can hold up to 32 encrypted collections");
+      throw new ApiError(409, "ENCRYPTED_COLLECTION_LIMIT", "An account can hold up to 32 encrypted collections including recoverable deletions");
     }
     await client.execute(
       `INSERT INTO encrypted_collections (owner_id, id, key_slots, document_iv, document_ciphertext)
@@ -240,58 +294,104 @@ encryptedCollectionRouter.post("/:id/open", parseEncryptedJson, validate({ param
   const { id: ownerId } = requireUser(req.user);
   const { id } = req.params as z.infer<typeof paramsSchema>;
   const scope = requireRequestAuthScope(req);
-  const { stepUpToken } = req.body as z.infer<typeof openSchema>;
+  const { stepUpToken, previous } = req.body as z.infer<typeof openSchema>;
   const row = await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
-    const current = await readCollection(client, ownerId, id);
+    const current = await readCollection(client, ownerId, id, previous);
     if (!current) throw notFound();
     await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-open", id);
     return current;
   });
-  res.json(toOpened(row, ownerId, scope));
+  res.json(toOpened(row, ownerId, scope, previous));
+});
+
+encryptedCollectionRouter.post("/:id/unlock", parseEncryptedJson, validate({ params: paramsSchema, body: unlockSchema }), async (req: Request, res: Response) => {
+  const { id: ownerId } = requireUser(req.user);
+  const { id } = req.params as z.infer<typeof paramsSchema>;
+  const scope = requireRequestAuthScope(req);
+  const { challenge, revision, signature } = req.body as z.infer<typeof unlockSchema>;
+  const grant = await transaction(async (client) => {
+    await assertCurrentAuthSessionBoundary(ownerId, scope, client);
+    const row = await readCollection(client, ownerId, id);
+    if (!row) throw notFound();
+    const { unlockedAtMs } = assertWriteGrant(challenge, ownerId, id, grantScope(scope, row, "unlock"));
+    if (row.revision !== revision) throw conflict();
+    await verifyProof(parseStoredKeySlots(row.key_slots), id, "unlock", revision, challenge, signature);
+    return writeGrant(ownerId, id, grantScope(scope, row, "write"), unlockedAtMs);
+  });
+  res.json({ grant: grant.toString("base64url") });
+});
+
+encryptedCollectionRouter.post("/:id/lock", parseEncryptedJson, validate({ params: paramsSchema, body: mutationSchema }), async (req: Request, res: Response) => {
+  const { id: ownerId } = requireUser(req.user);
+  const { id } = req.params as z.infer<typeof paramsSchema>;
+  const scope = requireRequestAuthScope(req);
+  const { grant, revision, signature } = req.body as z.infer<typeof mutationSchema>;
+  await transaction(async (client) => {
+    await assertCurrentAuthSessionBoundary(ownerId, scope, client);
+    const row = await readCollection(client, ownerId, id);
+    if (!row) throw notFound();
+    assertWriteGrant(grant, ownerId, id, grantScope(scope, row, "write"));
+    await verifyProof(parseStoredKeySlots(row.key_slots), id, "lock", revision, grant, signature);
+    // Also invalidate stale grants if another editor saved before this lock.
+    await client.execute(
+      "UPDATE encrypted_collections SET unlock_generation = unlock_generation + 1, updated_at = updated_at WHERE owner_id = ? AND id = ?",
+      [ownerId, id]
+    );
+  });
+  res.sendStatus(204);
 });
 
 encryptedCollectionRouter.patch("/:id", parseEncryptedJson, validate({ params: paramsSchema, body: updateSchema }), async (req: Request, res: Response) => {
   const { id: ownerId } = requireUser(req.user);
   const { id } = req.params as z.infer<typeof paramsSchema>;
   const scope = requireRequestAuthScope(req);
-  const { document, grant, revision } = req.body as z.infer<typeof updateSchema>;
-  const { unlockedAtMs } = assertWriteGrant(grant, ownerId, id, scope);
-  const nextRevision = await transaction(async (client) => {
+  const { document, grant, revision, signature, restore = false } = req.body as z.infer<typeof updateSchema>;
+  const result = await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const row = await readCollection(client, ownerId, id);
     if (!row) throw notFound();
+    const writeScope = grantScope(scope, row, "write");
+    const { unlockedAtMs } = assertWriteGrant(grant, ownerId, id, writeScope);
+    await verifyProof(parseStoredKeySlots(row.key_slots), id, restore ? "restore" : "update", revision, grant, signature, document);
     const iv = Buffer.from(document.iv, "base64url");
     const ciphertext = Buffer.from(document.ciphertext, "base64url");
     const next = revision + 1;
     // The browser retries the original sealed bytes after a lost response.
-    if (row.revision === next && row.document_iv.equals(iv) && row.document_ciphertext.equals(ciphertext)) return next;
-    if (row.revision !== revision || next > maxRevision) throw conflict();
-    await client.execute(
-      `UPDATE encrypted_collections SET revision = ?, document_iv = ?, document_ciphertext = ?
-       WHERE owner_id = ? AND id = ?`,
-      [next, iv, ciphertext, ownerId, id]
-    );
-    return next;
+    if (!(row.revision === next && !row.deleted_at && row.document_iv.equals(iv) && row.document_ciphertext.equals(ciphertext))) {
+      if (row.revision !== revision || next > maxRevision || Boolean(row.deleted_at) !== restore) throw conflict();
+      await client.execute(
+        `UPDATE encrypted_collections SET previous_iv = document_iv, previous_ciphertext = document_ciphertext,
+           revision = ?, document_iv = ?, document_ciphertext = ?, deleted_at = NULL
+         WHERE owner_id = ? AND id = ?`,
+        [next, iv, ciphertext, ownerId, id]
+      );
+    }
+    return { revision: next, grant: writeGrant(ownerId, id, writeScope, unlockedAtMs).toString("base64url") };
   });
-  res.json({ revision: nextRevision, grant: writeGrant(ownerId, id, scope, unlockedAtMs).toString("base64url") });
+  res.json(result);
 });
 
 encryptedCollectionRouter.delete("/:id", parseEncryptedJson, validate({ params: paramsSchema, body: deleteSchema }), async (req: Request, res: Response) => {
   const { id: ownerId } = requireUser(req.user);
   const { id } = req.params as z.infer<typeof paramsSchema>;
   const scope = requireRequestAuthScope(req);
-  const { grant, revision, stepUpToken } = req.body as z.infer<typeof deleteSchema>;
-  assertWriteGrant(grant, ownerId, id, scope);
+  const { grant, revision, stepUpToken, signature } = req.body as z.infer<typeof deleteSchema>;
   await transaction(async (client) => {
     await assertCurrentAuthSessionBoundary(ownerId, scope, client);
     const row = await readCollection(client, ownerId, id);
-    if (!row) return;
+    if (!row) throw notFound();
+    assertWriteGrant(grant, ownerId, id, grantScope(scope, row, "write"));
+    await verifyProof(parseStoredKeySlots(row.key_slots), id, "delete", revision, grant, signature);
+    if (row.deleted_at) return;
     if (row.revision !== revision) throw conflict();
     await assertRecentAuthenticationIfNoMfa(req, client, ownerId);
     await consumeMfaStepUpIfRequired(client, ownerId, scope, stepUpToken, "encrypted-collection-delete", id);
-    await client.execute("DELETE FROM encrypted_collections WHERE owner_id = ? AND id = ?", [ownerId, id]);
+    await client.execute(
+      `UPDATE encrypted_collections SET deleted_at = CURRENT_TIMESTAMP(3), unlock_generation = unlock_generation + 1
+       WHERE owner_id = ? AND id = ?`, [ownerId, id]
+    );
   });
   res.sendStatus(204);
 });

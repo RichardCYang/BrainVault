@@ -101,7 +101,11 @@ Use **Encrypted collections** in the sidebar to create private text notes. The b
 - **Passkey unlock** can be enabled at creation with a browser and passkey that support WebAuthn PRF. Subsequent unlocks can use that passkey alone.
 - **TOTP unlock** starts with the collection passphrase. Choose **Remember this browser** to keep the decryption key in that browser profile, then unlock there with a fresh authenticator code. Remove the saved key from the editor at any time.
 
-Existing collections can make an encrypted copy of their active Markdown pages. The source collection stays in the workspace. Encrypted collections support text only, with 32 collections per account and up to 256 notes and 512 KiB per collection. Download a separate encrypted backup from each collection and keep the passphrase for restoration. The regular workspace ZIP and snapshots cover regular pages.
+Remember keys only in a private browser profile. Making an encrypted copy of active Markdown pages leaves the originals and their history in plaintext. Existing ZIP files and snapshots created automatically before deletion can also retain plaintext.
+
+Older collections without a signing key remain available for reading and backup. Choose **Create editable copy** and set a new passphrase to continue editing. New collections retain one previous save and can be restored for 30 days after deletion. Locking or closing the editor revokes write access to that collection in other tabs and devices. Download an encrypted backup of any unsaved edits before reopening.
+
+Each account can hold 32 new collections including recoverable deletions. Older originals are kept separately. Each collection supports up to 256 text notes and 512 KiB. Workspace ZIP files and snapshots exclude encrypted collections. Keep a separate encrypted backup and its collection passphrase for restoration.
 
 ## Storage
 

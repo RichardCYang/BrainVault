@@ -582,7 +582,9 @@ test("save routes preserve authoritative metadata instead of storing normalized 
   const blockRoute = (await readFile(new URL("../src/routes/block.routes.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   const collaborationRoute = (await readFile(new URL("../src/routes/collaboration.routes.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
-  for (const [label, source] of [["block", blockRoute], ["collaboration", collaborationRoute]]) {
+  const projection = await readFile(new URL("../src/lib/collaboration-block-content.ts", import.meta.url), "utf8");
+  assert.match(collaborationRoute, /import \{ prepareBlockContent \} from "\.\.\/lib\/collaboration-block-content\.js"/);
+  for (const [label, source] of [["block", blockRoute], ["collaboration", collaborationRoute + projection]]) {
     assert.doesNotMatch(source, /normalizeBookmarkMetadata\(metadata\)/, `${label} route still stores normalized bookmark metadata`);
     assert.doesNotMatch(source, /normalizeAiChatMetadata\(metadata\)/, `${label} route still stores normalized AI metadata`);
     assert.match(source, /summarizeBookmarkData\(getBookmarkData\(metadata\)\)/);

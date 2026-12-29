@@ -212,8 +212,10 @@ export async function revokeAuthSession(
   authVersion: number,
   client: DbClient = db
 ) {
+  // Both ses_<hex> and legacy token digests are issued in lowercase. Return
+  // that same spelling to the socket registry even on case-insensitive DBs.
   const sessionId = typeof sessionIdValue === "string" && sessionIdPattern.test(sessionIdValue)
-    ? sessionIdValue
+    ? sessionIdValue.toLowerCase()
     : null;
   if (!sessionId) {
     throw new ApiError(404, "SESSION_NOT_FOUND", "That active session was not found");

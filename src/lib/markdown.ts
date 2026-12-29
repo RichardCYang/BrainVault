@@ -692,6 +692,10 @@ const sanitizeOptions: sanitizeHtml.IOptions = {
       && !isYoutubeEmbed(frame.attribs.src ?? "")),
   transformTags: {
     "*": (tagName, attribs) => {
+      const icon = attribs["data-icon-value"];
+      if (icon?.startsWith("image:") && !/^image:(?:\/upload\/icons\/|data:image\/)/.test(icon)) {
+        delete attribs["data-icon-value"];
+      }
       if (Object.hasOwn(attribs, "class")) {
         const safeClass = sanitizeRenderedClass(attribs.class);
         if (safeClass) attribs.class = safeClass;

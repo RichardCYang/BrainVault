@@ -9,6 +9,7 @@ import {
 import { attachmentTombstoneBytes, CollaborationDocumentError } from "./collaboration-document.js";
 import { ApiError } from "./http.js";
 import { renderBlockHtml } from "./markdown.js";
+import { prepareBlockContent } from "./collaboration-block-content.js";
 import { addPageBlockUsage, emptyPageResourceUsage } from "./page-resource-limits.js";
 import {
   applyValidatedYjsStateUpdate,
@@ -21,19 +22,18 @@ import {
 // until raw markdown + metadata crosses 256 KiB.
 const htmlCacheValidationSourceThresholdBytes = 256 * 1024;
 
-function assertCollaborationRenderedPageResourceBudget(materialization: CollaborationMaterialization) {
+function assertCollaborationRenderedPageResourceBudget(blocks: CollaborationMaterialization["blocks"]) {
   let rawSourceBytes = 0;
-  for (const block of materialization.blocks) {
+  for (const block of blocks) {
     rawSourceBytes += Buffer.byteLength(block.markdown, "utf8");
     if (block.metadata !== null) {
       rawSourceBytes += Buffer.byteLength(JSON.stringify(block.metadata), "utf8");
     }
   }
-  if (rawSourceBytes < htmlCacheValidationSourceThresholdBytes) return;
-
   const usage = emptyPageResourceUsage();
-  for (const block of materialization.blocks) {
-    const htmlCache = renderBlockHtml(block.type, block.markdown, block.checked, block.metadata);
+  for (const block of blocks) {
+    const htmlCache = rawSourceBytes < htmlCacheValidationSourceThresholdBytes
+      ? "" : renderBlockHtml(block.type, block.markdown, block.checked, block.metadata);
     try {
       addPageBlockUsage(usage, {
         markdown: block.markdown,
@@ -88,19 +88,27 @@ type CollaborationUpdateValidationSuccess = {
   workspaceChange: {
     contentDelta: number;
     addedBlockIds: string[];
+    repairIds?: string[];
     addedAttachments?: CollaborationMaterialization["blocks"];
   } | null;
   newAccordionImages: string[];
   materialization: CollaborationMaterialization | null;
 };
 
-function documentStorageBytes(document: CollaborationMaterialization) {
+function projectedDocument(document: CollaborationMaterialization) {
+  const blocks = document.blocks.map((block) => ({
+    ...block,
+    markdown: prepareBlockContent(block.type, block.markdown, block.metadata).markdown
+  }));
   let bytes = Buffer.byteLength(document.title) + attachmentTombstoneBytes(document.deletedAttachmentIds);
-  for (const block of document.blocks) {
+  for (const block of blocks) {
+    // Uploads are charged directly in SQL. Mere absence from Yjs never frees
+    // space. Credit an explicit deletion only after its SQL checkpoint.
+    if (block.type === "ATTACHMENT") continue;
     bytes += 384 + Buffer.byteLength(JSON.stringify(block.markdown));
     if (block.metadata) bytes += Buffer.byteLength(JSON.stringify(JSON.stringify(block.metadata)));
   }
-  return bytes;
+  return { blocks, bytes };
 }
 
 type CollaborationHistoryReplaySuccess = {
@@ -201,6 +209,7 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
     );
     let materialization: CollaborationMaterialization | null = null;
     let relocatedBlocks = 0;
+    let repairIds: string[] | undefined;
     if (candidate.changed || request.includeMaterialization) {
       // A merge of two valid concurrent edits can break a document rule. Repair
       // it inside this update (never on the bootstrap write, which must match
@@ -212,11 +221,13 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
       candidate = validated.candidate;
       materialization = validated.materialization;
       relocatedBlocks = validated.relocatedBlocks;
+      repairIds = validated.repairIds;
     }
     const images = new Set<string>();
     let workspaceChange: CollaborationUpdateValidationSuccess["workspaceChange"] = null;
     if (materialization && !request.includeMaterialization) {
-      assertCollaborationRenderedPageResourceBudget(materialization);
+      const projected = projectedDocument(materialization);
+      assertCollaborationRenderedPageResourceBudget(projected.blocks);
       const prior = materializeCollaborationUpdates([request.currentState]);
       const previous = new Map(prior.blocks.map((block) => [block.id, block]));
       const addedAttachments: CollaborationMaterialization["blocks"] = [];
@@ -237,7 +248,8 @@ workerParentPort.on("message", (request: CollaborationWorkerRequest) => {
         }
       }
       workspaceChange = {
-        contentDelta: documentStorageBytes(materialization) - documentStorageBytes(prior),
+        contentDelta: projected.bytes - projectedDocument(prior).bytes,
+        repairIds,
         addedBlockIds: materialization.blocks.filter((block) => !previous.has(block.id)).map((block) => block.id),
         ...(addedAttachments.length ? { addedAttachments } : {})
       };

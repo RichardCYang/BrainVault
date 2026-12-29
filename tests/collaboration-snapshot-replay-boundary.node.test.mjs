@@ -1,4 +1,5 @@
 import { attachmentTombstoneBytes } from "../src/lib/collaboration-document.ts";
+import { changedAccordionImages } from "../src/lib/accordion-image-references.ts";
 import assert from "node:assert/strict";
 import { reserveBackupResourceIds } from "../src/lib/backup-resource-owners.js";
 import { createHash } from "node:crypto";
@@ -6,6 +7,9 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage, pageResourceLimits } from "../src/lib/page-resource-limits.js";
+
+process.env.NODE_ENV ??= "test";
+const { prepareBlockContent } = await import("../src/lib/collaboration-block-content.ts");
 
 // Execute the actual route handler with deterministic transaction/worker doubles.
 // This verifies lock boundaries and race fencing, not MariaDB isolation or latency.
@@ -75,7 +79,7 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
           update_hash: hashUpdate(row.update_data)
         }));
       }
-      if (sql.startsWith("SELECT * FROM blocks")) return [];
+      if (sql.startsWith("SELECT * FROM blocks")) return state.storedBlocks ?? [];
       if (sql.includes("OCTET_LENGTH(metadata)")) return state.pageUsage;
       throw new Error(`Unexpected query: ${sql}`);
     },
@@ -98,6 +102,11 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
     }
   };
   const dependencies = {
+    prepareBlockContent, changedAccordionImages,
+    async assertNewAccordionImages(images, ownerId, actorId) {
+      state.iconCheck = { images, ownerId, actorId };
+      throw new ApiError(400, "INVALID_CUSTOM_ICON", "Image unavailable");
+    },
     ApiError, CollaborationDocumentError, CollaborationValidationCapacityError, attachmentTombstoneBytes,
     CollaborationValidationResourceLimitError, CollaborationHistoryTimeoutError,
     Buffer, console, reserveBackupResourceIds, assertStoredPageResourceBudget, emptyPageResourceUsage, addPageBlockUsage,
@@ -277,6 +286,19 @@ test("over-budget history is rejected before BLOB loading or worker dispatch", a
   assert.equal(h.state.blobReads, 0);
   assert.equal(h.state.workerCalls, 0);
   assert.equal(h.state.writes.length, 0);
+});
+
+test("materialization rechecks new accordion icons as the requesting editor", async () => {
+  const icon = "image:/upload/icons/owner/i.png";
+  const h = setup({ beforeRequest: (s) => {
+    s.storedBlocks = [{ id: "b", type: "ACCORDION", metadata: null }];
+    s.materializedBlocks = [{ id: "b", type: "ACCORDION", markdown: "",
+      metadata: { accordion: { items: [{ id: "one", icon }] } } }];
+  } });
+  const { error } = await h.run();
+  assert.equal(error?.code, "INVALID_CUSTOM_ICON");
+  assert.deepEqual(h.state.iconCheck, { images: [icon], ownerId: "owner", actorId: "editor" });
+  assert.equal(h.state.checkpoint.materialized_update_id, 0);
 });
 
 test("oversized materialized block sets cannot mutate canonical rows or advance the checkpoint", async () => {

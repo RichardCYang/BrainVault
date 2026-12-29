@@ -22,6 +22,7 @@ import { ApiError, notFound } from "../lib/http.js";
 import { deletedCommentRetentionDays as pageCommentDeletionRetentionDays } from "../lib/retention.js";
 import { checkPageStorageGrowth } from "../lib/workspace-storage.js";
 import { reserveBackupResourceIds } from "../lib/backup-resource-owners.js";
+import { collaborationBlockPrefix } from "../lib/collaboration-block-reservations.js";
 import { createId } from "../lib/id.js";
 import { createMutationRequestHash } from "../lib/mutation.js";
 import {
@@ -54,15 +55,9 @@ import {
 import { toBlocksWithinPageBudget, toPublicUserFanout } from "../lib/mappers.js";
 import { publicProfileSummaryProjection } from "../lib/public-profile-summary.js";
 import { renderBlockHtml } from "../lib/markdown.js";
-import {
-  getBookmarkData,
-  summarizeBookmarkData
-} from "../lib/bookmark.js";
-import { getAiChatData, summarizeAiChatData } from "../lib/ai-chat.js";
-import { getAccordionData, summarizeAccordionData } from "../lib/accordion.js";
 import { changedAccordionImages } from "../lib/accordion-image-references.js";
 import { assertNewAccordionImages } from "../lib/custom-icons.js";
-import { getTreeViewData, summarizeTreeViewData } from "../lib/treeview.js";
+import { prepareBlockContent } from "../lib/collaboration-block-content.js";
 import {
   assertStructuredBlockMetadataIntegrity,
   StructuredMetadataIntegrityError
@@ -586,34 +581,6 @@ function assertExistingMetadataSafeToMaterialize(existing: BlockRow) {
     }
     throw error;
   }
-}
-
-function prepareBlockContent(type: BlockRow["type"], markdown: string, metadata: unknown) {
-  if (type === "BOOKMARK") {
-    return {
-      markdown: summarizeBookmarkData(getBookmarkData(metadata)),
-      metadata
-    };
-  }
-  if (type === "AI_CHAT") {
-    return {
-      markdown: summarizeAiChatData(getAiChatData(metadata)),
-      metadata
-    };
-  }
-  if (type === "ACCORDION") {
-    return {
-      markdown: summarizeAccordionData(getAccordionData(metadata)),
-      metadata
-    };
-  }
-  if (type === "TREEVIEW") {
-    return {
-      markdown: summarizeTreeViewData(getTreeViewData(metadata)),
-      metadata
-    };
-  }
-  return { markdown, metadata };
 }
 
 function canonicalJsonForComparison(value: unknown): string | null | undefined {
@@ -1652,6 +1619,7 @@ collaborationRouter.post(
       res.json({
         pageId,
         documentEpoch: session.collaborationState.document_epoch,
+        blockIdPrefix: collaborationBlockPrefix(session.access.page.owner_id, pageId),
         protocol: collaborationWebSocketProtocol,
         ticketProtocol: `${collaborationTicketProtocolPrefix}${ticket}`,
         path: `/api/collaboration/${encodeURIComponent(pageId)}`,
@@ -1950,7 +1918,9 @@ collaborationRouter.put(
             metadata: assertLosslessStructuredMetadata(block.type, block.metadata) as Record<string, unknown> | null
           }));
           const pageUsage = emptyPageResourceUsage();
-          for (const block of orderedBlocks) addPageBlockUsage(pageUsage, block);
+          for (const block of orderedBlocks) {
+            addPageBlockUsage(pageUsage, prepareBlockContent(block.type, block.markdown, block.metadata));
+          }
           const activeIds = new Set(orderedBlocks.map((block) => block.id));
           const deletedAttachmentIds = new Set(materialization.deletedAttachmentIds);
           for (const blockId of deletedAttachmentIds) {
@@ -2015,7 +1985,7 @@ collaborationRouter.put(
             }
             const addedAccordionImages = changedAccordionImages(block.type, block.metadata, existing?.metadata);
             if (addedAccordionImages.length > 0) {
-              await assertNewAccordionImages(addedAccordionImages, attachmentOwnerId, attachmentOwnerId, client);
+              await assertNewAccordionImages(addedAccordionImages, attachmentOwnerId, user.id, client);
             }
           }
 

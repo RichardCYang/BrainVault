@@ -65,7 +65,8 @@ import {
   storedCustomPageCoverSentinel
 } from "./page-cover.js";
 import { reserveBackupResourceIds } from "./backup-resource-owners.js";
-import { createId } from "./id.js";
+import { createId, windowsReservedDeviceNamePattern } from "./id.js";
+import { portableIdSchema as idSchema } from "../utils/schemas.js";
 import {
   getBackupPageShareIdentityMode,
   isExactBackupPageShareIdentityMatch,
@@ -181,13 +182,6 @@ export type BackupPreparationOptions = DataTransferOptions & Readonly<{
   maxArchiveBytes?: bigint;
   maxManifestBytes?: number;
 }>;
-const windowsReservedDeviceNamePattern = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-const idSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-zA-Z0-9_-]+$/)
-  .refine((value) => !windowsReservedDeviceNamePattern.test(value), "Identifier is reserved on Windows");
 const databaseTimestampPattern = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/;
 const exportedAtTimestampPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
 
@@ -746,6 +740,67 @@ export function parseBackupManifest(value: unknown): BrainVaultBackup {
 type BackupShard = NonNullable<BrainVaultBackup["shards"]>[number];
 type ShardRows = Record<string, unknown>[];
 
+// Old collaboration clients could create non-file IDs that cannot be used
+// on Windows. Repair only ID slots in the bounded JSON, before strict parsing.
+// A single map covers forward references, different shards and version history.
+function repairLegacyBlockIds(value: unknown, replacements: Map<string, string>) {
+  if (!Array.isArray(value)) return;
+  for (const row of value) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    for (const field of ["id", "parent_block_id"]) {
+      const id = row[field];
+      if (typeof id !== "string" || !windowsReservedDeviceNamePattern.test(id)) continue;
+      if (field === "id" && row.type === "ATTACHMENT") invalidBackup("Invalid attachment identifier");
+      if (!replacements.has(id)) replacements.set(id, createId("blk"));
+      row[field] = replacements.get(id);
+    }
+  }
+}
+
+function rebindHistoryBlockIds(manifest: BrainVaultBackup, replacements: Map<string, string>) {
+  if (!replacements.size) return;
+  for (const version of manifest.data.pageVersions ?? []) {
+    // pageVersionSchema already checked this column. Preserve the original
+    // metadata and leave unrelated history byte-for-byte unchanged.
+    const changes = JSON.parse(version.changes) as ReturnType<typeof parsePageVersionChangesJson>;
+    let changed = false;
+    const replace = (id: string) => {
+      const replacement = replacements.get(id);
+      if (!replacement) return id;
+      changed = true;
+      return replacement;
+    };
+    for (const change of changes) {
+      if (change.kind === "block-created" || change.kind === "block-deleted") {
+        change.block.id = replace(change.block.id);
+        if (change.block.parentBlockId) change.block.parentBlockId = replace(change.block.parentBlockId);
+      } else if (change.kind === "block-updated") {
+        change.blockId = replace(change.blockId);
+        for (const field of change.fields) {
+          if (field.field !== "parentBlockId") continue;
+          if (typeof field.before === "string") field.before = replace(field.before);
+          if (typeof field.after === "string") field.after = replace(field.after);
+        }
+      }
+    }
+    if (!changed) continue;
+    version.changes = JSON.stringify(changes);
+    if (!pageVersionSchema.safeParse(version).success) invalidBackup("Invalid remapped page history");
+  }
+}
+
+function parseArchiveManifest(buffer: Buffer) {
+  const value = JSON.parse(buffer.toString("utf8"));
+  const replacements = new Map<string, string>();
+  if (value?.version < shardedBackupVersion) {
+    assertManifestValidationBudget(value);
+    repairLegacyBlockIds(value?.data?.blocks, replacements);
+  }
+  const manifest = parseBackupManifest(value);
+  rebindHistoryBlockIds(manifest, replacements);
+  return manifest;
+}
+
 function getShardedSectionRows(manifest: BrainVaultBackup, section: ShardedSection): ShardRows {
   const rows = section === "customIconPublications" ? manifest.customIconPublications : manifest.data[section];
   return (rows ?? []) as ShardRows;
@@ -807,6 +862,7 @@ async function loadBackupShards(
   let totalBytes = manifestBytes;
   const sections = manifest.version >= extendedShardVersion ? shardedSections : baseShardedSections;
   const collected = new Map<ShardedSection, ShardRows>(sections.map((section) => [section, []]));
+  const replacements = new Map<string, string>();
   for (const shard of manifest.shards ?? []) {
     const entry = entryByName.get(shard.path);
     if (!entry) invalidBackup(`${shard.path} is missing`);
@@ -815,17 +871,11 @@ async function loadBackupShards(
     if (enforceConfiguredSizeLimits && totalBytes > dataBudget) {
       throw dataRestoreMemoryBudgetError(totalBytes, dataBudget);
     }
-    let rows: ShardRows;
-    try {
-      const buffer = await readZipEntryBuffer(zipPath, entry, dataTransferResourceLimits.maxShardBytes);
-      const value: unknown = JSON.parse(buffer.toString("utf8"));
-      assertManifestValidationBudget(value);
-      rows = backupArray(shardRowSchemas[shard.section], manifestValidationLimits.maxArrayItems).parse(value) as ShardRows;
-    } catch (error) {
+    const buffer = await readZipEntryBuffer(zipPath, entry, dataTransferResourceLimits.maxShardBytes).catch((error) => {
       if (error instanceof ApiError) throw error;
-      invalidBackup(`${shard.path} is invalid`);
-    }
-    if (rows.length !== shard.rows) invalidBackup(`${shard.path} does not hold the declared rows`);
+      return invalidBackup(`${shard.path} is invalid`);
+    });
+    const rows = parseBackupShard(shard, buffer, replacements);
     const target = collected.get(shard.section)!;
     // v8 supports workspaces larger than the inline row limits. Each
     // imported tag must have at least one page link (charged at 256 bytes).
@@ -837,6 +887,21 @@ async function loadBackupShards(
     for (const row of rows) target.push(row);
   }
   for (const [section, rows] of collected) setShardedSectionRows(manifest, section, rows);
+  rebindHistoryBlockIds(manifest, replacements);
+}
+
+function parseBackupShard(shard: BackupShard, buffer: Buffer, legacyIds?: Map<string, string>) {
+  try {
+    const value: unknown = JSON.parse(buffer.toString("utf8"));
+    assertManifestValidationBudget(value);
+    if (legacyIds && shard.section === "blocks") repairLegacyBlockIds(value, legacyIds);
+    const rows = backupArray(shardRowSchemas[shard.section], manifestValidationLimits.maxArrayItems).parse(value) as ShardRows;
+    if (rows.length !== shard.rows) invalidBackup(`${shard.path} does not hold the declared rows`);
+    return rows;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    invalidBackup(`${shard.path} is invalid`);
+  }
 }
 
 /**
@@ -2044,7 +2109,7 @@ export async function readUserDataBackupManifest(
       manifestEntry,
       enforceConfiguredSizeLimits ? maxManifestBytes : null
     );
-    manifest = parseBackupManifest(JSON.parse(buffer.toString("utf8")));
+    manifest = parseArchiveManifest(buffer);
   } catch (error) {
     if (error instanceof ApiError) throw error;
     invalidBackup("The backup manifest is invalid");
@@ -2302,6 +2367,7 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
 
       const attachmentFiles = [] as Array<{ blockId: string; path: string; filePath: string; inspection: FileInspection }>;
       for (const block of attachmentBlocks) {
+        if (!idSchema.safeParse(block.id).success) invalidBackup("Invalid attachment identifier");
         const sourcePath = getAttachmentFilePath(userId, block.id);
         const stagedPath = path.join(stagedAttachmentDir, block.id);
         try {
@@ -2639,6 +2705,14 @@ export async function prepareUserDataBackup(userId: string, options: BackupPrepa
         "The backup manifest exceeds the supported import limit"
       );
     }
+    // A safety snapshot can authorize deletion. Validate its exact wire
+    // representation with the restore parsers, one shard at a time.
+    if (enforceConfiguredSizeLimits
+      && shards.reduce((bytes, shard) => bytes + shard.buffer.length, manifestBuffer.length) > maxDataBytes) {
+      throw new ApiError(413, "DATA_BACKUP_TOO_LARGE", "The serialized workspace exceeds the restore budget");
+    }
+    parseBackupManifest(JSON.parse(manifestBuffer.toString("utf8")));
+    for (const shard of shards) parseBackupShard(shard, shard.buffer);
     const shardFiles = shards.map((shard) => ({ name: shard.path, buffer: shard.buffer }));
     const totalUncompressedSize = [...attachmentFiles, ...retainedAttachmentFiles, ...pageCoverFiles, ...customIconFiles].reduce(
       (total, item) => total + item.inspection.size,
@@ -2793,6 +2867,32 @@ async function assertNoForeignIdConflicts(userId: string, manifest: BrainVaultBa
     const conflict = rows.find((row) => row.owner_id !== userId);
     if (conflict) throw new ApiError(409, "BACKUP_ID_CONFLICT", "The backup contains an identifier owned by another account");
   }
+}
+
+// During account migration an old block ID may already be reserved, even
+// without a live block. Never claim another workspace's ID or rename files.
+async function remapTransferredBlockConflicts(userId: string, manifest: BrainVaultBackup) {
+  if (manifest.source.userId === userId) return;
+  const replacements = new Map<string, string>();
+  const candidates = manifest.data.blocks.filter((block) => block.type !== "ATTACHMENT").map((block) => block.id);
+  for (const ids of batch(candidates)) {
+    if (!ids.length) continue;
+    const conflicts = await db.query<{ resource_id: string }>(
+      `SELECT resource_id FROM backup_resource_owners WHERE kind = 'block' AND owner_id <> ?
+         AND resource_id IN (${ids.map(() => "?").join(", ")})`, [userId, ...ids]
+    );
+    const reserved = new Set(conflicts.map((row) => row.resource_id.toLowerCase()));
+    for (const id of ids) {
+      if (reserved.has(id.toLowerCase())) replacements.set(id, createId("blk"));
+    }
+  }
+  if (!replacements.size) return;
+  for (const row of manifest.data.blocks) {
+    row.id = replacements.get(row.id) ?? row.id;
+    if (row.parent_block_id) row.parent_block_id = replacements.get(row.parent_block_id) ?? row.parent_block_id;
+  }
+  rebindHistoryBlockIds(manifest, replacements);
+  validateManifestRelations(manifest);
 }
 
 const restoreVersionGap = 1_000_000;
@@ -4166,13 +4266,14 @@ export async function importUserDataBackup(
       manifestEntry,
       enforceConfiguredSizeLimits ? maxManifestBytes : null
     );
-    manifest = parseBackupManifest(JSON.parse(buffer.toString("utf8")));
+    manifest = parseArchiveManifest(buffer);
   } catch (error) {
     if (error instanceof ApiError) throw error;
     invalidBackup("The backup manifest is invalid");
   }
   await loadBackupShards(zipPath, entryByName, manifest, manifestEntry.uncompressedSize, enforceConfiguredSizeLimits);
   validateManifestRelations(manifest);
+  await remapTransferredBlockConflicts(userId, manifest);
   // Check source/count limits before staging files or deleting existing data.
   // Generated HTML is measured incrementally inside importRows' transaction.
   const incomingPageUsage = new Map<string, PageResourceUsage>();

@@ -1676,7 +1676,8 @@ export class PageCollaborationHub {
         if (validation.workspaceChange) {
           const { addedBlockIds, addedAttachments = [], contentDelta } = validation.workspaceChange;
           await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, contentDelta);
-          await reserveCollaborationBlocks(dbClient, access.page.owner_id, room.pageId, addedBlockIds, addedAttachments);
+          await reserveCollaborationBlocks(dbClient, access.page.owner_id, room.pageId, addedBlockIds, addedAttachments,
+            validation.workspaceChange.repairIds);
         }
         await assertNewAccordionImages(validation.newAccordionImages ?? [], access.page.owner_id, client.user.id, dbClient);
         const insert = await dbClient.execute<{ insertId: number | bigint }>(

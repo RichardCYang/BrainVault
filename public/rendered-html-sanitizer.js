@@ -145,6 +145,8 @@ function copySafeAttributes(source, target, tagName, allowAiControls) {
   for (const name of allowedAttributesFor(tagName, allowAiControls)) {
     if (!source.hasAttribute(name)) continue;
     let value = source.getAttribute(name) ?? "";
+    if (name === "data-icon-value" && value.startsWith("image:")
+      && !/^image:(?:\/upload\/icons\/|data:image\/)/.test(value)) continue;
     if (name === "class") {
       value = sanitizeRenderedClass(value);
       if (!value) continue;

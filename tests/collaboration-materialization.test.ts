@@ -65,6 +65,29 @@ function createDurableDocument() {
 }
 
 describe("server-authoritative collaboration materialization", () => {
+  it.each(["CON", "pRn", "AUX", "nul", "com1", "LPT9"])("rejects non-portable block and tombstone IDs (%s)", (id) => {
+    const doc = createDurableDocument();
+    const read = () => materializeCollaborationUpdates([Y.encodeStateAsUpdate(doc)]);
+    addBlock(doc, id, { type: "MARKDOWN", markdown: "", checked: false, parentBlockId: null, sortOrder: 40, metadata: null });
+    expect(read).toThrow(/invalid block entry/);
+    doc.getMap("blocks").delete(id);
+    doc.getMap("deletedAttachments").set(id, true);
+    expect(read).toThrow(/tombstone/);
+    doc.destroy();
+  });
+
+  it("normalizes collaborative display labels without dropping ordinary RTL text", () => {
+    const doc = createDurableDocument();
+    const title = doc.getText("title");
+    title.delete(0, title.length);
+    title.insert(0, " \u202e ");
+    const read = () => materializeCollaborationUpdates([Y.encodeStateAsUpdate(doc)]);
+    expect(read).toThrow(/title/);
+    title.insert(2, "שלום");
+    expect(read().title).toBe("שלום");
+    doc.destroy();
+  });
+
   it("rejects unsupported document roots and non-boolean attachment markers", () => {
     const doc = createDurableDocument();
     doc.getMap("deletedAttachments").set("deleted-attachment", false);

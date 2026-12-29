@@ -76,6 +76,37 @@ export function newPasskeySalt() {
   return encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+const signingAlgorithm = { name: "ECDSA", namedCurve: "P-256" };
+
+// Use an independent random signing key. Only its public point and the
+// authenticated, encrypted PKCS#8 envelope leave this browser.
+async function createSigningSlot(key, id) {
+  const pair = await crypto.subtle.generateKey(signingAlgorithm, true, ["sign", "verify"]);
+  const publicKey = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  const bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  try {
+    return { publicKey, wrapped: await seal(key, bytes, id, `write-key:${publicKey}`) };
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export async function signCollectionAction(key, { id, keySlots, revision }, action, token, document = null) {
+  const { publicKey, wrapped } = keySlots.signing;
+  const bytes = new Uint8Array(await open(key, wrapped, id, `write-key:${publicKey}`, 48, 272));
+  try {
+    const signingKey = await crypto.subtle.importKey("pkcs8", bytes, signingAlgorithm, false, ["sign"]);
+    const payload = encoder.encode(JSON.stringify([
+      "brainvault:encrypted-collection:proof:v1", id, action, revision, token,
+      document?.iv ?? null, document?.ciphertext ?? null
+    ]));
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signingKey, payload);
+    return encodeBase64Url(new Uint8Array(signature));
+  } finally {
+    bytes.fill(0);
+  }
+}
+
 export async function createCollectionKeys(id, passphrase, passkey = null) {
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const salt = crypto.getRandomValues(new Uint8Array(32));
@@ -88,14 +119,16 @@ export async function createCollectionKeys(id, passphrase, passkey = null) {
       const key = await passkeyKey(output, id, decodeBase64Url(passkeySalt, 32));
       passkeySlot = { credentialId, salt: passkeySalt, wrapped: await seal(key, raw, id, `passkey:${credentialId}`) };
     }
-    return { key: await importCollectionKey(raw), keySlots: { version: 1, password, passkey: passkeySlot } };
+    const key = await importCollectionKey(raw);
+    const signing = await createSigningSlot(key, id);
+    return { key, keySlots: { version: 2, password, passkey: passkeySlot, signing } };
   } finally {
     raw.fill(0);
   }
 }
 
 export async function unlockCollectionKey({ id, keySlots }, passphrase, passkey = null) {
-  if (keySlots?.version !== 1) throw new Error("Unsupported collection key format");
+  if (![1, 2].includes(keySlots?.version)) throw new Error("Unsupported collection key format");
   const slot = passkey ? keySlots.passkey : keySlots.password;
   if (!slot || (passkey && passkey.credentialId !== slot.credentialId)) throw new Error("Invalid collection key slot");
   const salt = decodeBase64Url(slot.salt, 32);
