@@ -3,10 +3,11 @@ import { Router } from "express";
 import { z } from "zod";
 import {
   generateAuthenticationOptions,
+  verifyAuthenticationResponse,
   type AuthenticationResponseJSON,
   type AuthenticatorTransport
 } from "@simplewebauthn/server";
-import { maxPasskeySignatureChars, requireMlDsaSupport, verifyMlDsaAssertion } from "../lib/passkey-policy.js";
+import { passkeySignatureSchema } from "../lib/passkey-policy.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { createAuthSession } from "../lib/auth-sessions.js";
 import { ApiError } from "../lib/http.js";
@@ -130,7 +131,7 @@ const directPasskeyResponseSchema = z.object({
   response: z.object({
     clientDataJSON: canonicalBase64Url(16_384),
     authenticatorData: canonicalBase64Url(16_384),
-    signature: canonicalBase64Url(maxPasskeySignatureChars),
+    signature: passkeySignatureSchema,
     userHandle: canonicalBase64Url(128)
   }).strict()
 }).strict();
@@ -342,7 +343,6 @@ passkeyLoginRouter.post(
   validate({ body: optionsSchema }),
   async (req, res, next) => {
     try {
-      requireMlDsaSupport();
       const binding = getOrCreatePasskeyCeremonyBinding(req, res);
       const result = await createPasskeyLoginChallenge(binding, getClientIpAddress(req));
       res.once("finish", schedulePasskeyLoginChallengeCleanup);
@@ -388,7 +388,7 @@ passkeyLoginRouter.post(
 
       let verification;
       try {
-        verification = await verifyMlDsaAssertion({
+        verification = await verifyAuthenticationResponse({
           response: response as AuthenticationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: webAuthnConfig.origins,

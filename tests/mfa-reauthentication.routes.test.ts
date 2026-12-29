@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { SettingsService } from "@simplewebauthn/server";
 import bcrypt from "bcryptjs";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +32,6 @@ let state: {
 };
 
 beforeEach(() => {
-  vi.spyOn(SettingsService, "runtimeSupportsPQC").mockReturnValue(true);
   const user = { id: randomBytes(8).toString("hex"), username: "test", auth_version: 1, country_login_mode: "OFF", password_hash };
   cookie = `${authSessionCookieName}=${signAuthToken({ sub: user.id, username: user.username, authVersion: 1 })}`;
   state = {

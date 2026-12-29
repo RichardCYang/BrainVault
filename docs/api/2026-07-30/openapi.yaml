@@ -110,7 +110,7 @@ components:
           type: string
           minLength: 1
           maxLength: 6170
-          description: Unpadded base64url signature for ML-DSA-87, ML-DSA-65 or ML-DSA-44.
+          description: Unpadded base64url signature from the registered authenticator.
           pattern: '^[A-Za-z0-9_-]+$'
         userHandle:
           type: string
@@ -261,8 +261,8 @@ components:
           maxLength: 80
         algorithm:
           type: [string, 'null']
-          enum: [ML-DSA-87, ML-DSA-65, ML-DSA-44, null]
-          description: Derived from the stored COSE key. Null indicates an inactive credential.
+          description: Signature algorithm derived from the stored COSE key, or null if unrecognized.
+          examples: [EdDSA, ES256, RS256]
         deviceType:
           type: string
         backedUp:
@@ -289,11 +289,20 @@ components:
             $ref: '#/components/schemas/Passkey'
         webAuthnAvailable:
           type: boolean
-          description: Whether this server supports ML-DSA passkey verification.
+          description: Whether this server supports WebAuthn.
     PasskeyOptionsInput:
       type: object
       required: [currentPassword, name]
       properties:
+        registrationTarget:
+          type: string
+          enum: [automatic, remote]
+          default: automatic
+          description: Automatic registration offers EdDSA, ES256 and RS256. Remote QR registration offers ES256 and RS256.
+        stepUpToken:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: Required when MFA is configured. Use a passkey-register confirmation from this session.
         currentPassword:
           type: string
           maxLength: 128
@@ -1449,7 +1458,7 @@ paths:
           description: No configured HTTPS WebAuthn origin for the public site
   /api/auth/mfa/passkeys/options:
     post:
-      summary: Begin ML-DSA-only passkey registration after current-password verification
+      summary: Begin passkey registration after current-password verification
       requestBody:
         required: true
         content:

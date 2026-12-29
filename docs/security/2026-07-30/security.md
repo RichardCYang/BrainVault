@@ -1,12 +1,8 @@
 # Security
 
-## Migrating to ML-DSA passkeys
+## Passkey registration
 
-Standard and QR registration, direct sign-in, MFA and step-up verification accept only ML-DSA-87, ML-DSA-65 and ML-DSA-44. The server checks the stored COSE public key and verifies the signature. Node.js 22 cannot verify these passkeys. The [1Password browser extension](https://releases.1password.com/b5x/stable/8.12.44/) supports ML-DSA starting with 8.12.44 on compatible platforms.
-
-1. **Before upgrading**, enable and test TOTP if legacy passkeys are your only second factor. Check the passphrases for encrypted collections. A replacement passkey cannot reproduce the original PRF output.
-2. **After upgrading**, sign in with your password and TOTP, register a new passkey in account security, test it and remove inactive keys. Password and TOTP policies remain unchanged.
-3. Legacy passkeys stay on file and cannot be converted automatically. Accounts with only inactive keys and no TOTP remain locked. After independent identity verification, an operator can run `npm run password:reset -- <username>`. This resets the password, revokes existing sessions and removes all passkeys and TOTP for that account.
+For a hardware security key, choose **Automatic / this device**. This mode offers EdDSA, ES256 and RS256. QR registration offers ES256 and RS256. Both modes require a discoverable credential and user verification. Existing passkeys can be used for direct sign-in, two-step verification and confirmation of account changes when the server supports their signature algorithm.
 
 ### QR registration with 1Password for Android
 

@@ -235,7 +235,7 @@ beforeEach(async () => {
   });
 });
 
-describe.skipIf(!SettingsService.runtimeSupportsPQC())("direct discoverable-passkey login", () => {
+describe("direct discoverable-passkey login", () => {
   it("recovers through a real assertion while both password account restrictions are active", async () => {
     user.login_locked_until = new Date(Date.now() + env.AUTH_LOGIN_LOCK_MAX_MS).toISOString();
     user.failed_login_attempts = env.AUTH_LOGIN_LOCK_THRESHOLD;
@@ -257,7 +257,11 @@ describe.skipIf(!SettingsService.runtimeSupportsPQC())("direct discoverable-pass
     await loginAccountRateLimit.resetKey(`account:${createHash("sha256").update(String(user.username).trim().toLowerCase()).digest("hex")}`);
   });
 
-  it.each(["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] as const)("authenticates a real %s assertion without a username", async algorithm => {
+  const algorithms = [
+    "ec", "ed25519", "rsa",
+    ...(SettingsService.runtimeSupportsPQC() ? ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] as const : [])
+  ] as const;
+  it.each(algorithms)("authenticates a real %s assertion without a username", async algorithm => {
     const fixture = createPasskeyFixture(algorithm);
     privateKey = fixture.privateKey;
     passkey!.public_key = fixture.publicKey;
@@ -301,13 +305,12 @@ describe.skipIf(!SettingsService.runtimeSupportsPQC())("direct discoverable-pass
     expect(loginOutcomes).toContain("SUCCESS");
   });
 
-  it("rejects a correctly signed legacy P-256 assertion without disclosing the reason", async () => {
-    const legacy = createPasskeyFixture("ec");
-    passkey!.public_key = legacy.publicKey;
+  it("rejects a P-256 assertion signed by a different key without disclosing the reason", async () => {
+    const other = createPasskeyFixture("ec");
     const { agent, response: options } = await issueOptions();
     const response = await agent.post("/api/auth/passkey/verify").set("Origin", origin).send({
       challengeToken: options.body.challengeToken,
-      response: buildAssertion(options.body.options.challenge, { signingKey: legacy.privateKey })
+      response: buildAssertion(options.body.options.challenge, { signingKey: other.privateKey })
     }).expect(401);
     expect(response.body.error.code).toBe("PASSKEY_LOGIN_FAILED");
     expect(passkey!.counter).toBe(0);

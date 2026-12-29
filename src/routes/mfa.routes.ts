@@ -5,19 +5,13 @@ import { z } from "zod";
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
-  SettingsService,
+  verifyAuthenticationResponse,
   verifyRegistrationResponse,
   type AuthenticationResponseJSON,
   type AuthenticatorTransport,
   type RegistrationResponseJSON
 } from "@simplewebauthn/server";
-import {
-  maxPasskeySignatureChars,
-  mlDsaAlgorithmIDs,
-  mlDsaVariant,
-  requireMlDsaSupport,
-  verifyMlDsaAssertion
-} from "../lib/passkey-policy.js";
+import { passkeyAlgorithm, passkeySignatureSchema, registrationAlgorithmIDs } from "../lib/passkey-policy.js";
 import { env } from "../config/env.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { disconnectUserCollaborators } from "../lib/collaboration-server.js";
@@ -239,7 +233,7 @@ const authenticationResponseSchema = z.object({
   response: z.object({
     clientDataJSON: canonicalBase64Url(16_384),
     authenticatorData: canonicalBase64Url(16_384),
-    signature: canonicalBase64Url(maxPasskeySignatureChars),
+    signature: passkeySignatureSchema,
     userHandle: canonicalBase64Url(128).optional()
   }).strict()
 }).strict();
@@ -409,7 +403,7 @@ function toPublicPasskey(row: PasskeyRow) {
   return {
     id: row.id,
     name: row.name,
-    algorithm: mlDsaVariant(row.public_key)?.name ?? null,
+    algorithm: passkeyAlgorithm(row.public_key)?.name ?? null,
     deviceType: row.device_type,
     backedUp: Boolean(row.backed_up),
     transports: parseTransports(row.transports) ?? [],
@@ -618,34 +612,15 @@ function issueRotatedAuthenticationSession(res: Response, user: { id: string; to
   setAuthSessionCookie(res, user.token);
 }
 
-async function usableMfaMethods(client: DbClient, userId: string, context: "login" | "removal"): Promise<MfaMethods> {
-  const factors = await readMfaFactors(client, userId);
-  if (!factors.passkey) return factors;
-  const keys = await client.query<{ public_key: Buffer }>(
-    "SELECT public_key FROM user_passkeys WHERE user_id = ?", [userId]
-  );
-  if (SettingsService.runtimeSupportsPQC() && keys.some(key => mlDsaVariant(key.public_key))) return factors;
-  if (factors.totp) return { totp: true, passkey: false };
-  // Never silently downgrade an account protected by a legacy key to password-only.
-  requireMlDsaSupport();
-  if (context === "removal") {
-    throw new ApiError(409, "PASSKEY_REENROLLMENT_REQUIRED", "Remove inactive passkeys or register an ML-DSA passkey first");
-  }
-  throw new ApiError(403, "PASSKEY_REENROLLMENT_REQUIRED", "An ML-DSA passkey must be registered");
-}
-
-export function getMfaMethods(userId: string) {
-  return usableMfaMethods(db, userId, "login");
+export function getMfaMethods(userId: string): Promise<MfaMethods> {
+  return readMfaFactors(db, userId);
 }
 
 async function passkeyAuthenticationOptions(client: DbClient, userId: string) {
-  requireMlDsaSupport();
-  const rows = await client.query<Pick<PasskeyRow, "credential_id" | "public_key" | "transports">>(
-    "SELECT credential_id, public_key, transports FROM user_passkeys WHERE user_id = ?", [userId]
+  const passkeys = await client.query<Pick<PasskeyRow, "credential_id" | "transports">>(
+    "SELECT credential_id, transports FROM user_passkeys WHERE user_id = ?", [userId]
   );
-  const passkeys = rows.filter(row => mlDsaVariant(row.public_key));
-  if (!rows.length) throw new ApiError(400, "MFA_METHOD_UNAVAILABLE", "No passkey is registered");
-  if (!passkeys.length) throw new ApiError(403, "PASSKEY_REENROLLMENT_REQUIRED", "An ML-DSA passkey must be registered");
+  if (!passkeys.length) throw new ApiError(400, "MFA_METHOD_UNAVAILABLE", "No passkey is registered");
   return generateAuthenticationOptions({
     rpID: webAuthnConfig.rpID,
     allowCredentials: passkeys.map(passkey => ({
@@ -883,7 +858,7 @@ mfaRouter.get("/status", requireAuth, async (req, res, next) => {
   try {
     const user = requireUser(req.user);
     const [methods, passkeys] = await Promise.all([
-      readMfaFactors(db, user.id),
+      getMfaMethods(user.id),
       db.query<PasskeyRow>(
         `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
                 device_type, backed_up, aaguid, name, created_at, updated_at, last_used_at
@@ -894,7 +869,7 @@ mfaRouter.get("/status", requireAuth, async (req, res, next) => {
     res.json({
       totpEnabled: methods.totp,
       passkeys: passkeys.map(toPublicPasskey),
-      webAuthnAvailable: SettingsService.runtimeSupportsPQC()
+      webAuthnAvailable: true
     });
   } catch (error) {
     next(error);
@@ -1095,7 +1070,7 @@ mfaRouter.post(
 
       let verification;
       try {
-        verification = await verifyMlDsaAssertion({
+        verification = await verifyAuthenticationResponse({
           response: response as AuthenticationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: webAuthnConfig.origins,
@@ -1321,7 +1296,6 @@ mfaRouter.delete(
         const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
         if (failure) return failure;
         await client.execute("DELETE FROM user_totp_credentials WHERE user_id = ?", [lockedUser.id]);
-        await usableMfaMethods(client, lockedUser.id, "removal");
         await client.execute("DELETE FROM mfa_totp_setups WHERE user_id = ?", [lockedUser.id]);
         return { ok: true as const, session: await rotateAuthenticationCredentials(client, lockedUser, req) };
       });
@@ -1364,7 +1338,6 @@ mfaRouter.post(
       const authScope = requireRequestAuthScope(req);
       const expectedAuthVersion = authScope.authVersion;
       const { currentPassword, stepUpToken, name, registrationTarget } = req.body as z.infer<typeof passkeyOptionsSchema>;
-      requireMlDsaSupport();
       const precheck = await precheckMfaReauthenticationPassword(user.id, currentPassword, stepUpToken);
       const outcome = await transaction(async (client) => {
         await assertCurrentAuthSession(user.id, authScope, client);
@@ -1372,10 +1345,8 @@ mfaRouter.post(
         await consumeMfaStepUpIfRequired(client, lockedUser.id, authScope, stepUpToken, "passkey-register");
         const failure = await mfaReauthenticationFailure(client, lockedUser, precheck, req);
         if (failure) return failure;
-        const existingPasskeys = await client.query<PasskeyRow>(
-          `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
-                  device_type, backed_up, aaguid, name, created_at, updated_at, last_used_at
-           FROM user_passkeys WHERE user_id = ?`,
+        const existingPasskeys = await client.query<Pick<PasskeyRow, "credential_id" | "transports">>(
+          "SELECT credential_id, transports FROM user_passkeys WHERE user_id = ?",
           [lockedUser.id]
         );
         if (existingPasskeys.length >= maxPasskeysPerAccount) {
@@ -1389,8 +1360,8 @@ mfaRouter.post(
           userDisplayName: getWebAuthnUserDisplayName(lockedUser.name, lockedUser.username),
           userID: Buffer.from(lockedUser.id, "utf8"),
           attestationType: "none",
-          supportedAlgorithmIDs: mlDsaAlgorithmIDs,
-          excludeCredentials: existingPasskeys.filter(key => mlDsaVariant(key.public_key)).map((passkey) => ({
+          supportedAlgorithmIDs: registrationAlgorithmIDs(registrationTarget),
+          excludeCredentials: existingPasskeys.map((passkey) => ({
             id: toBase64Url(passkey.credential_id),
             transports: parseTransports(passkey.transports)
           })),
@@ -1454,12 +1425,11 @@ mfaRouter.post(
       const registrationFailure = () =>
         new ApiError(400, "PASSKEY_REGISTRATION_FAILED", "The passkey could not be verified");
       assertMatchingCredentialIds(response, registrationFailure);
-      requireMlDsaSupport();
 
       let verification;
       try {
         verification = await verifyRegistrationResponse({
-          supportedAlgorithmIDs: mlDsaAlgorithmIDs,
+          supportedAlgorithmIDs: registrationAlgorithmIDs(metadata.registrationTarget),
           response: response as RegistrationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: webAuthnConfig.origins,
@@ -1473,10 +1443,10 @@ mfaRouter.post(
       if (!verification.verified) throw registrationFailure();
 
       const { credential, credentialDeviceType, credentialBackedUp, aaguid } = verification.registrationInfo;
-      const variant = mlDsaVariant(credential.publicKey);
+      const algorithm = passkeyAlgorithm(credential.publicKey);
       if (
-        !variant || credential.id !== response.id
-        || (response.response.publicKeyAlgorithm !== undefined && response.response.publicKeyAlgorithm !== variant.id)
+        !algorithm || credential.id !== response.id
+        || (response.response.publicKeyAlgorithm !== undefined && response.response.publicKeyAlgorithm !== algorithm.id)
       ) {
         throw registrationFailure();
       }
@@ -1603,7 +1573,6 @@ mfaRouter.delete(
         if (Number(result.affectedRows) !== 1) {
           throw new ApiError(404, "PASSKEY_NOT_FOUND", "Passkey not found");
         }
-        await usableMfaMethods(client, lockedUser.id, "removal");
         return { ok: true as const, session: await rotateAuthenticationCredentials(client, lockedUser, req) };
       });
       if (!outcome.ok) throw outcome.error;
@@ -1787,7 +1756,7 @@ mfaRouter.post(
 
       let verification;
       try {
-        verification = await verifyMlDsaAssertion({
+        verification = await verifyAuthenticationResponse({
           response: response as AuthenticationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: webAuthnConfig.origins,

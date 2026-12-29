@@ -48,7 +48,8 @@ function fixture(create) {
             },
             excludeCredentials: [{ type: "public-key", id: "BA", transports: ["hybrid"] }]
           } : {}),
-          pubKeyCredParams: [-50, -49, -48].map(alg => ({ type: "public-key", alg }))
+          pubKeyCredParams: (body.registrationTarget === "remote" ? [-7, -257] : [-8, -7, -257])
+            .map(alg => ({ type: "public-key", alg }))
         }
       };
     },
@@ -141,13 +142,13 @@ test("automatic registration avoids Firefox's empty PRF input and never posts PR
   await settle();
   assert.equal(publicKey.extensions.prf.eval.first.byteLength, 32);
   assert.equal(publicKey.extensions.credProps, true);
-  assert.deepEqual(publicKey.pubKeyCredParams.map(p => p.alg), [-50, -49, -48]);
+  assert.deepEqual(publicKey.pubKeyCredParams.map(p => p.alg), [-8, -7, -257]);
   assert.deepEqual(calls.map(c => c.path), ["/api/auth/mfa/passkeys/options", "/api/auth/mfa/passkeys"]);
   assert.deepEqual(calls[1].body.response.clientExtensionResults, { credProps: { rk: true } });
   assert.equal(elements.accountPasskeyRegistrationMessage.textContent, t("mfa.passkeyAdded"));
 });
 
-test("QR registration omits PRF evaluation and preserves the server's hybrid and ML-DSA options", async () => {
+test("QR registration omits PRF evaluation and preserves the server's hybrid options", async () => {
   let publicKey;
   const { submitRemote, calls, elements } = fixture(async options => {
     publicKey = options.publicKey;
@@ -155,7 +156,7 @@ test("QR registration omits PRF evaluation and preserves the server's hybrid and
       id: "Aw", rawId: Uint8Array.of(3), type: "public-key", authenticatorAttachment: "cross-platform",
       response: {
         clientDataJSON: Uint8Array.of(4), attestationObject: Uint8Array.of(5),
-        getTransports: () => ["hybrid"], getPublicKeyAlgorithm: () => -49
+        getTransports: () => ["hybrid"], getPublicKeyAlgorithm: () => -7
       },
       getClientExtensionResults: () => ({ credProps: { rk: true }, prf: { results: { first: new ArrayBuffer(32) } } })
     };
@@ -163,7 +164,7 @@ test("QR registration omits PRF evaluation and preserves the server's hybrid and
   submitRemote();
   await settle();
   assert.deepEqual(publicKey.extensions, { credProps: true });
-  assert.deepEqual(publicKey.pubKeyCredParams.map(p => p.alg), [-50, -49, -48]);
+  assert.deepEqual(publicKey.pubKeyCredParams.map(p => p.alg), [-7, -257]);
   assert.deepEqual(publicKey.hints, ["hybrid"]);
   assert.equal(publicKey.timeout, 240_000);
   assert.deepEqual(publicKey.authenticatorSelection, {
@@ -174,11 +175,11 @@ test("QR registration omits PRF evaluation and preserves the server's hybrid and
   const { response } = calls[1].body;
   assert.deepEqual(response.clientExtensionResults, { credProps: { rk: true } });
   assert.deepEqual(response.response.transports, ["hybrid"]);
-  assert.equal(response.response.publicKeyAlgorithm, -49);
+  assert.equal(response.response.publicKeyAlgorithm, -7);
   assert.equal(elements.accountPasskeyRegistrationMessage.textContent, t("mfa.passkeyAdded"));
 });
 
-test("a browser that cannot parse the ML-DSA public key can still submit the original attestation", async () => {
+test("a browser that cannot parse the public key can still submit the original attestation", async () => {
   const unsupported = () => { throw new DOMException("Unknown COSE key type", "NotSupportedError"); };
   const { submitRemote, calls } = fixture(async () => ({
     id: "Aw", rawId: Uint8Array.of(3), type: "public-key",

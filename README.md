@@ -37,8 +37,6 @@ BrainVault is a self-hosted block-based notes app built with Node.js, Express, T
 
 Supported Node.js versions are defined in `package.json`.
 
-**Passkeys** require ML-DSA support on both the server (Node.js 24.x from 24.18.1 or Node.js 26.5.1+) and the passkey provider. If an older passkey is your only second factor, enable TOTP before upgrading. [Passkey migration guide](docs/security/2026-07-30/security.md)
-
 ## Quick start
 
 You need a supported Node.js version, npm 10.9 or newer, and a reachable MariaDB server.

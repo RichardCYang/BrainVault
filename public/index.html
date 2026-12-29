@@ -121,7 +121,7 @@
             <div id="auth-passkey-login-section" class="auth-passkey-login-section">
               <div class="mfa-login-divider"><span data-i18n="auth.passkeyDivider">or</span></div>
               <button id="auth-passkey-login" class="secondary auth-passkey-login" type="button" data-i18n="auth.passkeyLogin">Sign in with a passkey</button>
-              <p class="auth-passkey-hint" data-i18n="auth.passkeyLoginHint">Use an ML-DSA passkey registered for BrainVault. No ID or password is required.</p>
+              <p class="auth-passkey-hint" data-i18n="auth.passkeyLoginHint">No ID or password is required. Use a discoverable passkey registered for BrainVault.</p>
             </div>
 
             <p class="auth-switch">
@@ -134,7 +134,7 @@
             <div class="mfa-login-copy">
               <p class="auth-kicker" data-i18n="mfa.loginKicker">Two-step verification</p>
               <h3 id="mfa-login-title" data-i18n="mfa.loginTitle">Verify it’s you</h3>
-              <p data-i18n="mfa.loginDescription">Use an authenticator code or a registered ML-DSA passkey.</p>
+              <p data-i18n="mfa.loginDescription">Use an authenticator code or one of your registered passkeys.</p>
             </div>
             <form id="mfa-login-totp-form" class="mfa-login-totp-form">
               <div class="form-field">
@@ -1123,7 +1123,7 @@
                 <div class="account-security-section-heading">
                   <div>
                     <h4 id="account-mfa-title" data-i18n="mfa.settingsTitle">Two-step verification</h4>
-                    <p data-i18n="mfa.settingsDescription">Set up an authenticator app or register ML-DSA passkeys for backup access.</p>
+                    <p data-i18n="mfa.settingsDescription">Add an authenticator app or multiple FIDO2 passkeys for backup access.</p>
                   </div>
                   <span id="account-mfa-summary" class="mfa-summary-badge" data-i18n="mfa.notConfigured">Not configured</span>
                 </div>
@@ -1172,7 +1172,7 @@
                   <div class="mfa-method-card-header">
                     <div>
                       <h5 data-i18n="mfa.passkeyTitle">Passkeys (WebAuthn/FIDO2)</h5>
-                      <p data-i18n="mfa.passkeyDescription">Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys can be registered or used.</p>
+                      <p data-i18n="mfa.passkeyDescription">Register more than one device or hardware security key.</p>
                     </div>
                     <span id="account-passkey-count" class="mfa-method-status">0</span>
                   </div>

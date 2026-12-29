@@ -24,7 +24,7 @@ test("passkey registration exposes an explicit standards-based QR/hybrid path", 
   );
   assert.match(
     route,
-    /supportedAlgorithmIDs:\s*mlDsaAlgorithmIDs[\s\S]*?registrationTarget === "remote"[\s\S]*?preferredAuthenticatorType:\s*"remoteDevice"[\s\S]*?timeout:\s*passkeyRegistrationTimeoutMs/
+    /registrationTarget === "remote"[\s\S]*?preferredAuthenticatorType:\s*"remoteDevice"[\s\S]*?timeout:\s*passkeyRegistrationTimeoutMs/
   );
 
   assert.match(index, /id="account-passkey-registration-target"/);

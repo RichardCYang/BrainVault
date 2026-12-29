@@ -49,16 +49,20 @@ function registration(challenge: string, publicKey: Buffer) {
   };
 }
 
+let existingKeys: { credential_id: Buffer; public_key: Buffer; transports: string }[];
+
 beforeEach(() => {
   let challenge: unknown;
   let saved: unknown;
-  db.query.mockReset().mockResolvedValue([]);
+  existingKeys = [];
+  db.query.mockReset().mockResolvedValue(existingKeys);
   db.queryOne.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
     if (sql.includes("FROM users WHERE id")) return user;
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0] };
     if (sql.includes("FROM webauthn_challenges")) return challenge;
-    if (sql.includes("AS passkey_count")) return { totp_enabled: 0, passkey_count: 0 };
-    if (sql.includes("COUNT(*) AS total")) return { total: 0 };
+    if (sql.includes("FROM mfa_step_up_sessions")) return { token_hash: params[0] };
+    if (sql.includes("AS passkey_count")) return { totp_enabled: 0, passkey_count: existingKeys.length };
+    if (sql.includes("COUNT(*) AS total")) return { total: existingKeys.length };
     if (sql.includes("FROM user_passkeys")) return saved;
   });
   db.execute.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
@@ -94,81 +98,81 @@ it("only offers a phone setup link for an authenticated HTTPS WebAuthn site", as
   }
 });
 
-it("does not begin registration or direct login without ML-DSA runtime support", async () => {
+it("supports existing security keys and new ceremonies without ML-DSA runtime support", async () => {
   vi.spyOn(SettingsService, "runtimeSupportsPQC").mockReturnValue(false);
-  await post(base + "/options").send({ currentPassword, name: "Key" }).expect(503);
-  await post("/api/auth/passkey/options").send({}).expect(503);
-  expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO webauthn_challenges"), expect.anything());
+  const credentialId = randomBytes(32);
+  existingKeys.push({
+    credential_id: credentialId, public_key: createPasskeyFixture("ec").publicKey, transports: "usb,nfc"
+  });
+  const status = await request(createApp()).get("/api/auth/mfa/status").set("Cookie", cookie).expect(200);
+  expect(status.body).toMatchObject({ webAuthnAvailable: true, passkeys: [{ algorithm: "ES256" }] });
+  await post(base + "/options").send({ currentPassword, name: "Key" }).expect(403);
+  const stepUpToken = randomBytes(32).toString("base64url");
+  const { body } = await post(base + "/options").send({ currentPassword, name: "Key", stepUpToken }).expect(200);
+  expect(body.options.excludeCredentials).toEqual([
+    { id: credentialId.toString("base64url"), type: "public-key", transports: ["usb", "nfc"] }
+  ]);
+  const response = registration(body.options.challenge, createPasskeyFixture("ec").publicKey);
+  Object.assign(response.response, { publicKeyAlgorithm: -7, transports: ["usb", "nfc"] });
+  await post(base).send({ challengeToken: body.challengeToken, response }).expect(201);
+  await post("/api/auth/passkey/options").send({}).expect(200);
 });
 
-describe.skipIf(!SettingsService.runtimeSupportsPQC())("ML-DSA registration", () => {
-  it.each(["totp", "passkeys/active"])("prevents removing %s when only inactive keys would remain", async path => {
-    const legacy = { public_key: createPasskeyFixture("ec").publicKey };
-    let removed = false;
-    db.query.mockResolvedValue([legacy]);
-    db.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes("FROM users WHERE id")) return user;
-      if (sql.includes("FROM user_auth_sessions")) return { id: params[0] };
-      if (sql.includes("FROM mfa_step_up_sessions")) return { token_hash: params[0] };
-      if (sql.includes("AS passkey_count")) {
-        return { totp_enabled: Number(path === "totp" && !removed), passkey_count: removed ? 1 : 2 };
-      }
-    });
-    db.execute.mockImplementation(async (sql: string) => {
-      if (/DELETE FROM user_(totp_credentials|passkeys)/.test(sql)) removed = true;
-      return { affectedRows: 1 };
-    });
-    const { body } = await request(createApp()).delete("/api/auth/mfa/" + path)
-      .set("Origin", origin).set("Cookie", cookie)
-      .send({ currentPassword, stepUpToken: randomBytes(32).toString("base64url") }).expect(409);
-    expect(body.error.code).toBe("PASSKEY_REENROLLMENT_REQUIRED");
-    expect(removed).toBe(true);
-    expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("UPDATE users SET auth_version"), expect.anything());
-  });
-
-  it.each(["automatic", "remote"])("offers only ML-DSA for %s and saves an AKP credential", async registrationTarget => {
+describe("WebAuthn registration", () => {
+  it.each([
+    ["automatic", "ec", "ES256"],
+    ["automatic", "ed25519", "EdDSA"],
+    ["automatic", "rsa", "RS256"],
+    ["remote", "ec", "ES256"]
+  ] as const)("registers a %s %s credential", async (registrationTarget, keyType, algorithm) => {
     const { body } = await post(base + "/options").send({ currentPassword, name: "Key", registrationTarget }).expect(200);
-    expect(body.options.pubKeyCredParams.map((p: { alg: number }) => p.alg)).toEqual([-50, -49, -48]);
-    const response = registration(body.options.challenge, createPasskeyFixture("ml-dsa-65").publicKey);
-    if (registrationTarget === "remote") {
+    const remote = registrationTarget === "remote";
+    expect(body.options.pubKeyCredParams.map((p: { alg: number }) => p.alg)).toEqual(
+      remote ? [-7, -257] : [-8, -7, -257]
+    );
+    expect(body.options.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
+    const { publicKey } = createPasskeyFixture(keyType);
+    const response = registration(body.options.challenge, publicKey);
+    if (remote) {
       expect(body.options).toMatchObject({
         hints: ["hybrid"], timeout: 240_000, attestation: "none",
-        authenticatorSelection: {
-          authenticatorAttachment: "cross-platform", residentKey: "required", userVerification: "required"
-        }
+        authenticatorSelection: { authenticatorAttachment: "cross-platform" }
       });
       Object.assign(response, { authenticatorAttachment: "cross-platform", clientExtensionResults: { credProps: { rk: true } } });
       Object.assign(response.response, { transports: ["hybrid"] });
+    } else {
+      expect(body.options.authenticatorSelection.authenticatorAttachment).toBeUndefined();
+      Object.assign(response.response, { transports: ["usb", "nfc"] });
     }
     const result = await post(base).send({ challengeToken: body.challengeToken, response }).expect(201);
-    expect(result.body.passkey.algorithm).toBe("ML-DSA-65");
+    expect(result.body.passkey.algorithm).toBe(algorithm);
+    expect(db.execute).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO user_passkeys"),
+      expect.arrayContaining([publicKey, remote ? "hybrid" : "usb,nfc"]));
   });
 
-  it("rejects a hybrid response when the reported ML-DSA algorithm differs from the attested key", async () => {
+  it.each([
+    ["a reported algorithm that differs from the attested key", "ec", -257],
+    ["an algorithm absent from the QR options", "ed25519", -8]
+  ] as const)("rejects %s", async (_, keyType, publicKeyAlgorithm) => {
     const { body } = await post(base + "/options").send({ currentPassword, name: "Key", registrationTarget: "remote" }).expect(200);
-    const response = registration(body.options.challenge, createPasskeyFixture("ml-dsa-65").publicKey);
-    Object.assign(response.response, { publicKeyAlgorithm: -48, transports: ["hybrid"] });
+    const response = registration(body.options.challenge, createPasskeyFixture(keyType).publicKey);
+    Object.assign(response.response, { publicKeyAlgorithm, transports: ["hybrid"] });
     const result = await post(base).send({ challengeToken: body.challengeToken, response }).expect(400);
     expect(result.body.error.code).toBe("PASSKEY_REGISTRATION_FAILED");
     expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO user_passkeys"), expect.anything());
   });
 
   it.each([
-    ["ES256", () => createPasskeyFixture("ec").publicKey],
-    ["wrong key type", () => malformedKey(2, 1312)],
-    ["wrong key length", () => malformedKey(7, 32)]
-  ] as const)("rejects %s even when the client reports ML-DSA-44", async (_, key) => {
+    ["wrong key type", 1, 32],
+    ["truncated coordinate", 2, 31]
+  ] as const)("rejects an ES256 key with a %s", async (_, type, length) => {
     const { body } = await post(base + "/options").send({ currentPassword, name: "Key" }).expect(200);
-    const response = registration(body.options.challenge, key());
-    Object.assign(response.response, { publicKeyAlgorithm: -48 });
+    const key = isoCBOR.encode(new Map<number, number | Buffer>([
+      [1, type], [3, -7], [-1, 1], [-2, randomBytes(length)], [-3, randomBytes(32)]
+    ]));
+    const response = registration(body.options.challenge, Buffer.from(key));
     const result = await post(base).send({ challengeToken: body.challengeToken, response }).expect(400);
     expect(result.body.error.code).toBe("PASSKEY_REGISTRATION_FAILED");
     expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO user_passkeys"), expect.anything());
   });
 });
-
-function malformedKey(kty: number, size: number) {
-  return Buffer.from(isoCBOR.encode(new Map<number, number | Buffer>([
-    [1, kty], [3, -48], [-1, randomBytes(size)]
-  ])));
-}

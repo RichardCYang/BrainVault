@@ -37,8 +37,6 @@ BrainVault는 Node.js, Express, TypeScript, MariaDB로 구축한 **셀프호스�
 
 지원되는 Node.js 버전은 `package.json`에 정의되어 있습니다.
 
-**패스키 사용 시** ML-DSA를 지원하는 Node.js 24.18.1 이상의 24.x 또는 26.5.1 이상과 호환되는 패스키 제공자가 필요합니다. 기존 패스키만 2단계 인증에 쓰는 계정은 업데이트 전에 TOTP를 설정하세요. [패스키 전환 안내](docs/security/2026-07-30/security.ko.md)
-
 ## 설치 및 빠른 시작
 
 지원되는 Node.js 버전, npm 10.9 이상, 접속 가능한 MariaDB 서버가 필요합니다.

@@ -201,11 +201,6 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
 
   function startForm(mode, collection = null) {
     if (!available() || active || !security) return;
-    const hasPasskey = security.webAuthnAvailable && security.passkeys.some((passkey) => passkey.algorithm);
-    if (!hasPasskey && !security.totpEnabled && security.passkeys.length) {
-      showStatus(t(security.webAuthnAvailable ? "errors.PASSKEY_REENROLLMENT_REQUIRED" : "errors.PASSKEY_ML_DSA_UNAVAILABLE"), true);
-      return;
-    }
     clearSecrets();
     formMode = mode;
     selected = collection;
@@ -215,6 +210,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
       createAttemptSalt = crypto.getRandomValues(new Uint8Array(32));
       pendingCreateFingerprint = null;
     }
+    const hasPasskey = security.passkeys.length > 0;
     const options = [];
     if (security.totpEnabled) options.push(["totp", "totpMethod"]);
     if (hasPasskey) options.push(["passkey", "passkeyMethod"]);

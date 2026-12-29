@@ -1,5 +1,5 @@
 import { createHash, randomBytes, sign } from "node:crypto";
-import { SettingsService, verifyAuthenticationResponse } from "@simplewebauthn/server";
+import { SettingsService } from "@simplewebauthn/server";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -81,49 +81,35 @@ function ceremony(path: string) {
   return { post, scope };
 }
 
-describe.skipIf(!SettingsService.runtimeSupportsPQC())("ML-DSA passkey policy", () => {
+describe("WebAuthn MFA", () => {
   for (const path of ["login", "step-up"]) {
-    it(`${path} issues no challenge when only legacy passkeys are registered`, async () => {
-      mockAccount([passkey("ec").row]);
+    it(`${path} requires at least one registered passkey`, async () => {
+      mockAccount([]);
       const { post, scope } = ceremony(path);
-      const { body } = await post("options").send(scope).expect(403);
-      expect(body.error.code).toBe("PASSKEY_REENROLLMENT_REQUIRED");
+      const { body } = await post("options").send(scope).expect(400);
+      expect(body.error.code).toBe("MFA_METHOD_UNAVAILABLE");
       expect(body.challengeToken).toBeUndefined();
     });
 
-    it.each(["ec", "ml-dsa-87"] as const)(`${path} offers only ML-DSA and enforces it when verifying %s`, async algorithm => {
-      const legacy = passkey("ec");
-      const supported = passkey("ml-dsa-87");
-      mockAccount([legacy.row, supported.row]);
+    const algorithms = SettingsService.runtimeSupportsPQC() ? ["ec", "ml-dsa-87"] as const : ["ec"] as const;
+    it.each(algorithms)(`${path} offers all registered keys and verifies %s`, async algorithm => {
+      const key = passkey(algorithm);
+      const other = passkey("ec");
+      const rows = [key.row, other.row];
+      mockAccount(rows);
       const { post, scope } = ceremony(path);
       const { body: { options, challengeToken } } = await post("options").send(scope).expect(200);
-      expect(options.allowCredentials.map(({ id }: { id: string }) => id)).toEqual([
-        supported.row.credential_id.toString("base64url")
-      ]);
+      expect(options.userVerification).toBe("required");
+      expect(options.allowCredentials.map(({ id }: { id: string }) => id))
+        .toEqual(rows.map(row => row.credential_id.toString("base64url")));
 
-      const key = algorithm === "ec" ? legacy : supported;
       const response = assertion(options.challenge, key);
-      // A valid legacy signature must fail the server policy even if the client ignores allowCredentials.
-      const baseline = await verifyAuthenticationResponse({
-        response, expectedChallenge: options.challenge, expectedOrigin: origin, expectedRPID: "localhost",
-        credential: { id: response.id, publicKey: new Uint8Array(key.row.public_key), counter: 0 }
-      });
-      expect(baseline.verified).toBe(true);
-      const result = await post("verify").send({ ...scope, challengeToken, response });
-      if (algorithm === "ec") {
-        expect(result.status).toBe(401);
-        expect(result.body.error.code).toBe("PASSKEY_AUTHENTICATION_FAILED");
-        expect(db.execute).not.toHaveBeenCalledWith(expect.stringContaining("UPDATE user_passkeys"), expect.anything());
-        expect(result.headers["set-cookie"]).toBeUndefined();
-        expect(result.body.stepUpToken).toBeUndefined();
+      const result = await post("verify").send({ ...scope, challengeToken, response }).expect(200);
+      if (path === "login") {
+        expect(result.body.user.id).toBe(user.id);
+        expect(String(result.headers["set-cookie"])).toContain(`${authSessionCookieName}=`);
       } else {
-        expect(result.status).toBe(200);
-        if (path === "login") {
-          expect(result.body.user.id).toBe(user.id);
-          expect(String(result.headers["set-cookie"])).toContain(`${authSessionCookieName}=`);
-        } else {
-          expect(result.body.stepUpToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-        }
+        expect(result.body.stepUpToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
       }
     });
   }

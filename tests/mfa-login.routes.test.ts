@@ -1,5 +1,3 @@
-import { SettingsService } from "@simplewebauthn/server";
-import { createPasskeyFixture } from "./helpers/passkey.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -38,14 +36,11 @@ beforeEach(async () => {
   database.execute.mockReset().mockResolvedValue({ affectedRows: 1 });
 });
 
-function login(totp: boolean, keys: Buffer[]) {
-  database.query.mockImplementation(async (sql: string) =>
-    sql.includes("FROM user_passkeys") ? keys.map(public_key => ({ public_key })) : []
-  );
+function login(totp: boolean, passkeyCount: number) {
   database.queryOne.mockImplementation(async (sql: string) => {
     if (sql.includes("FROM users WHERE")) return user;
     if (sql.includes("EXISTS(SELECT 1 FROM user_totp_credentials")) {
-      return { totp_enabled: Number(totp), passkey_count: keys.length };
+      return { totp_enabled: Number(totp), passkey_count: passkeyCount };
     }
     if (sql.includes("MAX(failed_attempts)")) return { failed_attempts: 0 };
     return undefined;
@@ -57,8 +52,8 @@ function login(totp: boolean, keys: Buffer[]) {
 }
 
 describe("MFA login gate", () => {
-  it.skipIf(!SettingsService.runtimeSupportsPQC())("offers a registered ML-DSA factor alongside TOTP", async () => {
-    const response = await login(true, [createPasskeyFixture().publicKey]).expect(200);
+  it("offers a registered passkey alongside TOTP", async () => {
+    const response = await login(true, 1).expect(200);
     expect(response.body).toMatchObject({
       mfaRequired: true,
       methods: { totp: true, passkey: true },
@@ -72,32 +67,30 @@ describe("MFA login gate", () => {
     );
   });
 
-  it("keeps TOTP available when only legacy passkeys are registered", async () => {
-    const response = await login(true, [createPasskeyFixture("ec").publicKey]).expect(200);
+  it("offers only TOTP when no passkey is registered", async () => {
+    const response = await login(true, 0).expect(200);
     expect(response.body).toMatchObject({ mfaRequired: true, methods: { totp: true, passkey: false } });
     expect(database.execute).not.toHaveBeenCalledWith(expect.stringContaining("INTO user_auth_sessions"), expect.anything());
   });
 
-  it("never turns legacy-only MFA into password-only access", async () => {
-    const response = await login(false, [createPasskeyFixture("ec").publicKey])
-      .expect(SettingsService.runtimeSupportsPQC() ? 403 : 503);
-    expect(response.body.error.code).toBe(SettingsService.runtimeSupportsPQC()
-      ? "PASSKEY_REENROLLMENT_REQUIRED" : "PASSKEY_ML_DSA_UNAVAILABLE");
+  it("requires a registered passkey when it is the only second factor", async () => {
+    const response = await login(false, 1).expect(200);
+    expect(response.body).toMatchObject({ mfaRequired: true, methods: { totp: false, passkey: true } });
     expect(response.body.user).toBeUndefined();
-    expect(response.headers["set-cookie"]).toBeUndefined();
+    expect(database.execute).not.toHaveBeenCalledWith(expect.stringContaining("INTO user_auth_sessions"), expect.anything());
   });
 
   it("withholds the cookie if the new device session could not be registered", async () => {
     database.execute.mockImplementation(async (sql: string) => ({
       affectedRows: sql.includes("INTO user_auth_sessions") ? 0 : 1
     }));
-    const response = await login(false, []).expect(500);
+    const response = await login(false, 0).expect(500);
     expect(response.headers["set-cookie"]).toBeUndefined();
     expect(response.body.user).toBeUndefined();
   });
 
   it("issues a cookie-only session when no MFA method is configured", async () => {
-    const response = await login(false, []).expect(200);
+    const response = await login(false, 0).expect(200);
     expect(response.body.mfaRequired).toBeUndefined();
     expect(response.body.token).toBeUndefined();
     expect(response.body.user.username).toBe("mfa-user");
