@@ -330,7 +330,7 @@ export async function assertPolicyAllowsCurrentLocation(
   countries: readonly IsoCountryCode[],
   ipAddress: string
 ) {
-  if (mode === "OFF") return resolveCountryLoginLocation(ipAddress);
+  if (mode === "OFF") return { ipAddress, countryCode: null, resolved: false };
   const resolution = await resolveCountryLoginLocation(ipAddress);
   if (env.COUNTRY_POLICY_ALLOW_LOCAL_NETWORK && isCountryPolicyLocalNetworkIp(resolution.ipAddress)) return resolution;
 

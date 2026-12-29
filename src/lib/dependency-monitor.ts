@@ -66,22 +66,6 @@ export class DependencyMonitor extends PeriodicMonitor<{ fixable: number; unpatc
       return { fixable: fixable.length, unpatched: unpatched.length };
     });
   }
-
-  override start(initial?: string) {
-    // A development watcher may restart the server hours after its initial audit.
-    if (initial && !this.status.checkedAt) {
-      try {
-        const { checkedAt, unpatched } = JSON.parse(initial);
-        if (Number.isSafeInteger(checkedAt) && checkedAt > 0 && checkedAt <= Date.now()
-            && Number.isSafeInteger(unpatched) && unpatched >= 0) {
-          this.status = { checkedAt, unpatched, fixable: 0, failed: false };
-        }
-      } catch {
-        // Missing or invalid startup data requires an immediate read-only check.
-      }
-    }
-    super.start();
-  }
 }
 
 export const dependencyMonitor = new DependencyMonitor();

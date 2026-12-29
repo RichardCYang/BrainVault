@@ -51,11 +51,7 @@ export function normalizeTotpBlockIpAddress(value: unknown) {
   const hextets = expandIpv6(address).map((part) => Number.parseInt(part, 16));
   if (hextets.slice(0, 7).every((h) => h === 0) && hextets[7] === 1) return "::1";
   if (hextets.every((h) => h === 0)) return "::";
-  const first = hextets[0]!;
-  if ((first & 0xffc0) === 0xfe80 || (first & 0xfe00) === 0xfc00) {
-    return hextets.map((h) => h.toString(16).padStart(4, "0")).join(":");
-  }
-  // Group public IPv6 hosts by their /64 network prefix so rotating /128 host
+  // Group public, unique-local and link-local IPv6 hosts by their /64 network prefix so rotating /128 host
   // suffixes within a standard allocation cannot evade the per-account threshold.
   const prefix64 = `${hextets.slice(0, 4).map((h) => h.toString(16).padStart(4, "0")).join(":")}::`;
   return net.isIP(prefix64) ? prefix64 : "unknown";

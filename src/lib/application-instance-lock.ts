@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { env } from "../config/env.js";
-import { createDedicatedDbConnection } from "./db.js";
+import { createClient, createDedicatedDbConnection, type DbClient } from "./db.js";
 import { parseDatabaseUrl } from "./database-url.js";
 
 const applicationInstanceLeaseHeartbeatMs = 15_000;
 
 export type ApplicationInstanceLease = {
   lockName: string;
+  checkpointClient: DbClient;
   release(): Promise<void>;
 };
 
@@ -72,6 +73,9 @@ export async function acquireApplicationInstanceLease(
 
     return {
       lockName,
+      // Persist counters only on the connection that owns the instance lock.
+      // A disconnected writer cannot replace a newer process's checkpoints.
+      checkpointClient: createClient(connection),
       async release() {
         if (released) return;
         released = true;

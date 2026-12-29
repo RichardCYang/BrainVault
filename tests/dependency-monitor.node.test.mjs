@@ -14,34 +14,38 @@ function monitorFixture(t, audit) {
   return monitor;
 }
 
-test("startup findings are immediately visible, then refreshed six hours after the original check", async (t) => {
+test("the first check runs asynchronously after startup and repeats every six hours", async (t) => {
   const audit = t.mock.fn(async () => ({ fixable: ["one"], unpatched: ["two"] }));
   const monitor = monitorFixture(t, audit);
-  const checkedAt = Date.now() - 100;
-  monitor.start(JSON.stringify({ checkedAt, unpatched: 1 }));
   monitor.start();
-  assert.deepEqual(monitor.getStatus(), { checkedAt, fixable: 0, unpatched: 1, failed: false });
-  t.mock.timers.tick(interval - 101);
+  monitor.start();
   assert.equal(audit.mock.callCount(), 0);
+  t.mock.timers.tick(0);
+  await setImmediate();
+  t.mock.timers.tick(interval - 1);
+  assert.equal(audit.mock.callCount(), 1);
   t.mock.timers.tick(1);
   await setImmediate();
-  assert.equal(audit.mock.callCount(), 1);
+  assert.equal(audit.mock.callCount(), 2);
   assert.deepEqual(monitor.getStatus(), { checkedAt: Date.now(), fixable: 1, unpatched: 1, failed: false });
 });
 
 test("failed checks retain the last warning, then a successful retry clears it", async (t) => {
   let attempts = 0;
   const monitor = monitorFixture(t, async () => {
-    if (++attempts === 1) throw new Error("registry offline");
+    if (++attempts === 1) return { fixable: [], unpatched: ["one", "two"] };
+    if (attempts === 2) throw new Error("registry offline");
     return { fixable: [], unpatched: [] };
   });
-  const checkedAt = Date.now() - interval;
-  monitor.start(JSON.stringify({ checkedAt, unpatched: 2 }));
+  const checkedAt = Date.now();
+  monitor.start();
   t.mock.timers.tick(0);
+  await setImmediate();
+  t.mock.timers.tick(interval);
   await setImmediate();
   assert.deepEqual(monitor.getStatus(), { checkedAt, fixable: 0, unpatched: 2, failed: true });
   t.mock.timers.tick(retry - 1);
-  assert.equal(attempts, 1);
+  assert.equal(attempts, 2);
   t.mock.timers.tick(1);
   await setImmediate();
   assert.deepEqual(monitor.getStatus(), { checkedAt: Date.now(), fixable: 0, unpatched: 0, failed: false });

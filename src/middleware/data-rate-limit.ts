@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { checkpointedRateLimitStore } from "../lib/rate-limit-checkpoints.js";
 import { env } from "../config/env.js";
 import { DataImportAdmissionGate, DataImportAdmissionLease } from "../lib/data-import-admission.js";
 import { ApiError } from "../lib/http.js";
@@ -93,6 +94,7 @@ export function dataExportConcurrencyLimit(req: Request, res: Response, next: Ne
 }
 
 export const dataImportRateLimit = rateLimit({
+  store: checkpointedRateLimitStore("dataImport"),
   windowMs: env.DATA_IMPORT_WINDOW_MS,
   limit: env.DATA_IMPORT_MAX,
   standardHeaders: "draft-8",

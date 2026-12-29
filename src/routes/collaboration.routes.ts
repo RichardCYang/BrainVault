@@ -1045,14 +1045,14 @@ collaborationRouter.post(
         await client.execute(
           `INSERT INTO page_comments (id, page_id, user_id, body, edit_version, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [commentId, pageId, deleted.user_id, deleted.body, restoredVersion, deleted.created_at, deleted.updated_at]
+          [deleted.id, pageId, deleted.user_id, deleted.body, restoredVersion, deleted.created_at, deleted.updated_at]
         );
         await client.execute(
           "DELETE FROM page_comment_deletions WHERE page_id = ? AND id = ?",
-          [pageId, commentId]
+          [pageId, deleted.id]
         );
         await checkPageStorageGrowth(client, pageId);
-        const restored = await getPageCommentRow(pageId, commentId, client);
+        const restored = await getPageCommentRow(pageId, deleted.id, client);
         if (!restored) throw notFound("Page comment");
         return toPageCommentPayload(restored, { id: user.id, isOwner: isAdministrator });
       });

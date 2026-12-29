@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 process.env.NODE_ENV ??= "test";
 
 const { iconMutationValueSchema, iconValueSchema } = await import("../src/lib/icon-value.js");
-const { exportCollectionBackup, createCollectionKeys, sealCollectionDocument } = await import(
+const { exportCollectionBackup, createCollectionKeys } = await import(
   "../public/encrypted-collection-crypto.js"
 );
 const { ApiError } = await import("../src/lib/http.js");
@@ -205,8 +205,7 @@ test("F-05 & F-06: encrypted collection write grants enforce 2h max lifetime, DE
   const id = crypto.randomUUID();
   const passkey = { credentialId: "cGFzc2tleV9pZA", salt: "A".repeat(43), output: crypto.getRandomValues(new Uint8Array(32)) };
   const { key, keySlots } = await createCollectionKeys(id, "test-passphrase-12345", passkey);
-  const doc = await sealCollectionDocument(key, id, 1, { title: "Vault", notes: [] });
-  const exported = JSON.parse(exportCollectionBackup({ id, revision: 1, keySlots, document: doc }));
+  const exported = JSON.parse(await exportCollectionBackup(key, { id, revision: 1, keySlots }, { title: "Vault", notes: [] }));
   assert.equal(exported.keySlots.passkey, null);
 });
 

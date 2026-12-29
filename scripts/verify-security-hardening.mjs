@@ -504,9 +504,17 @@ contains("src/lib/page-cover.ts", [
   "parsed.username || parsed.password",
   "['http:', 'https:'].includes(parsed.protocol)"
 ]);
-contains("src/lib/collaboration-materialization.ts", ["z.string().regex(/^[a-zA-Z0-9_-]+$/).min(1).max(64)"]);
+contains("src/lib/collaboration-materialization.ts", [
+  "portableIdSchema as collaborationBlockIdSchema",
+  "collaborationBlockIdSchema.safeParse(id)"
+]);
+contains("src/utils/schemas.ts", [
+  "routeIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/",
+  "portableIdSchema = routeIdSchema.refine(",
+  "!windowsReservedDeviceNamePattern.test(id)"
+]);
 contains("src/lib/data-transfer.ts", [
-  "cover_url: pageCoverUrlSchema.nullable()",
+  "cover_url: backupPageCoverUrlSchema.nullable()",
   "inspectCustomCoverBytes(pageCover.mimeType",
   "pageCovers: backupArray(pageCoverFileSchema, dataTransferResourceLimits.maxPageCovers)",
   "normalizeAvatarDataUrl(manifest.account.avatar_data)",

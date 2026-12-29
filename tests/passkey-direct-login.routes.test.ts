@@ -170,9 +170,9 @@ beforeEach(async () => {
       ) return undefined;
       return { ...row };
     }
-    if (sql.includes("FROM user_passkeys") && sql.includes("WHERE credential_id = ?")) {
+    if (sql.includes("FROM user_passkeys") && sql.includes("WHERE pk.credential_id = ?")) {
       const supplied = Buffer.from(params[0] as Buffer);
-      return passkey && supplied.equals(passkey.credential_id) ? { ...passkey } : undefined;
+      return passkey && supplied.equals(passkey.credential_id) ? { ...passkey, auth_version: user.auth_version } : undefined;
     }
     if (sql.includes("SELECT * FROM users WHERE id = ? FOR UPDATE")) {
       return String(params[0]) === user.id ? { ...user } : undefined;
@@ -255,6 +255,24 @@ describe("direct discoverable-passkey login", () => {
     expect(user.failed_login_attempts).toBe(0);
     await attempt().expect(401);
     await loginAccountRateLimit.resetKey(`account:${createHash("sha256").update(String(user.username).trim().toLowerCase()).digest("hex")}`);
+  });
+
+  it("refuses to issue a session if the policy version changes before the user lock", async () => {
+    const { agent, response: options } = await issueOptions();
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[]) => {
+      if (sql.includes("SELECT * FROM users WHERE id = ? FOR UPDATE")) {
+        user.auth_version = Number(user.auth_version) + 1;
+      }
+      return query(sql, params);
+    });
+    const response = await agent.post("/api/auth/passkey/verify").set("Origin", origin).send({
+      challengeToken: options.body.challengeToken,
+      response: buildAssertion(options.body.options.challenge)
+    }).expect(401);
+    expect(response.body.error.code).toBe("PASSKEY_LOGIN_FAILED");
+    expect(passkey!.counter).toBe(0);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("INTO user_auth_sessions"))).toBe(false);
   });
 
   const algorithms = [

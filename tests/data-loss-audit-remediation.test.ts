@@ -495,7 +495,7 @@ describe("Data-loss audit remediation", () => {
     expect(quarantineSrc).toMatch(/SELECT COUNT\(\*\) AS history_entries[\s\S]*?FROM page_yjs_updates[\s\S]*?FOR UPDATE/);
     expect(pageRoutesSrc).toContain("quarantineCollaborationHistoryForOwner(client,");
     expect(pageRoutesSrc).toContain("withRawCoverUrlForHistory(client,");
-    expect(historySrc).toContain("await checkPageStorageGrowth(client, input.pageId, input.source === \"COLLABORATION\")");
+    expect(historySrc).toContain("await checkPageStorageGrowth(client, input.pageId, input.source === \"COLLABORATION\", input.tagCountDelta)");
     expect(appSrc).toContain("if (!deletionSucceeded) row.dataset.deleting = \"false\";");
     expect(appSrc).toContain("setMergeBlockLocked(row, textarea, true);");
     expect(appSrc).toContain("focus.isToggleBody ? getToggleMarkdownFromRow(row, merged) : merged");

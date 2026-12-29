@@ -1,4 +1,4 @@
-import mariadb, { type Pool, type PoolConnection, type RowsWithMeta, type UpsertResult } from "mariadb";
+import mariadb, { type Connection, type Pool, type PoolConnection, type RowsWithMeta, type UpsertResult } from "mariadb";
 import { env } from "../config/env.js";
 import { databaseOptionsWithSchema, parseDatabaseUrl } from "./database-url.js";
 import { assertMariaDbCrashDurabilityVariables, type MariaDbVariableRow } from "./database-durability.js";
@@ -68,7 +68,7 @@ export function createDedicatedDbConnection() {
   });
 }
 
-export function createClient(target: Pool | PoolConnection): DbClient {
+export function createClient(target: Pool | Connection): DbClient {
   async function runQuery<T extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
     params: readonly DbValue[] = []

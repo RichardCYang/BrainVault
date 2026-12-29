@@ -58,11 +58,11 @@ The development command starts BrainVault on `http://localhost:4000` by default 
 
 ### Dependency checks at startup
 
-Every `npm run dev` and `npm start` validates the registry URLs in the lockfile and runs `npm audit` at all severity levels, including development dependencies. When fixes are available, BrainVault runs `npm audit fix` within the declared version ranges and audits again. This can change `node_modules` and `package-lock.json`.
+`npm run dev` and `npm start` validate registry URLs in the local lockfile. Startup works offline and never installs or updates packages.
 
-If npm reports no fix for every remaining finding, BrainVault logs the affected package names and starts. Registry, audit, or update failures stop startup. If a fix requires a version outside the declared range, review `npm audit` and update manually.
+Run `npm ci` and `npm run audit:dependencies` in CI before release. Review dependency and lockfile changes, rebuild and deploy the tested artifact. After the listener opens, a read-only `npm audit` checks all severities, including development dependencies.
 
-The running server checks every six hours. **Account settings → Security** shows affected package counts, fix availability, and the last successful check time. The open settings dialog refreshes once a minute. Failed checks keep the previous result and retry after 15 minutes. Automatic updates run only at startup.
+The running server checks every six hours. **Account settings → Security** shows affected package counts, fix availability, and the last successful check time. The open settings dialog refreshes once a minute. Failed checks keep the previous result and retry after 15 minutes.
 
 At startup and every six hours, BrainVault checks the [Node.js security advisories](https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json) for the running version and OS. When a [published stable release](https://nodejs.org/dist/index.json) on the same major line contains a fix, **Account settings → Security** shows the recommended version. The operator must update Node.js and restart BrainVault. Both feeds require outbound HTTPS. A failed check retries after 15 minutes while the server keeps running.
 
@@ -106,6 +106,8 @@ Remember keys only in a private browser profile. Making an encrypted copy of act
 Older collections without a signing key remain available for reading and backup. Choose **Create editable copy** and set a new passphrase to continue editing. New collections retain one previous save and can be restored for 30 days after deletion. Locking or closing the editor revokes write access to that collection in other tabs and devices. Download an encrypted backup of any unsaved edits before reopening.
 
 Each account can hold 32 new collections including recoverable deletions. Older originals are kept separately. Each collection supports up to 256 text notes and 512 KiB. Workspace ZIP files and snapshots exclude encrypted collections. Keep a separate encrypted backup and its collection passphrase for restoration.
+
+New encrypted backups use format v2. AES-GCM authenticates the document, revision and password slot together. Passkey identifiers and server write keys are excluded. This version reads v1 backups. Older clients need an update to read v2.
 
 ## Storage
 

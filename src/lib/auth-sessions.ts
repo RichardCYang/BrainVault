@@ -127,6 +127,8 @@ export async function ensureAuthSessionForRequest(
   const ipAddress = getClientIpAddress(req);
   const parsed = parseUserAgent(req.header("user-agent"));
 
+  // Recheck the current account in the same read as the session. Country
+  // resolution may have yielded since the middleware first loaded the user.
   const findActiveSession = () => client.queryOne<{ id: string; needs_touch?: unknown }>(
     `SELECT id,
             (last_seen_at < DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 5 MINUTE)) AS needs_touch
@@ -135,7 +137,13 @@ export async function ensureAuthSessionForRequest(
        AND user_id = ?
        AND auth_version = ?
        AND revoked_at IS NULL
-       AND expires_at > CURRENT_TIMESTAMP(3)`,
+       AND expires_at > CURRENT_TIMESTAMP(3)
+       AND EXISTS (
+         SELECT 1 FROM users u
+         WHERE u.id = user_auth_sessions.user_id
+           AND u.auth_version = user_auth_sessions.auth_version
+           AND u.registration_approved = 1
+       )`,
     [sessionId, payload.sub, payload.authVersion]
   );
 

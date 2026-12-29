@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
-import { BoundedRateLimitStore } from "../lib/bounded-rate-limit-store.js";
+import { checkpointedRateLimitStore } from "../lib/rate-limit-checkpoints.js";
 import {
   AttachmentUploadAdmissionGate,
   AttachmentUploadAdmissionLease
@@ -11,7 +11,7 @@ import { limitUploadIdleTime } from "../lib/stream-idle-timeout.js";
 import { requireUser } from "../utils/schemas.js";
 
 export const recoveryCandidateUploadRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("recoveryCandidateUpload"),
   windowMs: 60_000,
   limit: 10,
   standardHeaders: "draft-8",

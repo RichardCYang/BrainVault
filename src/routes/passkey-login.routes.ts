@@ -311,11 +311,11 @@ async function consumePasskeyLoginChallenge(challengeToken: string, binding: str
 }
 
 async function findPasskeyByCredentialId(credentialId: Buffer, client: DbClient = db) {
-  return client.queryOne<PasskeyRow>(
-    `SELECT id, user_id, credential_id, webauthn_user_id, public_key, counter, transports,
-            device_type, backed_up
-     FROM user_passkeys
-     WHERE credential_id = ?`,
+  return client.queryOne<PasskeyRow & { auth_version: number }>(
+    `SELECT pk.id, pk.user_id, pk.credential_id, pk.webauthn_user_id, pk.public_key, pk.counter,
+            pk.transports, pk.device_type, pk.backed_up, u.auth_version
+     FROM user_passkeys pk INNER JOIN users u ON u.id = pk.user_id
+     WHERE pk.credential_id = ?`,
     [credentialId]
   );
 }
@@ -424,6 +424,9 @@ passkeyLoginRouter.post(
           [passkey.user_id]
         );
         if (!user || Number(user.registration_approved ?? 1) !== 1) throw loginFailure();
+        // Country policy changes advance auth_version under this same user lock.
+        // Keep the network lookup outside the transaction and reject a stale decision.
+        if (Number(user.auth_version) !== Number(passkey.auth_version)) throw loginFailure();
 
         const currentPasskey = assertStablePasskey(
           await client.queryOne<PasskeyRow>(

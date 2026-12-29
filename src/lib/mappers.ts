@@ -5,16 +5,7 @@ import { isCurrentAiChatHtmlCache } from "./ai-chat-cache.js";
 import { validateStoredBlockMetadata } from "./structured-metadata-integrity.js";
 import { boundedPublicProfileImage } from "./public-profile-summary.js";
 import { mapPageBlocks, addPageBlockUsage, emptyPageResourceUsage, assertPageResponseBudget } from "./page-resource-limits.js";
-
-const storedCustomPageCoverSentinel = "custom-image:stored";
-
-function toPublicPageCoverUrl(pageId: string, value: string | null, pageVersion: number) {
-  if (!value) return null;
-  const isCustom = value === storedCustomPageCoverSentinel || value.startsWith("data:image/");
-  if (!isCustom) return value;
-  const version = Number.isSafeInteger(pageVersion) && pageVersion > 0 ? pageVersion : 1;
-  return `/api/pages/${encodeURIComponent(pageId)}/cover?v=${version}`;
-}
+import { toPublicPageCoverUrl } from "./page-cover.js";
 
 export function toPublicUser(
   row: Pick<
@@ -63,8 +54,8 @@ export function toPublicUser(
 export function toPublicUserFanout(row: Parameters<typeof toPublicUser>[0]) {
   return {
     ...toPublicUser(row),
-    avatarData: boundedPublicProfileImage(row.avatar_data),
-    defaultCollectionIcon: boundedPublicProfileImage(row.default_collection_icon)
+    avatarData: boundedPublicProfileImage(row.avatar_data, "avatar"),
+    defaultCollectionIcon: boundedPublicProfileImage(row.default_collection_icon, "icon")
   };
 }
 

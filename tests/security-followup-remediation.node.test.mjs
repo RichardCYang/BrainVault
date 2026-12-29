@@ -91,9 +91,11 @@ test("access log tokens remove note search terms and referrer query data", () =>
 });
 
 test("collaboration identity payloads have a strict avatar budget", () => {
-  const atLimit = "a".repeat(maxCollaborationAvatarDataUrlBytes);
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlR0y8AAAAASUVORK5CYII=";
+  const atLimit = png.padEnd(maxCollaborationAvatarDataUrlBytes);
   const overLimit = `${atLimit}a`;
-  assert.equal(getCollaborationAvatarData(atLimit), atLimit);
+  assert.equal(getCollaborationAvatarData(atLimit), png);
+  assert.equal(getCollaborationAvatarData("data:image/png;base64,YWJj"), null);
   assert.equal(getCollaborationAvatarData(overLimit), null);
   assert.equal(getCollaborationAvatarData(null), null);
 });

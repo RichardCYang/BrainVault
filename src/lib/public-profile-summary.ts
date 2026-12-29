@@ -1,9 +1,18 @@
+import { normalizeAvatarDataUrl } from "./profile.js";
+import { iconMutationValueSchema, normalizeIconValue } from "./icon-value.js";
+
 export const maxPublicProfileImageBytes = 16 * 1024;
 
-export function boundedPublicProfileImage(value: string | null | undefined) {
-  return typeof value === "string" && Buffer.byteLength(value, "utf8") <= maxPublicProfileImageBytes
-    ? value
-    : null;
+export function boundedPublicProfileImage(value: string | null | undefined, kind: "avatar" | "icon") {
+  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > maxPublicProfileImageBytes) return null;
+  try {
+    if (kind === "avatar") return normalizeAvatarDataUrl(value);
+    const parsed = iconMutationValueSchema.safeParse(value);
+    return parsed.success ? normalizeIconValue(parsed.data) : null;
+  } catch {
+    // A malformed legacy profile must not break the whole comment or share list.
+    return null;
+  }
 }
 
 // Bound binary profile fields in SQL as well as in the DTO: limiting only the

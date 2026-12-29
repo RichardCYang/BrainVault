@@ -98,7 +98,9 @@ async function lockCollectionSharingMutationUsers(client: DbClient, userIds: str
     `SELECT id FROM users WHERE id IN (${uniqueIds.map(() => "?").join(", ")}) ORDER BY id ASC FOR UPDATE`,
     uniqueIds
   );
-  if (rows.length !== uniqueIds.length) throw notFound("User");
+  // SQL may match alternate case. Recovery grants and live sockets use exact IDs.
+  const lockedIds = new Set(rows.map((row) => row.id));
+  if (uniqueIds.some((id) => !lockedIds.has(id))) throw notFound("User");
 }
 
 async function getCollectionShareRows(collectionId: string, client: DbClient = db) {

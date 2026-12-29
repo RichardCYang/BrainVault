@@ -31,10 +31,23 @@ test("a password and the enrolled passkey independently unlock the same cipherte
   await assert.rejects(unlockCollectionKey(record, null, { ...passkey, credentialId: "d3Jvbmc" }));
   await assert.rejects(unlockCollectionKey(record, null, { ...passkey, output: new Uint8Array(32) }));
 
-  const backupText = exportCollectionBackup({ ...record, grant: "live-session-grant" });
+  const backupText = await exportCollectionBackup(key, { ...record, grant: "live-session-grant" }, plaintext);
+  assert.equal(backupText.includes(keySlots.signing.wrapped.ciphertext), false);
   assert.equal(backupText.includes("live-session-grant"), false);
   assert.equal(backupText.includes(passkey.credentialId), false);
   const restored = parseCollectionBackup(backupText);
+  assert.equal(restored.backupVersion, 2);
+  await assert.rejects(openCollectionDocument(key, { ...restored, backupVersion: 1 }));
+  await assert.rejects(openCollectionDocument(key, { ...restored, revision: 2 }));
+  const altered = parseCollectionBackup(backupText);
+  altered.keySlots.password.salt = newPasskeySalt();
+  await assert.rejects(openCollectionDocument(key, altered));
+  const legacy = parseCollectionBackup(JSON.stringify({
+    format: "brainvault-encrypted-collection", version: 1, id, revision: 1,
+    keySlots: { version: 1, password: keySlots.password, passkey: null }, document: record.document
+  }));
+  assert.equal(legacy.backupVersion, 1);
+  assert.deepEqual(await openCollectionDocument(await unlockCollectionKey(legacy, passphrase), legacy), plaintext);
   assert.deepEqual(await openCollectionDocument(await unlockCollectionKey(restored, passphrase), restored), plaintext);
 });
 

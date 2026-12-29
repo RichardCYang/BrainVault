@@ -143,6 +143,7 @@ beforeEach(async () => {
     preferred_language: "ko",
     default_collection_icon: "🧠",
     theme: "dark",
+    default_page_mode: "read",
     attachment_generation: 1,
     password_hash: "unchanged-password-hash",
     created_at: "2026-07-17 00:00:00.000000",
@@ -315,6 +316,9 @@ beforeEach(async () => {
         .sort((left, right) => left.sort_order - right.sort_order || left.page_id.localeCompare(right.page_id));
     }
     if (sql.includes("SELECT DISTINCT t.id")) return [...store.tags.values()].map((tag) => ({ ...tag }));
+    if (sql.includes("SELECT pt.page_id, pt.tag_id, t.owner_id, t.name")) {
+      return store.pageTags.map((link) => ({ ...link, name: store.tags.get(link.tag_id)?.name, owner_id: userId }));
+    }
     if (sql.includes("SELECT pt.page_id")) return store.pageTags.map((relation) => ({ ...relation }));
     if (sql.startsWith("SELECT id, owner_id FROM pages WHERE id IN")) {
       return params.flatMap((id) => {
@@ -365,9 +369,14 @@ beforeEach(async () => {
       for (const orderedPageId of store.navigationPageOrder.keys()) {
         if (pageIds.has(orderedPageId)) store.navigationPageOrder.delete(orderedPageId);
       }
+    } else if (sql.startsWith("DELETE FROM tags WHERE owner_id = ?")) {
+      for (const [id, tag] of store.tags) {
+        if ((tag.owner_id ?? userId) === params[0] && !store.pageTags.some((link) => link.tag_id === id)) store.tags.delete(id);
+      }
     } else if (sql.startsWith("UPDATE users")) {
       [store.user.name, store.user.avatar_data, store.user.preferred_language, store.user.default_collection_icon] = params;
       if (params[4] !== null && params[4] !== undefined) store.user.theme = params[4];
+      if (params[5] != null) store.user.default_page_mode = params[5];
     } else if (sql.includes("INSERT INTO pages")) {
       const [id, title, icon, coverUrl, coverPositionX, coverPositionY, archived, collection, ownerId, parentPageId, editVersion, contentVersion, createdAt, updatedAt] = params;
       store.pages.set(String(id), { id, title, icon, cover_url: coverUrl, cover_position_x: coverPositionX, cover_position_y: coverPositionY, is_archived: archived, is_collection: collection, owner_id: ownerId, parent_page_id: parentPageId, edit_version: editVersion, content_version: contentVersion, created_at: createdAt, updated_at: updatedAt });
@@ -1184,6 +1193,33 @@ describe("Complete data transfer routes", () => {
     expect(store.disconnectPageCollaborators).not.toHaveBeenCalled();
     expect(store.restoreEvents).not.toContain("delete-pages");
     await expect(readFile(getAttachmentFilePath(userId, blockId))).resolves.toEqual(originalBytes);
+  });
+
+  it.each(["default mode", "tag name", "page link"])("detects a concurrent %s change without a page version bump", async (field) => {
+    const backup = await request(createApp()).get("/api/data/export")
+      .set("Authorization", `Bearer ${token}`).buffer(true).parse(binaryParser).expect(200);
+    store.transactionHooks = [() => undefined, () => {
+      if (field === "default mode") store.user.default_page_mode = "write";
+      if (field === "tag name") store.tags.get(tagId)!.name = "edited";
+      if (field === "page link") store.pageTags = [];
+    }];
+    const response = await request(createApp()).post("/api/data/import")
+      .set("X-Restore-Operation-Id", "restore_test").set("Authorization", `Bearer ${token}`)
+      .attach("backup", backup.body as Buffer, "backup.zip").expect(409);
+    expect(response.body.error.code).toBe("DATA_RESTORE_CONFLICT");
+    expect(store.restoreEvents).not.toContain("delete-pages");
+  });
+
+  it("replaces the owner's unlinked tags without deleting another workspace's rows", async () => {
+    const backup = await request(createApp()).get("/api/data/export")
+      .set("Authorization", `Bearer ${token}`).buffer(true).parse(binaryParser).expect(200);
+    store.tags.set("tag_unused", { owner_id: userId, name: "unused" });
+    store.tags.set("tag_others", { owner_id: "usr_other", name: "another workspace" });
+    await request(createApp()).post("/api/data/import")
+      .set("X-Restore-Operation-Id", "restore_test").set("Authorization", `Bearer ${token}`)
+      .attach("backup", backup.body as Buffer, "backup.zip").expect(200);
+    expect([...store.tags.values()].map((tag) => tag.name).sort()).toEqual(["another workspace", "backup"]);
+    expect(store.tags.get(store.pageTags[0].tag_id)?.name).toBe("backup");
   });
 
   it("aborts without replacing data when the workspace changes during restore validation", async () => {

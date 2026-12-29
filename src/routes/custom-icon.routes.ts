@@ -15,7 +15,11 @@ import { assertCurrentAuthSessionBoundary } from "../lib/auth-sessions.js";
 import { ApiError } from "../lib/http.js";
 import { iconValueSchema, maxCustomIconBytes } from "../lib/icon-value.js";
 import { requireAuth, requireRequestAuthScope } from "../middleware/auth.js";
-import { customIconUploadRateLimit } from "../middleware/attachment-rate-limit.js";
+import {
+  attachmentUploadConcurrencyLimit,
+  beginAttachmentUploadProcessing,
+  customIconUploadRateLimit
+} from "../middleware/attachment-rate-limit.js";
 import { validate } from "../middleware/validate.js";
 import { requireUser, routeIdSchema } from "../utils/schemas.js";
 
@@ -85,8 +89,10 @@ customIconRouter.get("/", async (req, res, next) => {
   }
 });
 
-customIconRouter.post("/", customIconUploadRateLimit, parseCustomIconUpload, async (req, res, next) => {
+customIconRouter.post("/", customIconUploadRateLimit, attachmentUploadConcurrencyLimit, parseCustomIconUpload, async (req, res, next) => {
+  let release: (() => void) | undefined;
   try {
+    release = beginAttachmentUploadProcessing(res);
     const user = requireUser(req.user);
     const authScope = requireRequestAuthScope(req);
     if (!req.file?.buffer?.length) {
@@ -98,6 +104,8 @@ customIconRouter.post("/", customIconUploadRateLimit, parseCustomIconUpload, asy
     res.status(201).json({ icon });
   } catch (error) {
     next(error);
+  } finally {
+    release?.();
   }
 });
 

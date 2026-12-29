@@ -159,19 +159,30 @@ function validateCollectionDocument(value) {
   return { title: value.title, notes };
 }
 
-export async function sealCollectionDocument(key, id, revision, document) {
+export function sealCollectionDocument(key, id, revision, document) {
+  return sealValidatedDocument(key, id, `document:${revision}`, document);
+}
+
+async function sealValidatedDocument(key, id, purpose, document) {
   const bytes = encoder.encode(JSON.stringify(document));
   try {
     if (bytes.byteLength > encryptedCollectionMaxBytes) throw new RangeError("Collection exceeds the encrypted size limit");
     validateCollectionDocument(document);
-    return await seal(key, bytes, id, `document:${revision}`);
+    return await seal(key, bytes, id, purpose);
   } finally {
     bytes.fill(0);
   }
 }
 
-export async function openCollectionDocument(key, { id, revision, document }) {
-  const bytes = new Uint8Array(await open(key, document, id, `document:${revision}`, 17, encryptedCollectionMaxBytes + 16));
+// Portable backups authenticate the password slot and revision as AES-GCM
+// additional data. The server write key and hardware identifiers stay out.
+function backupPurpose(revision, password) {
+  return [backupFormat, 2, revision, password.salt, password.wrapped.iv, password.wrapped.ciphertext];
+}
+
+export async function openCollectionDocument(key, { id, revision, document, backupVersion, keySlots }) {
+  const purpose = backupVersion === 2 ? backupPurpose(revision, keySlots.password) : `document:${revision}`;
+  const bytes = new Uint8Array(await open(key, document, id, purpose, 17, encryptedCollectionMaxBytes + 16));
   try {
     return validateCollectionDocument(JSON.parse(decoder.decode(bytes)));
   } finally {
@@ -179,25 +190,31 @@ export async function openCollectionDocument(key, { id, revision, document }) {
   }
 }
 
-export function exportCollectionBackup({ id, revision, keySlots, document }) {
-  // Account session grants and hardware passkey identifiers are never part of a portable encrypted backup.
+function portablePasswordSlot(slot) {
+  decodeBase64Url(slot?.salt, 32);
+  decodeBase64Url(slot?.wrapped?.iv, 12);
+  decodeBase64Url(slot?.wrapped?.ciphertext, 48);
+  return { salt: slot.salt, wrapped: { iv: slot.wrapped.iv, ciphertext: slot.wrapped.ciphertext } };
+}
+
+export async function exportCollectionBackup(key, { id, revision, keySlots }, model) {
+  const password = portablePasswordSlot(keySlots.password);
+  const document = await sealValidatedDocument(key, id, backupPurpose(revision, password), model);
   return JSON.stringify({
-    format: backupFormat,
-    version: 1,
-    id,
-    revision,
-    keySlots: { version: 1, password: keySlots.password, passkey: null },
+    format: backupFormat, version: 2, id, revision,
+    keySlots: { version: 1, password, passkey: null },
     document
   });
 }
 
 export function parseCollectionBackup(text) {
   const value = JSON.parse(text);
-  if (value?.format !== backupFormat || value.version !== 1 || !uuidPattern.test(value.id)
+  if (value?.format !== backupFormat || ![1, 2].includes(value.version) || !uuidPattern.test(value.id)
     || !Number.isInteger(value.revision) || value.revision < 1 || value.revision > 0xffffffff
-    || value.keySlots?.version !== 1 || !value.keySlots.password?.wrapped || !value.document) {
+    || value.keySlots?.version !== 1 || !value.document) {
     throw new Error("Invalid encrypted collection backup");
   }
-  const { id, revision, keySlots, document } = value;
-  return { id, revision, keySlots: { version: 1, password: keySlots.password }, document };
+  const { id, revision, keySlots, document, version: backupVersion } = value;
+  const password = portablePasswordSlot(keySlots.password);
+  return { id, revision, keySlots: { version: 1, password }, document, backupVersion };
 }

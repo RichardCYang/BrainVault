@@ -125,7 +125,7 @@ describe("encrypted collection authorization", () => {
   });
 
   it("reads legacy slots without enrolling a writer and keeps portable backups independent of the signing key", async () => {
-    const backup = parseCollectionBackup(exportCollectionBackup(record));
+    const backup = parseCollectionBackup(await exportCollectionBackup(key, record, model));
     expect(backup.keySlots.signing).toBeUndefined();
     fixture.row.key_slots = JSON.stringify({ ...backup.keySlots, passkey: null });
     const legacy = await open();

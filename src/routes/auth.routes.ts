@@ -1002,7 +1002,10 @@ authRouter.get("/country-login-policy", requireAuth, async (req, res, next) => {
     if (!row) throw new ApiError(404, "NOT_FOUND", "User not found");
 
     const policy = await getCountryLoginPolicy(currentUser.id, row.country_login_mode);
-    const location = await resolveCountryLoginLocation(getClientIpAddress(req));
+    const ipAddress = getClientIpAddress(req);
+    const location = policy.mode === "OFF"
+      ? { ipAddress, countryCode: null }
+      : await resolveCountryLoginLocation(ipAddress);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
       mode: policy.mode,

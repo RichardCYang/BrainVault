@@ -811,6 +811,7 @@ export async function recordPageVersion(
   client: DbClient,
   input: {
     pageId: string;
+    tagCountDelta?: number;
     actors: PageVersionActor[];
     source: string;
     changes: PageVersionChange[];
@@ -838,7 +839,7 @@ export async function recordPageVersion(
   }
   const coalesced = await coalescePageVersion(client, input, page, currentRevision);
   if (coalesced) {
-    await checkPageStorageGrowth(client, input.pageId, input.source === "COLLABORATION");
+    await checkPageStorageGrowth(client, input.pageId, input.source === "COLLABORATION", input.tagCountDelta);
     return coalesced;
   }
   const revision = currentRevision + 1;
@@ -870,7 +871,7 @@ export async function recordPageVersion(
   );
 
   await prunePageVersionHistory(client, input.pageId, revision);
-  await checkPageStorageGrowth(client, input.pageId, input.source === "COLLABORATION");
+  await checkPageStorageGrowth(client, input.pageId, input.source === "COLLABORATION", input.tagCountDelta);
 
   return { id: Number(result.insertId), revision };
 }

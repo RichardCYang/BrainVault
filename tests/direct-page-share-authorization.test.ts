@@ -329,6 +329,19 @@ describe("IDOR-2026-001 direct page-share authorization", () => {
     expect(database.execute.mock.calls.some(([sql]) => sql.includes("collection_shares"))).toBe(false);
   });
 
+  it.each(["patch", "delete"] as const)("requires the stored user ID spelling before collection share %s", async (method) => {
+    const query = database.query.getMockImplementation()!;
+    database.query.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("FROM users WHERE id IN")) return [{ id: owner.id }, { id: editor.id }];
+      return query(sql, params);
+    });
+    const url = `/api/collections/${collection.id}/shares/${editor.id.toUpperCase()}`;
+    await request(createApp())[method](url).set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN)
+      .send({ expectedGeneration: collectionGeneration, ...(method === "patch" && { permission: "WRITE" }) }).expect(404);
+    expect(database.query.mock.calls.some(([sql]) => sql.includes("FROM users WHERE id IN"))).toBe(true);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("collection_shares"))).toBe(false);
+  });
+
   it.each([writer, reader])("allows $username to leave their own collection grant", async (actor) => {
     const app = createApp();
     const leave = (generation: string) => request(app).delete(`/api/collections/${collection.id}/shares/${actor.id}`)

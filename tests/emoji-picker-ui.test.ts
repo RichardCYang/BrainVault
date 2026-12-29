@@ -114,7 +114,7 @@ describe("page and collection emoji picker", () => {
     expect(customIconFilesMigration).toContain("file_path VARCHAR(512) NOT NULL");
     expect(customIconStorage).toContain('path.resolve(process.cwd(), "upload", "icons")');
     expect(customIconStorage).toContain("writeFile(filePath, bytes");
-    expect(customIconRoutes).toContain('customIconRouter.post("/", parseCustomIconUpload');
+    expect(customIconRoutes).toContain('customIconRouter.post("/", customIconUploadRateLimit, attachmentUploadConcurrencyLimit, parseCustomIconUpload');
     expect(customIconRoutes).toContain('customIconRouter.delete("/"');
     expect(customIconRoutes).toContain('customIconRouter.post("/restore"');
     expect(customIconRoutes).toContain('storage: multer.memoryStorage()');

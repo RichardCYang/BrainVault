@@ -3,6 +3,27 @@
 # X-Forwarded-* headers required by BrainVault. WebSocket upgrades are handled
 # by reverse_proxy without a separate location block.
 notes.example.com {
+    # Stock Caddy has no per-IP limiter in this example. Put a limiter at
+    # your ingress or enable the block below in a build with mholt/caddy-ratelimit.
+    # These keys assume Caddy directly accepts public client connections.
+    # rate_limit {
+    #     zone brainvault_api {
+    #         match {
+    #             path /api/*
+    #         }
+    #         key {remote_host}
+    #         events 100
+    #         window 10s
+    #     }
+    #     zone brainvault_auth {
+    #         match {
+    #             path /api/auth/* /api/mfa/*
+    #         }
+    #         key {remote_host}
+    #         events 20
+    #         window 10s
+    #     }
+    # }
     encode zstd gzip
     reverse_proxy 127.0.0.1:4000
 }

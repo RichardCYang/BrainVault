@@ -151,10 +151,15 @@ test("buildHttpsRedirectUrl safely handles malformed protocol-relative URLs with
   );
 });
 
-test("normalizeTotpBlockIpAddress canonicalizes mapped IPv4, preserves ::1, and buckets public IPv6 by /64", () => {
+test("normalizeTotpBlockIpAddress canonicalizes mapped IPv4, preserves ::1, and buckets public and local IPv6 by /64", () => {
   assert.equal(normalizeTotpBlockIpAddress("::FFFF:203.0.113.9"), "203.0.113.9");
   assert.equal(normalizeTotpBlockIpAddress("::ffff:cb00:7109"), "203.0.113.9");
   assert.equal(normalizeTotpBlockIpAddress("::1"), "::1");
+  for (const prefix of ["fc00", "fdff", "fe80", "febf"]) {
+    assert.equal(normalizeTotpBlockIpAddress(prefix + ":a::1"), prefix + ":000a:0000:0000::");
+    assert.equal(normalizeTotpBlockIpAddress(prefix + ":a::2"), prefix + ":000a:0000:0000::");
+    assert.notEqual(normalizeTotpBlockIpAddress(prefix + ":b::1"), prefix + ":000a:0000:0000::");
+  }
   assert.equal(normalizeTotpBlockIpAddress("2001:db8:abcd:1234::1"), "2001:0db8:abcd:1234::");
   assert.equal(
     normalizeTotpBlockIpAddress("2001:db8:abcd:1234:ffff:eeee:dddd:cccc"),

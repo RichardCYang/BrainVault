@@ -65,6 +65,35 @@ beforeEach(async () => {
 });
 
 describe("Account settings routes", () => {
+  it("does not contact the GeoIP provider just to display a disabled policy", async () => {
+    user.country_login_mode = "OFF";
+    const app = createApp();
+    app.set("trust proxy", "loopback");
+    const provider = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected lookup"));
+    try {
+      const response = await request(app).get("/api/auth/country-login-policy")
+        .set("X-Forwarded-For", "8.8.8.8").set("Authorization", `Bearer ${token}`).expect(200);
+      expect(response.body).toMatchObject({ mode: "OFF", currentIp: "8.8.8.8", currentCountryCode: null });
+      expect(provider).not.toHaveBeenCalled();
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it("rejects a revoked account version at the final session lookup, including the legacy retry", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("FROM user_auth_sessions")) {
+        user.auth_version = 2;
+        if (sql.includes("u.auth_version = user_auth_sessions.auth_version") && params[2] !== user.auth_version) return undefined;
+      }
+      return query(sql, params);
+    });
+    const response = await request(createApp()).get("/api/auth/me").set("Authorization", `Bearer ${token}`).expect(401);
+    expect(response.body.error.code).toBe("SESSION_REVOKED");
+    expect(database.queryOne.mock.calls.filter(([sql]) => sql.includes("FROM user_auth_sessions"))).toHaveLength(2);
+  });
+
   it("updates profile identity, avatar, and preferred language", async () => {
     const avatarData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlR0y8AAAAASUVORK5CYII=";
     const response = await request(createApp())

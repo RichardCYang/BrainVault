@@ -14,6 +14,7 @@ export class BoundedRateLimitStore implements Store {
   private readonly clock: () => number;
   private windowMs = 60_000;
   private lastNow = 0;
+  private changed = false;
 
   constructor(maxKeys = defaultRateLimitMaxKeys, clock: () => number = Date.now) {
     if (!Number.isSafeInteger(maxKeys) || maxKeys < 1) throw new RangeError("Invalid rate-limit key capacity");
@@ -42,6 +43,7 @@ export class BoundedRateLimitStore implements Store {
     for (const [key, counter] of this.counters) {
       if (counter.expiresAt > now) break;
       this.counters.delete(key);
+      this.changed = true;
     }
   }
 
@@ -68,6 +70,7 @@ export class BoundedRateLimitStore implements Store {
       counter = { totalHits: 0, expiresAt: now + this.windowMs };
       this.counters.set(key, counter);
     }
+    this.changed = true;
     counter.totalHits = Math.min(Number.MAX_SAFE_INTEGER, counter.totalHits + amount);
     return this.info(counter);
   }
@@ -75,12 +78,56 @@ export class BoundedRateLimitStore implements Store {
   async decrement(key: string): Promise<void> {
     this.prune(this.now());
     const counter = this.counters.get(key);
-    if (counter && counter.totalHits > 0) counter.totalHits -= 1;
+    if (counter && counter.totalHits > 0) {
+      counter.totalHits -= 1;
+      this.changed = true;
+    }
     // Retain zero-count entries until expiry: late completion callbacks must
     // not refund a newly-admitted counter for the same key within this window.
   }
 
-  async resetKey(key: string): Promise<void> { this.counters.delete(key); }
-  async resetAll(): Promise<void> { this.counters.clear(); }
+  async resetKey(key: string): Promise<void> {
+    if (this.counters.delete(key)) this.changed = true;
+  }
+  async resetAll(): Promise<void> {
+    this.counters.clear();
+    this.changed = true;
+  }
+
+  // A snapshot is taken synchronously. Edits made while the write is in
+  // flight remain dirty for the next checkpoint.
+  async checkpoint(write: (json: string) => Promise<void>) {
+    this.prune(this.now());
+    if (!this.changed) return;
+    const json = JSON.stringify([...this.counters]);
+    this.changed = false;
+    try {
+      await write(json);
+    } catch (error) {
+      this.changed = true;
+      throw error;
+    }
+  }
+
+  restore(json: string) {
+    const rows = JSON.parse(json);
+    if (!Array.isArray(rows) || rows.length > this.maxKeys || this.counters.size) {
+      throw new Error("Invalid rate-limit snapshot");
+    }
+    const now = this.now();
+    let lastExpiry = 0;
+    for (const [key, counter] of rows) {
+      if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)
+        || !Number.isSafeInteger(counter.totalHits) || counter.totalHits < 0
+        || !Number.isSafeInteger(counter.expiresAt) || counter.expiresAt < lastExpiry) {
+        throw new Error("Invalid rate-limit counter");
+      }
+      lastExpiry = counter.expiresAt;
+      // A shorter configured window must preserve the Map's expiry order.
+      const expiresAt = Math.min(now + this.windowMs, counter.expiresAt);
+      if (expiresAt > now) this.counters.set(key, { totalHits: counter.totalHits, expiresAt });
+      if (expiresAt <= now || expiresAt !== counter.expiresAt) this.changed = true;
+    }
+  }
   shutdown(): void { this.counters.clear(); }
 }

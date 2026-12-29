@@ -1,9 +1,10 @@
+import { attachmentUploadConcurrencyLimit } from "../src/middleware/attachment-rate-limit.js";
 import { createWriteStream, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import vm from "node:vm";
 import { createDeflate, deflateSync } from "node:zlib";
 import express from "express";
@@ -150,7 +151,12 @@ describe("BV-2026-1106-01 profile response amplification", () => {
     expect(summary.avatarData).toBeNull(); expect(summary.defaultCollectionIcon).toBeNull();
     const body = JSON.stringify({ comments: Array.from({ length: 500 }, (_, id) => ({ id, author: summary })) });
     expect(Buffer.byteLength(body)).toBeLessThan(200_000);
-    expect(toPublicUserFanout({ ...user, avatar_data: "a".repeat(maxPublicProfileImageBytes) }).avatarData).toHaveLength(maxPublicProfileImageBytes);
+    const valid = dataUrl("image/png", onePixel);
+    expect(toPublicUserFanout({ ...user, avatar_data: valid, default_collection_icon: "ICON:star" }))
+      .toMatchObject({ avatarData: valid, defaultCollectionIcon: "icon:star" });
+    expect(toPublicUserFanout({ ...user, avatar_data: "a".repeat(maxPublicProfileImageBytes) }).avatarData).toBeNull();
+    expect(toPublicUserFanout({ ...user, avatar_data: "data:image/png;base64,YWJj", default_collection_icon: "image:https://example.org/a.png" }))
+      .toMatchObject({ avatarData: null, defaultCollectionIcon: null });
     expect(toPublicUserFanout({ ...user, avatar_data: "가".repeat(maxPublicProfileImageBytes / 3 + 1) }).avatarData).toBeNull();
   });
 
@@ -218,6 +224,23 @@ describe("BV-2026-1106-01 profile response amplification", () => {
 });
 
 describe("BV-2026-1106-02 image decoding budgets", () => {
+  it("admits icons before multipart parsing and frees the slot on a parser error", async () => {
+    const req = Object.assign(new EventEmitter(), { user: { id: "usr_viewer" }, readableEnded: true });
+    const res = new EventEmitter();
+    const next = vi.fn();
+    attachmentUploadConcurrencyLimit(req, res, next);
+    expect(next).toHaveBeenCalledOnce();
+    const submit = () => request(app()).post("/api/custom-icons").attach("other", onePixel, "icon.png");
+    try {
+      const busy = await submit().expect(429);
+      expect(busy.body.error.code).toBe("ATTACHMENT_UPLOAD_IN_PROGRESS");
+    } finally {
+      res.emit("close");
+    }
+    await submit().expect(400);
+    await submit().expect(400);
+  });
+
   it("rejects a real 100 MP compressed PNG without allocating its decoded pixels", async () => {
     const compressor = createDeflate({ level: 9 });
     const compressed = [];

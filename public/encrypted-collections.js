@@ -576,6 +576,13 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
         try { record = parseCollectionBackup(await backupFile.text()); }
         catch { throw new Error(text("badBackup")); }
         check();
+        if (record.backupVersion === 1) {
+          const proceed = await showConfirmDialog({
+            title: text("restore"), message: text("legacyBackup"), confirmLabel: text("restore")
+          });
+          check();
+          if (!proceed) return;
+        }
         ({ document: newDocument } = await decryptRecord(record, passphrase));
       } else {
         if (passphrase !== repeated) throw new Error(text("passphrasesDiffer"));
@@ -621,11 +628,14 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     if (await canDiscard() && available()) void run(lockCollection);
   });
   find("backup").addEventListener("click", () => void run(async (_signal, check) => {
-    const { id, revision } = opened;
-    const record = unsaved()
-      ? { ...opened, document: await sealDocument(key, id, revision, model) } : opened;
+    const { id } = opened;
+    if (!model.title.trim()) throw new Error(text("titleRequired"));
+    const backup = await exportCollectionBackup(key, opened, model).catch((error) => {
+      if (error instanceof RangeError) throw new Error(text("tooLarge"));
+      throw error;
+    });
     check();
-    const url = URL.createObjectURL(new Blob([exportCollectionBackup(record)], { type: "application/json" }));
+    const url = URL.createObjectURL(new Blob([backup], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
     link.download = `brainvault-${id}.brainvault-e2ee`;

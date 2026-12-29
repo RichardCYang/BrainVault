@@ -1388,12 +1388,16 @@ async function buildPageListSummaries(
   });
 }
 
-async function replaceTags(client: DbClient, ownerId: string, pageId: string, tagNames: string[]) {
+async function replaceTags(
+  client: DbClient, ownerId: string, pageId: string, tagNames: string[], previous: readonly { id: string }[] = []
+) {
   const uniqueNames = [...new Set(tagNames.map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
   await client.execute("DELETE FROM page_tags WHERE page_id = ?", [pageId]);
 
+  let tagCountDelta = 0;
   for (const name of uniqueNames) {
-    await client.execute("INSERT IGNORE INTO tags (id, owner_id, name) VALUES (?, ?, ?)", [createId("tag"), ownerId, name]);
+    const inserted = await client.execute("INSERT IGNORE INTO tags (id, owner_id, name) VALUES (?, ?, ?)", [createId("tag"), ownerId, name]);
+    tagCountDelta += inserted.affectedRows;
     // INSERT IGNORE uses current duplicate-key checks, while an ordinary SELECT under
     // REPEATABLE READ can still be pinned to an older read view. Use a locking/current
     // read so a tag concurrently created after this transaction snapshot is not lost.
@@ -1402,6 +1406,16 @@ async function replaceTags(client: DbClient, ownerId: string, pageId: string, ta
       await client.execute("INSERT IGNORE INTO page_tags (page_id, tag_id) VALUES (?, ?)", [pageId, tag.id]);
     }
   }
+  for (let offset = 0; offset < previous.length; offset += 500) {
+    const batch = previous.slice(offset, offset + 500);
+    const deleted = await client.execute(
+      `DELETE FROM tags WHERE owner_id = ? AND id IN (${batch.map(() => "?").join(", ")})
+       AND NOT EXISTS (SELECT 1 FROM page_tags pt WHERE pt.tag_id = tags.id)`,
+      [ownerId, ...batch.map((tag) => tag.id)]
+    );
+    tagCountDelta -= deleted.affectedRows;
+  }
+  return tagCountDelta;
 }
 
 async function getBlocks(pageId: string, client: DbClient = db) {
@@ -2302,7 +2316,8 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
       }
 
       const existingPageForHistory = await withRawCoverUrlForHistory(client, existingPage);
-      const beforeTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
+      const previousTags = await getPageTags(pageId, client);
+      const beforeTags = previousTags.map((tag) => tag.name);
 
       if (updates.title !== undefined && !existingPage.is_collection) {
         if (await getEffectivePageShareCount(pageId, client, initialAccess.collectionId) > 0) {
@@ -2521,13 +2536,14 @@ pageRouter.patch("/:pageId", admitPageProjection, validate({ params: idParamSche
           );
         }
       }
-      if (tags !== undefined) await replaceTags(client, workspaceOwnerId, pageId, tags);
+      const tagCountDelta = tags === undefined ? 0 : await replaceTags(client, workspaceOwnerId, pageId, tags, previousTags);
       const updatedPage = await client.queryOne<PageRow>("SELECT * FROM pages WHERE id = ?", [pageId]);
       if (!updatedPage) throw notFound("Page");
       const afterTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
       await recordPageVersion(client, {
         pageId,
         actors: [toPageVersionActor(user)],
+        tagCountDelta,
         source: updates.isArchived === true ? "ARCHIVE" : "PAGE_UPDATE",
         changes: diffPageVersionPage(existingPageForHistory, updatedPage, beforeTags, afterTags)
       });
@@ -2972,7 +2988,8 @@ pageRouter.put("/:pageId/tags", validate({ params: idParamSchema, body: tagSchem
       const workspaceOwnerId = existingPage.owner_id;
       assertPageNotArchived(existingPage);
       const existingPageForHistory = await withRawCoverUrlForHistory(client, existingPage);
-      const beforeTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
+      const previousTags = await getPageTags(pageId, client);
+      const beforeTags = previousTags.map((tag) => tag.name);
       const updateResult = await client.execute<{ affectedRows: number }>(
         `UPDATE pages
          SET edit_version = edit_version + 1,
@@ -2988,13 +3005,14 @@ pageRouter.put("/:pageId/tags", validate({ params: idParamSchema, body: tagSchem
           "This page was changed in another session. Your local edits were not overwritten."
         );
       }
-      await replaceTags(client, workspaceOwnerId, pageId, tags);
+      const tagCountDelta = await replaceTags(client, workspaceOwnerId, pageId, tags, previousTags);
       const updatedPage = await client.queryOne<PageRow>("SELECT * FROM pages WHERE id = ?", [pageId]);
       if (!updatedPage) throw notFound("Page");
       const afterTags = (await getPageTags(pageId, client)).map((tag) => tag.name);
       await recordPageVersion(client, {
         pageId,
         actors: [toPageVersionActor(user)],
+        tagCountDelta,
         source: "TAGS",
         changes: diffPageVersionPage(existingPageForHistory, updatedPage, beforeTags, afterTags)
       });

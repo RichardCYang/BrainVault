@@ -144,6 +144,8 @@ Every proxy must do three things: serve TLS for your domain, forward `X-Forwarde
 
 #### Caddy
 
+The default example forwards requests without an independent rate limit. For public ingress, enable limits at the edge or use a reviewed Caddy build with [mholt/caddy-ratelimit](https://github.com/mholt/caddy-ratelimit). The commented block in the example applies separate API and authentication limits. Use it only when Caddy sees the client address directly. Validate the selected configuration with `caddy validate --adapter caddyfile --config Caddyfile`.
+
 Copy [Caddyfile.example](Caddyfile.example), change the domain and backend address, and reload Caddy. `reverse_proxy` forwards the original protocol and handles WebSocket upgrades automatically.
 
 #### NGINX
@@ -207,13 +209,21 @@ Finally, open the same shared page in two browser windows to confirm that live c
 
 ### Public ingress request limits
 
-- **Run one instance only.** Application rate-limit counters live in process memory and reset on restart. Before listening, BrainVault takes a lease on its MariaDB database and refuses to start a second active process for the same database. Horizontal scaling is not supported. A proxy limiter does not change this, because upload/import admission and collaboration coordination would also need shared backends.
+- **Run one instance only.** Authentication, MFA, upload and import counters use bounded in-memory stores. Apply migrations 099 and 100 before starting this release. With a stable JWT secret, the server reloads unexpired counters from MariaDB. It saves changed counters every five seconds and on orderly shutdown. A crash or database write failure can lose updates since the last successful save. Other in-memory counters and concurrency slots start fresh. Before listening, BrainVault takes a lease on its MariaDB database and refuses to start a second active process for the same database. Horizontal scaling is not supported. A proxy limiter does not change this, because upload/import admission and collaboration coordination would also need shared backends.
 - **Login lockouts are separate.** They are stored in the database and are not affected by these counters.
 - **Proxy limits survive app restarts.** The NGINX example limits requests per IP for `/api/`, with stricter limits for `/api/auth/` and `/api/mfa/`, and returns HTTP 429. Static assets and `/health` are excluded. Its shared-memory zones cover all workers on one NGINX ingress.
 - **Tune the rates.** Allow for autosave, collaboration reconnects, and many users behind one shared NAT. See the [NGINX `limit_req` documentation](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).
 - **Keep every backend private** so all public traffic passes through the limiter.
 - **Never key a limit on an untrusted forwarding header.** If another trusted proxy sits in front of NGINX, configure real client IP handling there.
 - **Know the example's limits.** Multiple ingress hosts need a shared edge limiter or shared store. The example has no Redis integration and no global per-account quota, and it limits WebSocket handshakes, not frames.
+
+### Internal documentation and GeoIP
+
+Production disables `/docs` even when `SERVE_INTERNAL_DOCS=true`. In development and test, enabling it grants every authenticated account access to the entire docs directory.
+
+An enabled country policy can send public client IPs to `GEOIP_PROVIDER_URL` on policy setup, sign-in and authenticated requests. Successful results are cached. With the policy off, opening its settings does not trigger a lookup. Login-history enrichment is separate and off by default. Enabling `LOGIN_HISTORY_GEOIP_ENABLED` can send historical IPs in batches.
+
+The default provider is the external service `https://api.country.is`. Disclose the provider and transfers to users. To keep queries internal, pin the URL to an approved Country.is-compatible HTTPS service in the deployment configuration and restrict GeoIP egress to that host. Check availability before enabling a country policy. If the country cannot be resolved and there is no usable cached result or local exemption, the policy denies access.
 
 ### Keep credentials out of proxy logs
 

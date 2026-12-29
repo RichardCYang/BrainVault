@@ -30,7 +30,7 @@ export function toPublicPageCoverUrl(
   pageVersion: number
 ) {
   if (!value) return null;
-  if (!isCustomPageCoverValue(value)) return value;
+  if (!isCustomPageCoverValue(value)) return defaultPageCoverPathSet.has(value) ? value : null;
   const version = Number.isSafeInteger(pageVersion) && pageVersion > 0 ? pageVersion : 1;
   return `/api/pages/${encodeURIComponent(pageId)}/cover?v=${version}`;
 }
@@ -82,7 +82,7 @@ export function inspectCustomCoverDataUrl(value: string) {
   return inspectCustomCoverBytes(mimeType, bytes);
 }
 
-export function normalizePageCoverUrl(value: string) {
+function normalizeStoredPageCoverUrl(value: string) {
   const normalized = value.trim();
   if (!normalized || normalized.length > maxPageCoverUrlLength) {
     throw new Error("Cover image URL is invalid");
@@ -108,13 +108,14 @@ export function normalizePageCoverUrl(value: string) {
   return normalized;
 }
 
-export const pageCoverUrlSchema = z
+// Preserve old URLs in portable archives without making browsers load them.
+export const backupPageCoverUrlSchema = z
   .string()
   .trim()
   .max(maxPageCoverUrlLength)
   .transform((value, context) => {
     try {
-      return normalizePageCoverUrl(value);
+      return normalizeStoredPageCoverUrl(value);
     } catch (error) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -123,6 +124,15 @@ export const pageCoverUrlSchema = z
       return z.NEVER;
     }
   });
+
+export const pageCoverUrlSchema = backupPageCoverUrlSchema.refine(
+  (value) => defaultPageCoverPathSet.has(value) || isCustomPageCoverValue(value),
+  "Choose a default cover or upload a PNG, JPEG, or WebP image"
+);
+
+export function normalizePageCoverUrl(value: string) {
+  return pageCoverUrlSchema.parse(value);
+}
 
 export const pageCoverPositionSchema = z.number().int().min(0).max(100);
 

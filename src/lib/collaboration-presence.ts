@@ -1,3 +1,5 @@
+import { normalizeAvatarDataUrl } from "./profile.js";
+
 export const maxCollaborationAvatarDataUrlBytes = 64 * 1024;
 
 /**
@@ -6,7 +8,10 @@ export const maxCollaborationAvatarDataUrlBytes = 64 * 1024;
  */
 export function getCollaborationAvatarData(value: string | null | undefined) {
   if (typeof value !== "string" || !value) return null;
-  return Buffer.byteLength(value, "utf8") <= maxCollaborationAvatarDataUrlBytes
-    ? value
-    : null;
+  if (Buffer.byteLength(value, "utf8") > maxCollaborationAvatarDataUrlBytes) return null;
+  try {
+    return normalizeAvatarDataUrl(value);
+  } catch {
+    return null;
+  }
 }

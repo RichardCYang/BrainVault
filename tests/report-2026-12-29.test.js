@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { checkPageStorageGrowth } from "../src/lib/workspace-storage.js";
 import { getBlockAccess, getPageAccess, toAccessPayload } from "../src/lib/page-access.js";
 import { createValidatedYjsDocument, InvalidYjsUpdateError } from "../src/lib/yjs-validation.js";
 import { canPreviewAttachment, inspectAttachmentUpload, inspectAttachmentImage, inspectStoredAttachmentContent } from "../src/lib/attachments.js";
@@ -17,6 +18,7 @@ import { dataExportConcurrencyLimit, finishDataExportProcessing } from "../src/m
 import { abortOnIdleStream } from "../src/lib/stream-idle-timeout.js";
 import { assertBackupShardCounts, importUserDataBackup } from "../src/lib/data-transfer.js";
 import { backupShardRowLimits } from "../src/lib/data-transfer-limits.js";
+import { pageCoverUrlSchema, backupPageCoverUrlSchema, toPublicPageCoverUrl } from "../src/lib/page-cover.js";
 import { iconMutationValueSchema } from "../src/lib/icon-value.js";
 import { collaborationRouter } from "../src/routes/collaboration.routes.js";
 import { sanitizeRenderedHtml } from "../src/lib/markdown.js";
@@ -53,6 +55,34 @@ describe("collaboration and display boundaries", () => {
     expect(id.startsWith(prefix)).toBe(true);
     expect(createCollaborationBlockId(prefix)).not.toEqual(id);
     expect(() => createCollaborationBlockId("")).toThrow();
+  });
+
+  it("accepts local page covers and preserves old remote URLs only in backups", () => {
+    const local = "/img/default_cover/coverimg1.png";
+    const old = "https://example.org/cover.png";
+    expect(pageCoverUrlSchema.parse(local)).toBe(local);
+    expect(toPublicPageCoverUrl("pag_a", local, 1)).toBe(local);
+    expect(pageCoverUrlSchema.safeParse(old).success).toBe(false);
+    expect(backupPageCoverUrlSchema.parse(old)).toBe(old);
+    expect(toPublicPageCoverUrl("pag_a", old, 1)).toBeNull();
+  });
+
+  it("limits server and client span styles to hex colors, grid columns and percentage widths", () => {
+    const { document, Element, Node } = parseHTML("<html><body><div></div></body></html>");
+    vi.stubGlobal("document", document);
+    vi.stubGlobal("Element", Element);
+    vi.stubGlobal("Node", Node);
+    const target = document.querySelector("div");
+    const html = '<span style="color:#abcdef;grid-column:2 / span 3;width:35%;height:20px;position:fixed">note</span>'
+      + '<span style="color:red;width:101%;grid-column:auto">other</span><p style="width:20%">p</p>';
+    for (const input of [html, sanitizeRenderedHtml(html)]) {
+      if (input !== html) expect(input).not.toMatch(/position|height|101%|auto|red/);
+      renderServerBlockHtml(target, input);
+      const [first, second, third] = target.children;
+      expect(first.getAttribute("style")).toBe("color: #abcdef; grid-column: 2 / span 3; width: 35%");
+      expect(second.hasAttribute("style")).toBe(false);
+      expect(third.hasAttribute("style")).toBe(false);
+    }
   });
 
   it("filters page icon URLs on both sides and keeps supported accordion icons", () => {
@@ -237,4 +267,41 @@ it("rejects control characters and accepts local icons", () => {
     expect(iconMutationValueSchema.safeParse(`image:htt${character}ps://example.com/a.png`).success).toBe(false);
   }
   expect(iconMutationValueSchema.safeParse("icon:book").success).toBe(true);
+});
+
+it("charges a newly allocated tag even when the page link count stays the same", async () => {
+  function check(delta) {
+    const client = {
+      queryOne: vi.fn()
+        .mockResolvedValueOnce({ id: "owner" })
+        .mockResolvedValueOnce({ content_bytes: 1200, history_bytes: 500 })
+        .mockResolvedValueOnce({ content: Number.MAX_SAFE_INTEGER, history: 500, page_content: 1200, page_history: 500 }),
+      execute: vi.fn()
+    };
+    return checkPageStorageGrowth(client, "page", false, delta);
+  }
+  await expect(check(1)).rejects.toMatchObject({ code: "WORKSPACE_STORAGE_LIMIT" });
+  await expect(check(0)).resolves.toBeUndefined();
+  await expect(check(-1)).resolves.toBeUndefined();
+});
+
+it("honors the internal documentation opt-in only outside production", async () => {
+  try {
+    for (const [name, value] of Object.entries({
+      SERVE_INTERNAL_DOCS: "true", HTTPS_MODE: "proxy", TRUST_PROXY_ADDRESSES: "loopback",
+      PUBLIC_ORIGIN: "https://notes.example", WEBAUTHN_ORIGIN: "https://notes.example",
+      CORS_ORIGIN: "https://notes.example", WEBAUTHN_RP_ID: "notes.example",
+      JWT_SECRET: "example-jwt".repeat(4), MFA_ENCRYPTION_KEY: "example-mfa".repeat(4),
+      DATABASE_URL: "mariadb://app:fixture-only@127.0.0.1/test"
+    })) vi.stubEnv(name, value);
+    for (const mode of ["production", "development"]) {
+      vi.stubEnv("NODE_ENV", mode);
+      vi.resetModules();
+      const { env } = await import("../src/config/env.js");
+      expect(env.SERVE_INTERNAL_DOCS).toBe(mode === "development");
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });

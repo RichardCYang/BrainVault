@@ -6,16 +6,15 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
 // In offline mode npm can return an empty report without contacting the registry.
-export const auditOptions = [
+const auditOptions = [
   "--no-offline", "--package-lock",
   "--include=prod", "--include=dev", "--include=optional", "--include=peer"
 ];
 
-// Called by both startup and the running server. This function never installs packages.
+// Read-only background check. Dependency changes belong in the release process.
 export async function auditDependencies(signal) {
   const options = { cwd: root, signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 };
-  const lock = await execute(process.execPath, ["scripts/lockfile-registry.mjs"], options);
-  if (!signal) process.stdout.write(lock.stdout);
+  await execute(process.execPath, ["scripts/lockfile-registry.mjs"], options);
 
   const cli = process.env.npm_execpath || (process.platform === "win32"
     ? join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")

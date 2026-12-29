@@ -3,6 +3,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { createApp } from "./app.js";
 import { assertExplicitRuntimeEnvironment, discardDatabaseAdminUrl, env } from "./config/env.js";
 import { bootstrapDatabase } from "./lib/db-bootstrap.js";
+import { startRateLimitCheckpoints } from "./lib/rate-limit-checkpoints.js";
 import { assertDatabaseCrashDurability, closeDb } from "./lib/db.js";
 import {
   acquireApplicationInstanceLease,
@@ -86,6 +87,7 @@ async function start() {
   }, Math.min(env.ATTACHMENT_TEMP_MAX_AGE_MS, 10 * 60_000));
   dataTransferCleanupTimer.unref?.();
   await initializePermanentTotpIpEnforcement();
+  const stopRateLimitCheckpoints = await startRateLimitCheckpoints(applicationInstanceLease.checkpointClient);
 
   await pruneExpiredAuthSessions();
   let sessionPruneInFlight: Promise<unknown> | null = null;
@@ -115,9 +117,8 @@ async function start() {
   server.headersTimeout = 30_000;
   server.requestTimeout = 300_000;
   server.listen(env.PORT, env.HOST, () => {
-    dependencyMonitor.start(process.env.BRAINVAULT_INITIAL_DEPENDENCY_AUDIT);
+    dependencyMonitor.start();
     runtimeMonitor.start();
-    delete process.env.BRAINVAULT_INITIAL_DEPENDENCY_AUDIT;
     console.log(`BrainVault API listening on ${listenerUrl}`);
     if (env.HTTPS_MODE === "proxy") {
       console.log(
@@ -168,6 +169,7 @@ async function start() {
         resolve();
       });
     });
+    await stopRateLimitCheckpoints(signal === "LEASE_LOST");
     await applicationInstanceLease?.release().catch((error) => {
       console.error("Failed to release the BrainVault application-instance lease", error);
     });

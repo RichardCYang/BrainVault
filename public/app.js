@@ -4002,7 +4002,7 @@ function getUserInitials(user = state.user) {
 }
 
 function isAvatarDataUrl(value) {
-  return typeof value === "string" && value.startsWith("data:image/");
+  return typeof value === "string" && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
 function renderUserAvatar(image, fallback, avatarData = state.user?.avatarData, initials = getUserInitials()) {

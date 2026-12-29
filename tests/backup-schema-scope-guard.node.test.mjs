@@ -38,6 +38,7 @@ const tableScope = new Map([
   // Backup archives are themselves snapshots of workspace state; nesting the
   // snapshot catalog and its archives recursively is deliberately out of scope.
   ["page_storage_usage", "operational"],
+  ["rate_limit_checkpoints", "operational"],
   ["backup_resource_owners", "security"],
   ["workspace_block_reservation_usage", "security"],
   ["workspace_snapshots", "snapshot-catalog"],

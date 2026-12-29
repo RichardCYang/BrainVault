@@ -5,7 +5,9 @@ import { createReadStream } from "node:fs";
 import type { Dirent } from "node:fs";
 import type { Writable } from "node:stream";
 import { access, copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { readWorkspaceUsage, rebuildWorkspaceUsage, workspaceDataBudgetBytes } from "./workspace-storage.js";
+import {
+  pageTagBytes, readWorkspaceUsage, rebuildWorkspaceUsage, workspaceDataBudgetBytes, workspaceTagBytes, workspaceTagStorageSql
+} from "./workspace-storage.js";
 import { z } from "zod";
 import { assertManifestValidationBudget, manifestValidationLimits } from "./backup-validation.js";
 import { failFastArray as backupArray } from "./validation-errors.js";
@@ -61,7 +63,7 @@ import {
   isCustomPageCoverValue,
   maxCustomCoverImageBytes,
   pageCoverPositionSchema,
-  pageCoverUrlSchema,
+  backupPageCoverUrlSchema,
   storedCustomPageCoverSentinel
 } from "./page-cover.js";
 import { reserveBackupResourceIds } from "./backup-resource-owners.js";
@@ -297,7 +299,7 @@ const pageSchema = z.object({
   id: idSchema,
   title: z.string().max(160),
   icon: iconValueSchema.nullable(),
-  cover_url: pageCoverUrlSchema.nullable(),
+  cover_url: backupPageCoverUrlSchema.nullable(),
   cover_position_x: pageCoverPositionSchema.optional(),
   cover_position_y: pageCoverPositionSchema.optional(),
   is_archived: z.union([z.literal(0), z.literal(1)]),
@@ -974,6 +976,7 @@ type WorkspaceRestoreAccountRow = {
   preferred_language: string | null;
   default_collection_icon: string | null;
   theme: SupportedProfileTheme;
+  default_page_mode: SupportedDefaultPageMode;
 };
 
 type WorkspaceRestorePageRow = {
@@ -1339,7 +1342,7 @@ async function createWorkspaceRestoreSnapshot(
 ) {
   const lockClause = lock ? " FOR UPDATE" : "";
   const account = await client.queryOne<WorkspaceRestoreAccountRow>(
-    `SELECT name, avatar_data, preferred_language, default_collection_icon, theme
+    `SELECT name, avatar_data, preferred_language, default_collection_icon, theme, default_page_mode
      FROM users WHERE id = ?${lockClause}`,
     [userId]
   );
@@ -1356,6 +1359,19 @@ async function createWorkspaceRestoreSnapshot(
     `SELECT b.id, b.page_id, b.parent_block_id, b.type, b.edit_version
      FROM blocks b INNER JOIN pages p ON p.id = b.page_id
      WHERE p.owner_id = ? ORDER BY b.id ASC${lockClause}`,
+    [userId]
+  );
+  // Fingerprint the same linked tag state as export. Retention can reclaim
+  // unreferenced rows during upload without changing any page.
+  const pageTags = await client.query<{
+    page_id: string; tag_id: string; owner_id: string; name: string; created_at: string
+  }>(
+    `SELECT pt.page_id, pt.tag_id, t.owner_id, t.name,
+            DATE_FORMAT(t.created_at, '%Y-%m-%d %H:%i:%s.%f') AS created_at
+     FROM page_tags pt INNER JOIN pages p ON p.id = pt.page_id
+     INNER JOIN tags t ON t.id = pt.tag_id
+     WHERE p.owner_id = ?
+     ORDER BY pt.page_id ASC, pt.tag_id ASC${lockClause}`,
     [userId]
   );
   const shares = await client.query<WorkspaceRestoreShareRow>(
@@ -1468,6 +1484,9 @@ async function createWorkspaceRestoreSnapshot(
     hash.update(
       `block\0${block.id}\0${block.page_id}\0${block.parent_block_id ?? ""}\0${block.type}\0${Number(block.edit_version ?? 1)}\n`
     );
+  }
+  for (const tag of pageTags) {
+    hash.update(`page-tag\0${JSON.stringify(tag)}\n`);
   }
   for (const share of shares) {
     hash.update(
@@ -3320,6 +3339,13 @@ async function importRows(
     [userId]
   );
   await client.execute("DELETE FROM pages WHERE owner_id = ?", [userId]);
+  // The page cascade removed this workspace's links. Never cascade through
+  // a surviving link, even if an old row is inconsistent across owners.
+  await client.execute(
+    `DELETE FROM tags WHERE owner_id = ?
+     AND NOT EXISTS (SELECT 1 FROM page_tags pt WHERE pt.tag_id = tags.id)`,
+    [userId]
+  );
   const restoredUserUpdate = await client.execute<{ affectedRows: number }>(
     `UPDATE users
      SET name = ?, avatar_data = ?, preferred_language = ?, default_collection_icon = ?,
@@ -4340,6 +4366,13 @@ export async function importUserDataBackup(
       0,
       manifest.attachments.length + retainedAttachments.length
     );
+    const links = manifest.data.pageTags;
+    const tagBytes = links.length * pageTagBytes + new Set(links.map((link) => link.tag_id)).size * workspaceTagBytes;
+    const limit = workspaceDataBudgetBytes(env);
+    // Preserve the existing allowance for shrinking an oversized workspace.
+    if (tagBytes > limit && tagBytes > (await readWorkspaceUsage(db, userId)).content) {
+      throw new ApiError(413, "WORKSPACE_STORAGE_LIMIT", "Restored tags exceed the workspace storage budget");
+    }
     if (restoresCustomIcons) {
       const restoredCustomIconBytes = (manifest.customIcons ?? []).reduce(
         (total, icon) => total + BigInt(icon.size),
@@ -4837,8 +4870,9 @@ export async function getWorkspaceBackupCapacity(userId: string) {
   const row = await db.queryOne<{ page_count: number | string; content_bytes: number | string | null }>(
     `SELECT
        (SELECT COUNT(*) FROM pages WHERE owner_id = ?) AS page_count,
-       (SELECT COALESCE(SUM(content_bytes), 0) FROM page_storage_usage WHERE owner_id = ?) AS content_bytes`,
-    [userId, userId]
+       (SELECT COALESCE(SUM(content_bytes), 0) FROM page_storage_usage WHERE owner_id = ?)
+         + ${workspaceTagStorageSql(false)} AS content_bytes`,
+    [userId, userId, userId]
   );
   return {
     pages: Number(row?.page_count ?? 0),

@@ -341,7 +341,7 @@
               <input id="encrypted-collections-remember" type="checkbox" aria-describedby="encrypted-collections-remember-help" />
               <span>
                 <span data-i18n="encryptedCollections.rememberDevice">Remember this browser for TOTP unlock</span>
-                <small id="encrypted-collections-remember-help" data-i18n="encryptedCollections.rememberHelp">Use only on a trusted private device. This site can use the stored key without the passphrase.</small>
+                <small id="encrypted-collections-remember-help" data-i18n="encryptedCollections.rememberHelp">Use only on a trusted private device. This site can use the key without the passphrase even after locking. On shared devices, choose “Forget this browser” to remove any saved key.</small>
               </span>
             </label>
             <div class="encrypted-collections-row">
@@ -1258,7 +1258,7 @@
                   <div class="account-security-section-heading">
                     <div>
                       <h4 id="account-country-login-title" data-i18n="account.countryLoginTitle">Country login access</h4>
-                      <p data-i18n="account.countryLoginDescription">Allow or block sign-ins based on the country inferred from the trusted client IP address.</p>
+                      <p data-i18n="account.countryLoginDescription">Enabling country filtering sends your public IP to the server’s configured GeoIP provider, which may be a third party.</p>
                     </div>
                     <span id="account-country-login-status" class="country-login-status" data-i18n="account.countryLoginOff">Off</span>
                   </div>

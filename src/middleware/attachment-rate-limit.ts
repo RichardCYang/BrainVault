@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { checkpointedRateLimitStore } from "../lib/rate-limit-checkpoints.js";
 import { env } from "../config/env.js";
 import { ApiError } from "../lib/http.js";
 import { limitUploadIdleTime } from "../lib/stream-idle-timeout.js";
@@ -23,6 +24,7 @@ function attachmentUploadKey(req: Request) {
 }
 
 export const attachmentUploadRateLimit = rateLimit({
+  store: checkpointedRateLimitStore("attachmentUpload"),
   windowMs: env.ATTACHMENT_UPLOAD_WINDOW_MS,
   limit: env.ATTACHMENT_UPLOAD_MAX,
   standardHeaders: "draft-8",
@@ -40,6 +42,7 @@ export const attachmentUploadRateLimit = rateLimit({
 
 
 export const customIconUploadRateLimit = rateLimit({
+  store: checkpointedRateLimitStore("customIconUpload"),
   windowMs: env.ATTACHMENT_UPLOAD_WINDOW_MS,
   limit: env.ATTACHMENT_UPLOAD_MAX,
   standardHeaders: "draft-8",

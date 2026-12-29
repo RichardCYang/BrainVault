@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { checkpointedRateLimitStore } from "../lib/rate-limit-checkpoints.js";
 import { env } from "../config/env.js";
 import { BoundedRateLimitStore } from "../lib/bounded-rate-limit-store.js";
 
@@ -75,7 +76,7 @@ const handler = (_req: Request, res: Response) => {
 };
 
 export const loginIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("loginIp"),
   windowMs: env.AUTH_LOGIN_IP_WINDOW_MS,
   limit: env.AUTH_LOGIN_IP_MAX,
   standardHeaders: "draft-8",
@@ -87,7 +88,7 @@ export const loginIpRateLimit = rateLimit({
 });
 
 export const loginAccountRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("loginAccount"),
   windowMs: env.AUTH_LOGIN_ACCOUNT_WINDOW_MS,
   limit: env.AUTH_LOGIN_ACCOUNT_MAX,
   standardHeaders: "draft-8",
@@ -99,7 +100,7 @@ export const loginAccountRateLimit = rateLimit({
 });
 
 export const passkeyLoginOptionsIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("passkeyLoginOptionsIp"),
   windowMs: env.AUTH_PASSKEY_OPTIONS_IP_WINDOW_MS,
   limit: env.AUTH_PASSKEY_OPTIONS_IP_MAX,
   standardHeaders: "draft-8",
@@ -109,7 +110,7 @@ export const passkeyLoginOptionsIpRateLimit = rateLimit({
 });
 
 export const passkeyLoginVerifyIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("passkeyLoginVerifyIp"),
   windowMs: env.AUTH_PASSKEY_VERIFY_IP_WINDOW_MS,
   limit: env.AUTH_PASSKEY_VERIFY_IP_MAX,
   standardHeaders: "draft-8",
@@ -121,7 +122,7 @@ export const passkeyLoginVerifyIpRateLimit = rateLimit({
 });
 
 export const mfaLoginIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaLoginIp"),
   windowMs: env.AUTH_MFA_IP_WINDOW_MS,
   limit: env.AUTH_MFA_IP_MAX,
   standardHeaders: "draft-8",
@@ -132,7 +133,7 @@ export const mfaLoginIpRateLimit = rateLimit({
 });
 
 export const mfaLoginAccountRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaLoginAccount"),
   windowMs: env.AUTH_MFA_ACCOUNT_WINDOW_MS,
   limit: env.AUTH_MFA_ACCOUNT_MAX,
   standardHeaders: "draft-8",
@@ -146,7 +147,7 @@ export const mfaLoginAccountRateLimit = rateLimit({
 // successful option responses must consume the same MFA request budget instead
 // of being removed by skipSuccessfulRequests.
 export const mfaLoginOptionsIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaLoginOptionsIp"),
   windowMs: env.AUTH_MFA_IP_WINDOW_MS,
   limit: env.AUTH_MFA_IP_MAX,
   standardHeaders: "draft-8",
@@ -156,7 +157,7 @@ export const mfaLoginOptionsIpRateLimit = rateLimit({
 });
 
 export const mfaLoginOptionsAccountRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaLoginOptionsAccount"),
   windowMs: env.AUTH_MFA_ACCOUNT_WINDOW_MS,
   limit: env.AUTH_MFA_ACCOUNT_MAX,
   standardHeaders: "draft-8",
@@ -166,7 +167,7 @@ export const mfaLoginOptionsAccountRateLimit = rateLimit({
 });
 
 export const accountReauthenticationRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("accountReauthentication"),
   windowMs: env.AUTH_MFA_SETUP_WINDOW_MS,
   limit: env.AUTH_MFA_SETUP_MAX,
   standardHeaders: "draft-8",
@@ -177,7 +178,7 @@ export const accountReauthenticationRateLimit = rateLimit({
 });
 
 export const mfaSetupRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaSetup"),
   windowMs: env.AUTH_MFA_SETUP_WINDOW_MS,
   limit: env.AUTH_MFA_SETUP_MAX,
   standardHeaders: "draft-8",
@@ -188,7 +189,7 @@ export const mfaSetupRateLimit = rateLimit({
 });
 
 export const registrationGlobalRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("registrationGlobal"),
   windowMs: env.AUTH_REGISTER_WINDOW_MS,
   limit: env.AUTH_REGISTER_GLOBAL_MAX,
   standardHeaders: "draft-8",
@@ -198,7 +199,7 @@ export const registrationGlobalRateLimit = rateLimit({
 });
 
 export const registrationRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("registration"),
   windowMs: env.AUTH_REGISTER_WINDOW_MS,
   limit: env.AUTH_REGISTER_MAX,
   standardHeaders: "draft-8",
@@ -274,7 +275,7 @@ export const navigationOrderRateLimit = rateLimit({
 // This admission gate precedes the live-session lookup. Account-wide budgets
 // remain separate and are applied after the single authenticated session read.
 export const mfaLoginTokenRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("mfaLoginToken"),
   windowMs: env.AUTH_MFA_ACCOUNT_WINDOW_MS,
   limit: env.AUTH_MFA_ACCOUNT_MAX,
   standardHeaders: "draft-8",
@@ -284,7 +285,7 @@ export const mfaLoginTokenRateLimit = rateLimit({
 });
 
 export const loginLockoutRecoveryRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("loginLockoutRecovery"),
   windowMs: env.AUTH_LOGIN_IP_WINDOW_MS,
   limit: 3,
   standardHeaders: "draft-8",

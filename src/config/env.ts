@@ -376,6 +376,7 @@ if (parsedEnv.HTTPS_MODE === "posh-acme" && !parsedEnv.POSH_ACME_CERT_PATH) {
 
 export const env = {
   ...parsedEnv,
+  SERVE_INTERNAL_DOCS: parsedEnv.NODE_ENV !== "production" && parsedEnv.SERVE_INTERNAL_DOCS,
   JWT_SECRET: jwtSecret,
   MFA_ENCRYPTION_KEY: mfaEncryptionKey,
   PUBLIC_ORIGIN: publicOrigin,

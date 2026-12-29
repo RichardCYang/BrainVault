@@ -313,7 +313,7 @@ function publicPresence(client: ClientContext, includeIdentity = true) {
       id: client.user.id,
       username: client.user.username,
       name: client.user.name,
-      avatarData: getCollaborationAvatarData(client.user.avatar_data)
+      avatarData: client.user.avatar_data
     }
   };
 }
@@ -761,7 +761,8 @@ export class PageCollaborationHub {
       const client: ClientContext = {
         id: createId("con"),
         socket: connection,
-        user,
+        // Validate once at admission instead of decoding on every broadcast.
+        user: { ...user, avatar_data: getCollaborationAvatarData(user.avatar_data) },
         authVersion: payload.authVersion,
         workspaceGeneration: payload.workspaceGeneration,
         shareGeneration: payload.shareGeneration,

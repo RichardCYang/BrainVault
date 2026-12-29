@@ -88,7 +88,7 @@ test("page update, archive, and tag writes fence delegated administration before
     'pageRouter.put("/:pageId/tags"',
     'function escapeHtmlAttribute'
   );
-  assertPageAdministrationOrder(tags, "replaceTags(client, workspaceOwnerId, pageId, tags)");
+  assertPageAdministrationOrder(tags, "replaceTags(client, workspaceOwnerId, pageId, tags, previousTags)");
 });
 
 test("collection-admin direct-share removal fences owner restore and current admin grant", () => {
