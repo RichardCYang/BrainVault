@@ -1,8 +1,7 @@
-import mariadb, { type Pool } from "mariadb";
+import mariadb, { type Connection, type Pool } from "mariadb";
 import { databaseUserHosts, env } from "../config/env.js";
 import {
   databaseOptionsWithSchema,
-  databaseOptionsWithoutSchema,
   parseDatabaseUrl,
   quoteIdentifier,
   quoteString
@@ -31,39 +30,32 @@ async function closePool(pool: Pool | undefined) {
   }
 }
 
-async function ensureDatabase() {
+async function ensureDatabase(connection: Connection) {
   const target = parseDatabaseUrl(env.DATABASE_URL, { requireDatabase: true });
-  const bootstrap = parseDatabaseUrl(env.MARIADB_ADMIN_URL ?? env.DATABASE_URL, { requireDatabase: false });
   const usingAdminUrl = Boolean(env.MARIADB_ADMIN_URL);
 
-  let bootstrapPool: Pool | undefined;
   let targetPool: Pool | undefined;
 
   try {
-    bootstrapPool = mariadb.createPool({
-      ...databaseOptionsWithoutSchema(bootstrap),
-      connectionLimit: 1
-    });
-
-    await bootstrapPool.query(
+    await connection.query(
       `CREATE DATABASE IF NOT EXISTS ${quoteIdentifier(target.database!)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
     );
 
     if (usingAdminUrl) {
       for (const accountHost of databaseUserHosts) {
         const account = `${quoteString(target.user)}@${quoteString(accountHost)}`;
-        await bootstrapPool.query(
+        await connection.query(
           `CREATE USER IF NOT EXISTS ${account} IDENTIFIED BY ${quoteString(target.password)}`
         );
-        await bootstrapPool.query(
+        await connection.query(
           `ALTER USER ${account} IDENTIFIED BY ${quoteString(target.password)}`
         );
-        await bootstrapPool.query(
+        await connection.query(
           `GRANT SELECT, INSERT, UPDATE, DELETE ` +
           `ON ${quoteIdentifier(target.database!)}.* TO ${account}`
         );
       }
-      await bootstrapPool.query(
+      await connection.query(
         `DROP USER IF EXISTS ${quoteString(target.user)}@'%'`
       );
     }
@@ -73,25 +65,18 @@ async function ensureDatabase() {
       connectionLimit: 1
     });
     await targetPool.query("SELECT 1 AS ok");
-
-    return {
-      database: target.database!,
-      createdUserOrGrants: usingAdminUrl
-    };
   } catch (error) {
     throw redactBootstrapSqlError(error);
   } finally {
     await closePool(targetPool);
-    await closePool(bootstrapPool);
   }
 }
 
 export async function bootstrapDatabase() {
-  const database = await ensureDatabase();
-  const schema = await ensureSchema();
-
+  const schema = await ensureSchema(ensureDatabase);
   return {
-    ...database,
+    database: parseDatabaseUrl(env.DATABASE_URL, { requireDatabase: true }).database!,
+    createdUserOrGrants: Boolean(env.MARIADB_ADMIN_URL),
     schema
   };
 }

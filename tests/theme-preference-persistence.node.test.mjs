@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { after } from "node:test";
 process.env.NODE_ENV = "test";
+const { publicProfileSummaryProjection } = await import("../src/lib/public-profile-summary.ts");
 const { toPublicUser } = await import("../src/lib/mappers.ts");
 const { closeDb } = await import("../src/lib/db.ts");
 after(closeDb);
@@ -47,10 +48,8 @@ test("session restoration selects the persisted theme before mapping /api/auth/m
 
 test("page owner and share projections satisfy the public-user theme contract", () => {
   assert.match(pageAccessSource, /\|\s*"default_collection_icon"\s*\|\s*"theme"/s);
-  assert.match(
-    pageAccessSource,
-    /SELECT\s+id,\s*username,\s*name,\s*avatar_data,\s*preferred_language,\s*default_collection_icon,\s*theme,\s*created_at,\s*updated_at/s
-  );
+  assert.ok(pageAccessSource.includes("SELECT ${publicProfileSummaryProjection()}"));
+  assert.match(publicProfileSummaryProjection(), /AS default_collection_icon, theme, created_at, updated_at/);
 
   assert.match(collaborationRoutesSource, /\|\s*"default_collection_icon"\s*\|\s*"theme"/s);
   const themeProjectionCount = collaborationRoutesSource.match(/u\.default_collection_icon,\s*u\.theme,/g)?.length ?? 0;

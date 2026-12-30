@@ -460,7 +460,19 @@ const runtimeGuardIndex = serverSource.indexOf("assertSupportedNodeRuntime();");
 assert.ok(environmentGuardIndex >= 0, "The server entrypoint must require an explicit NODE_ENV");
 assert.ok(runtimeGuardIndex > environmentGuardIndex, "The runtime security floor must be checked after the environment guard");
 const applicationLeaseIndex = serverSource.indexOf("applicationInstanceLease = await acquireApplicationInstanceLease({");
-assert.ok(applicationLeaseIndex > serverSource.indexOf("await bootstrapDatabase()"), "The instance lease must be acquired after optional schema bootstrap");
+assert.ok(applicationLeaseIndex > serverSource.indexOf("await bootstrapDatabase()"), "The runtime connection must take over after exclusive maintenance");
+contains("src/lib/database-maintenance.ts", [
+  "applicationInstanceLockName(database)",
+  "SELECT GET_LOCK(?, 0) AS acquired",
+  "return await work(connection)",
+  "SELECT RELEASE_LOCK(?) AS released"
+]);
+contains("src/lib/schema.ts", [
+  "withDatabaseMaintenance(admin, runtime.database!",
+  "await prepare?.(connection)",
+  "migrate(createClient(connection), connection)"
+]);
+contains("scripts/db-init.ts", ["withDatabaseMaintenance(admin, target.database!"]);
 assert.ok(applicationLeaseIndex < serverSource.indexOf("await assertDatabaseCrashDurability()"), "The instance lease must be held before runtime recovery or serving requests");
 assert.ok(applicationLeaseIndex < serverSource.indexOf("server.listen("), "The instance lease must be held before accepting network traffic");
 for (const startupOperation of ["await loadPoshAcmeTls(", "await bootstrapDatabase(", "server.listen("]) {
@@ -518,7 +530,11 @@ contains("src/lib/data-transfer.ts", [
   "inspectCustomCoverBytes(pageCover.mimeType",
   "pageCovers: backupArray(pageCoverFileSchema, dataTransferResourceLimits.maxPageCovers)",
   "normalizeAvatarDataUrl(manifest.account.avatar_data)",
-  "The backup contains an identifier owned by another account"
+  "if (rows.some((row) => row.owner_id !== userId)) throw backupIdConflict()"
+]);
+contains("src/lib/backup-resource-owners.ts", [
+  'new ApiError(409, "BACKUP_ID_CONFLICT",',
+  "if (conflict) throw backupIdConflict()"
 ]);
 contains("src/routes/collaboration.routes.ts", ["SHARE_TARGET_UNAVAILABLE"]);
 const errorSource = contains("src/middleware/error.ts", [
@@ -547,6 +563,7 @@ assert.ok(!collaborationSource.includes('request.headers["x-forwarded-proto"]'),
 assert.ok(!collaborationSource.includes("isLoopback("), "WebSocket origins must not auto-allow loopback ports");
 
 const bootstrapSource = contains("src/lib/db-bootstrap.ts", [
+  "await ensureSchema(ensureDatabase)",
   "databaseUserHosts",
   "ALTER USER",
   "GRANT SELECT, INSERT, UPDATE, DELETE",

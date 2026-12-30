@@ -136,6 +136,45 @@ beforeEach(() => {
 });
 
 describe("Canonical workspace identifiers", () => {
+  it("bounds the page owner projection and ignores invalid legacy images", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("FROM users WHERE id = ?")) {
+        expect(sql).toContain("OCTET_LENGTH(avatar_data)");
+        expect(sql).toContain("OCTET_LENGTH(default_collection_icon)");
+        return { ...owner, avatar_data: "not-an-image", default_collection_icon: "x".repeat(16385) };
+      }
+      return query(sql, params);
+    });
+    const access = await getPageAccess(page.id, owner.id);
+    expect(access.owner).toMatchObject({ id: owner.id, avatarData: null, defaultCollectionIcon: null });
+  });
+
+  it("checks stored comment spelling under the edit, delete and restore locks", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("AS access_share_generation")) return { ...page, attachment_generation: 1, access_share_generation: null };
+      if (sql.includes("FROM page_comment")) return { id: "comment_A", user_id: owner.id, edit_version: 1 };
+      return query(sql, params);
+    });
+    const rows = database.query.getMockImplementation()!;
+    database.query.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("SELECT id FROM users WHERE id IN")) return [{ id: owner.id }];
+      return rows(sql, params);
+    });
+    const app = request(createApp());
+    const path = `/api/pages/${page.id}/comments/comment_a`;
+    for (const operation of [
+      app.patch(path).send({ body: "edited", expectedVersion: 1 }),
+      app.delete(path).send({ expectedVersion: 1 }),
+      app.post(`${path}/restore`).send({})
+    ]) {
+      await operation.set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN).expect(404);
+    }
+    expect(database.queryOne.mock.calls.filter(([sql]) => sql.includes("FROM page_comment") && sql.includes("FOR UPDATE"))).toHaveLength(3);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("page_comment"))).toBe(false);
+  });
+
   it("returns 404 before checking roles for case-aliased page and collection IDs", async () => {
     const app = request(createApp());
     const alias = page.id.toUpperCase();

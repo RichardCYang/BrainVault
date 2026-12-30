@@ -61,6 +61,8 @@ export const deviceCollectionKeys = {
   read: (target) => useKeyStore("readonly", target, (store, id) => store.get(id)),
   remember: (target, key) => useKeyStore("readwrite", target, (store, id) => store.put(key, id)),
   forget: (target) => useKeyStore("readwrite", target, (store, id) => store.delete(id)),
+  // Sign-out removes decryption keys. Keep the format and highest revision
+  // across sign-ins so the next unlock can still detect a rollback.
   forgetAccount: (accountTargetKey) => {
     if (!accountTargetKey || !globalThis.indexedDB) return Promise.resolve();
     return useKeyStore("readwrite", accountTargetKey, (store) => {

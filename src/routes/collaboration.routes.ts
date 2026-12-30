@@ -849,12 +849,12 @@ collaborationRouter.patch(
         assertPageCommentMutationAdmission(admission, access);
         assertPageCanEdit(access, "This shared collection is read-only for your account");
         assertPageNotArchived(access.page, "Restore the page before editing a comment");
-        const existing = await client.queryOne<{ user_id: string; edit_version: number }>(
-          `SELECT user_id, edit_version FROM page_comments
+        const existing = await client.queryOne<{ id: string; user_id: string; edit_version: number }>(
+          `SELECT id, user_id, edit_version FROM page_comments
            WHERE page_id = ? AND id = ? FOR UPDATE`,
           [pageId, commentId]
         );
-        if (!existing) throw notFound("Page comment");
+        if (!existing || existing.id !== commentId) throw notFound("Page comment");
         if (existing.user_id !== user.id) {
           throw new ApiError(403, "PAGE_COMMENT_EDIT_FORBIDDEN", "Only the comment author can edit this comment");
         }
@@ -915,12 +915,12 @@ collaborationRouter.delete(
         assertPageCommentMutationAdmission(admission, access);
         assertPageCanEdit(access, "This shared collection is read-only for your account");
         assertPageNotArchived(access.page, "Restore the page before deleting a comment");
-        const existing = await client.queryOne<{ user_id: string; edit_version: number }>(
-          `SELECT user_id, edit_version FROM page_comments
+        const existing = await client.queryOne<{ id: string; user_id: string; edit_version: number }>(
+          `SELECT id, user_id, edit_version FROM page_comments
            WHERE page_id = ? AND id = ? FOR UPDATE`,
           [pageId, commentId]
         );
-        if (!existing) throw notFound("Page comment");
+        if (!existing || existing.id !== commentId) throw notFound("Page comment");
         if (existing.user_id !== user.id && access.role !== "OWNER" && access.role !== "ADMIN") {
           throw new ApiError(403, "PAGE_COMMENT_DELETE_FORBIDDEN", "You cannot delete this comment");
         }
@@ -1014,7 +1014,7 @@ collaborationRouter.post(
            FOR UPDATE`,
           [pageId, commentId, pageCommentDeletionRetentionDays]
         );
-        if (!deleted) {
+        if (!deleted || deleted.id !== commentId) {
           throw new ApiError(404, "PAGE_COMMENT_RESTORE_UNAVAILABLE", "This deleted comment can no longer be restored");
         }
         const isAdministrator = access.role === "OWNER" || access.role === "ADMIN";

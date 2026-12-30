@@ -156,6 +156,7 @@ async function handleRequest(request, response) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
 
   if (url.pathname === "/api/auth/me") {
+    response.setHeader("X-BrainVault-Session", "0".repeat(64));
     sendJson(response, 200, { user });
     return;
   }

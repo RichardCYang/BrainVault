@@ -18,6 +18,7 @@ import { assessPageCreateMutationReceipt, type PageCreateMutationReceipt } from 
 import { assessPageDeleteMutationReceipt, type PageDeleteMutationReceipt } from "../lib/page-delete-mutation.js";
 import {
   createPageDeletionSnapshot,
+  type PageDeletionSnapshotDeletedComment,
   hasPageDeletionMembershipOutsideCollectionScope,
   hasPageDeletionMembershipOutsideSubtree
 } from "../lib/page-delete-snapshot.js";
@@ -743,6 +744,33 @@ async function getPageDeletionComments(
   return comments;
 }
 
+// Recovery rows cascade too. Bind them to the confirmation without revealing
+// their contents or counting them as visible comments in the preview.
+async function getPageDeletionDeletedComments(
+  client: DbClient,
+  subtreeRows: PageDeletionPageRow[],
+  lock = false
+) {
+  const pageIds = [...new Set(subtreeRows.map((page) => page.id))];
+  const deleted: PageDeletionSnapshotDeletedComment[] = [];
+  for (let offset = 0; offset < pageIds.length; offset += 500) {
+    const group = pageIds.slice(offset, offset + 500);
+    const rows = await client.query<PageDeletionSnapshotDeletedComment>(
+      `SELECT id, page_id,
+              SHA2(JSON_ARRAY(user_id, SHA2(body, 256), CAST(edit_version AS CHAR),
+                DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s.%f'),
+                DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f'),
+                deleted_by, DATE_FORMAT(deleted_at, '%Y-%m-%d %H:%i:%s.%f')), 256) AS row_hash
+       FROM page_comment_deletions
+       WHERE page_id IN (${group.map(() => "?").join(", ")})
+       ORDER BY page_id ASC, id ASC${lock ? " FOR UPDATE" : ""}`,
+      group
+    );
+    deleted.push(...rows);
+  }
+  return deleted;
+}
+
 async function getPageDeletionVersionHistory(
   client: DbClient,
   subtreeRows: PageDeletionPageRow[],
@@ -792,6 +820,7 @@ function assertPageDeletionSnapshot(
   ownerNavigationCollapsed: PageDeletionNavigationCollapsedRow[],
   ownerNavigationOrder: PageDeletionNavigationOrderRow[],
   comments: PageDeletionCommentRow[],
+  deletedComments: PageDeletionSnapshotDeletedComment[],
   collectionMemberships: PageDeletionCollectionMembershipRow[],
   versionHistory: PageDeletionVersionHistoryRow[],
   workspaceOwnerId: string,
@@ -810,7 +839,8 @@ function assertPageDeletionSnapshot(
       { ownerId: workspaceOwnerId, generation: workspaceGeneration },
       customIconPublications,
       ownerNavigationCollapsed,
-      ownerNavigationOrder
+      ownerNavigationOrder,
+      deletedComments
     ) === expectedSnapshot
   ) return;
   throw new ApiError(
@@ -2145,6 +2175,7 @@ pageRouter.get(
           access.page.owner_id
         );
         const commentRows = await getPageDeletionComments(client, subtreeRows);
+        const deletedComments = await getPageDeletionDeletedComments(client, subtreeRows);
         const versionHistoryRows = await getPageDeletionVersionHistory(client, subtreeRows);
         return {
           snapshot: createPageDeletionSnapshot(
@@ -2159,7 +2190,8 @@ pageRouter.get(
             { ownerId: access.page.owner_id, generation: workspaceGeneration },
             customIconPublicationRows,
             ownerNavigation.collapsed,
-            ownerNavigation.order
+            ownerNavigation.order,
+            deletedComments
           ),
           pageIds: subtreeRows.map((page) => page.id).sort((left, right) => left.localeCompare(right)),
           pages: subtreeRows
@@ -2672,6 +2704,7 @@ pageRouter.delete(
           // Bind and lock them too, so a comment committed after the preview
           // invalidates this stale destructive request instead of being erased.
           const commentRows = await getPageDeletionComments(client, subtreeRows, true);
+          const deletedComments = await getPageDeletionDeletedComments(client, subtreeRows, true);
           // Resetting history deliberately keeps page edit/content versions
           // monotonic and unchanged. Lock and hash every cascading history row
           // so an old confirmation cannot erase a newer reset or appended entry.
@@ -2686,6 +2719,7 @@ pageRouter.delete(
             ownerNavigation.collapsed,
             ownerNavigation.order,
             commentRows,
+            deletedComments,
             membershipRows,
             versionHistoryRows,
             workspaceOwnerId,

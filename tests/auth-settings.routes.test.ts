@@ -16,6 +16,8 @@ vi.mock("../src/lib/db.js", () => ({
 }));
 
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
+import { authSessionCookieName } from "../src/lib/session-cookie.js";
 import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from "../src/lib/auth.js";
 import { dependencyMonitor, runtimeMonitor } from "../src/lib/dependency-monitor.js";
 
@@ -66,6 +68,30 @@ beforeEach(async () => {
 });
 
 describe("Account settings routes", () => {
+  it("binds browser requests to the intended sign-in and leaves a replacement cookie intact", async () => {
+    const app = request(createApp());
+    const cookie = `${authSessionCookieName}=${token}`;
+    const first = await app.get("/api/auth/me").set("Cookie", cookie).set("Sec-Fetch-Dest", "empty").expect(200);
+    const binding = first.headers["x-brainvault-session"];
+    expect(binding).toMatch(/^[a-f0-9]{64}$/);
+    await app.get("/api/auth/me").set("Cookie", cookie).set("X-BrainVault-Session", binding).expect(200);
+    const missing = await app.get("/api/auth/dependency-status").set("Cookie", cookie).set("Sec-Fetch-Dest", "empty").expect(401);
+    expect(missing.body.error.code).toBe("SESSION_CHANGED");
+    expect(missing.headers["set-cookie"]).toBeUndefined();
+    for (const sub of [String(user.id), "usr_other"]) {
+      const replacement = signAuthToken({ sub, username: String(user.username), authVersion: 1 });
+      const result = await app.post("/api/auth/logout")
+        .set("Cookie", `${authSessionCookieName}=${replacement}`)
+        .set("Origin", env.PUBLIC_ORIGIN)
+        .set("X-BrainVault-Workspace-Generation", "1")
+        .set("X-BrainVault-Session", binding)
+        .expect(401);
+      expect(result.body.error.code).toBe("SESSION_CHANGED");
+      expect(result.headers["set-cookie"]).toBeUndefined();
+    }
+    expect(revokedSessionIds.size).toBe(0);
+  });
+
   it("only exposes an aggregate security notice to authenticated users", async () => {
     const app = createApp();
     const packages = vi.spyOn(dependencyMonitor, "getStatus");
@@ -232,12 +258,14 @@ describe("Account settings routes", () => {
     const sessionCookie = changed.headers["set-cookie"]?.[0]?.split(";")[0];
     expect(sessionCookie).toContain("brainvault_session=");
     const replacement = verifyAuthToken(sessionCookie!.split("=")[1]);
+    expect(changed.headers["x-brainvault-session"]).toMatch(/^[a-f0-9]{64}$/);
     const registrations = database.execute.mock.calls.filter(([sql]) => sql.includes("INTO user_auth_sessions"));
     expect(registrations).toHaveLength(1);
     expect(registrations[0][1].slice(0, 3)).toEqual([replacement.sessionId, user.id, 2]);
     await request(createApp())
       .get("/api/auth/me")
       .set("Cookie", sessionCookie as string)
+      .set("X-BrainVault-Session", changed.headers["x-brainvault-session"])
       .expect(200);
   });
 

@@ -8,6 +8,10 @@ info:
     The JSON response includes `error.code` set to `GLOBAL_RATE_LIMITED`
     and a human-readable `error.message`. Use `Retry-After` to schedule retries.
     Limits specific to an operation use their own error codes.
+    Cookie-authenticated browser API requests send the X-BrainVault-Session
+    header returned by sign-in or the initial GET /api/auth/me. Refresh the
+    value after credential rotation. On 401 SESSION_CHANGED, discard pending
+    actions and clear the old view. The header alone cannot authenticate a request.
 servers:
   - url: http://localhost:4000
 security:

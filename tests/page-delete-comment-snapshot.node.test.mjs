@@ -38,7 +38,7 @@ function comment(values) {
   };
 }
 
-function snapshot(comments) {
+function snapshot(comments, deletedComments = []) {
   return createPageDeletionSnapshot(
     "test-page-deletion-secret-at-least-32-characters",
     pages,
@@ -48,9 +48,18 @@ function snapshot(comments) {
     comments.map(comment),
     [],
     [],
-    { ownerId: "user_owner", generation: 1 }
+    { ownerId: "user_owner", generation: 1 },
+    [], [], [], deletedComments
   );
 }
+
+test("a changed or pruned undo copy invalidates deletion even when visible comments are unchanged", () => {
+  const first = { id: "deleted_1", page_id: "page_1", row_hash: hashCommentBody("first") };
+  const second = { id: "deleted_2", page_id: "page_1", row_hash: hashCommentBody("second") };
+  assert.notEqual(snapshot([]), snapshot([], [first]));
+  assert.notEqual(snapshot([], [first]), snapshot([], [{ ...first, row_hash: second.row_hash }]));
+  assert.equal(snapshot([], [first, second]), snapshot([], [second, first]));
+});
 
 test("a comment committed after deletion preview invalidates the stale hard delete", () => {
   const previewSnapshot = snapshot([]);
@@ -116,6 +125,8 @@ test("page deletion reads, locks, and validates discussion rows before its delet
     /async function getPageDeletionComments\([\s\S]*SELECT id, page_id, user_id, edit_version, SHA2\(body, 256\) AS body_hash[\s\S]*FROM page_comments/
   );
   assert.match(snapshotRoute, /getPageDeletionComments\(client, subtreeRows\)/);
+  assert.match(snapshotRoute, /getPageDeletionDeletedComments\(client, subtreeRows\)/);
+  assert.match(deleteRoute, /getPageDeletionDeletedComments\(client, subtreeRows, true\)/);
   assert.match(snapshotRoute, /comments: commentRows\.length/);
 
   assert.match(

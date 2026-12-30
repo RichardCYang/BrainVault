@@ -186,6 +186,7 @@ import {
   updateYouTubeVideoPreview
 } from "./youtube-block.js";
 import { restoreSessionAtBoot } from "./session-bootstrap.js";
+import { bindSessionChanges } from "./session-sync.js";
 import { parseWorkspaceLocation, serializeWorkspaceLocation } from "./workspace-location.js";
 import {
   createPageCoverOperationGuard,
@@ -198,10 +199,7 @@ import {
 import {
   customIconLibraryLimit,
   filterRemovedCustomIconLibraryEntries,
-  listCustomIconLibrary,
-  rememberCustomIconLibraryEntries,
-  rememberCustomIconLibraryEntry,
-  removeCustomIconLibraryEntry
+  bindCustomIconLibrary
 } from "./custom-icon-library.js";
 import {
   createAccountAvatarOperationGuard,
@@ -402,6 +400,7 @@ const iconCategoryById = new Map(iconCategoryDefinitions.map((category) => [cate
 
 const state = {
   authenticated: false,
+  sessionBinding: null,
   user: null,
   pages: [],
   allPages: [],
@@ -1835,6 +1834,7 @@ function getUserWorkspaceGeneration(user = state.user) {
 function captureAuthenticatedSessionScope() {
   return Object.freeze({
     generation: authenticationSessionGeneration,
+    sessionBinding: state.sessionBinding,
     targetKey: getAccountAvatarTargetKey(state.user),
     workspaceGeneration: getUserWorkspaceGeneration(state.user)
   });
@@ -1845,6 +1845,7 @@ function isCurrentAuthenticatedSessionScope(scope) {
     scope
       && state.authenticated
       && scope.generation === authenticationSessionGeneration
+      && scope.sessionBinding === state.sessionBinding
       && scope.targetKey !== null
       && scope.targetKey === getAccountAvatarTargetKey(state.user)
       && scope.workspaceGeneration !== null
@@ -1861,6 +1862,13 @@ function assertCurrentAuthenticatedSessionScope(scope) {
   });
 }
 
+function authenticatedRequestHeaders(scope, initial) {
+  const headers = new Headers(initial);
+  headers.set("X-BrainVault-Session", scope.sessionBinding ?? "missing");
+  headers.set("X-BrainVault-Workspace-Generation", String(scope.workspaceGeneration));
+  return headers;
+}
+
 function clearWorkspaceScopedPendingMutationTasks() {
   pendingWorkspaceCreateTasks.clear();
   pendingPageVersionResetTasks.clear();
@@ -1873,6 +1881,7 @@ function clearWorkspaceScopedPendingMutationTasks() {
 
 function acceptRotatedAuthenticationSession() {
   authenticationSessionGeneration += 1;
+  announceSessionChange();
   accountSecurityOperationGuards.activeSessions.invalidate();
   // Account data operations can be waiting on workspace persistence barriers before
   // api() captures an authentication scope. Never let an operation initiated under
@@ -2952,7 +2961,6 @@ async function api(path, options = {}) {
   } = options;
   const authenticationScope = captureAuthenticatedSessionScope();
   const startedAuthenticated = Boolean(state.authenticated && authenticationScope.targetKey);
-  const headers = new Headers(requestOptions.headers ?? {});
   if (startedAuthenticated && !isCurrentAuthenticatedSessionScope(authenticationScope)) {
     throw createApiRequestError(t("errors.UNAUTHENTICATED"), {
       status: 401,
@@ -2960,11 +2968,13 @@ async function api(path, options = {}) {
       ambiguous: false
     });
   }
-  if (startedAuthenticated) {
-    headers.set(
-      "X-BrainVault-Workspace-Generation",
-      String(authenticationScope.workspaceGeneration)
-    );
+  const headers = startedAuthenticated
+    ? authenticatedRequestHeaders(authenticationScope, requestOptions.headers)
+    : new Headers(requestOptions.headers);
+  if (!startedAuthenticated && path !== "/api/auth/me") {
+    // A delayed workspace task dispatched after reset must never adopt a new
+    // cookie. Public login endpoints do not use requireAuth.
+    headers.set("X-BrainVault-Session", "signed-out");
   }
 
   let body = requestOptions.body;
@@ -3047,7 +3057,7 @@ async function api(path, options = {}) {
       ));
     if (
       authenticationDenied
-      && !skipAuthReset
+      && (!skipAuthReset || data?.error?.code === "SESSION_CHANGED")
       && isCurrentAuthenticatedSessionScope(authenticationScope)
     ) {
       if (
@@ -3067,12 +3077,27 @@ async function api(path, options = {}) {
     });
   }
 
+  const binding = response.headers.get("X-BrainVault-Session");
+  if (!startedAuthenticated && data?.user) {
+    if (!/^[a-f0-9]{64}$/.test(binding ?? "")) throw new Error(t("errors.invalidResponse"));
+    data.sessionBinding = binding;
+  } else if (startedAuthenticated && binding && binding !== authenticationScope.sessionBinding) {
+    // A credential rotation sets a new cookie and returns its binding together.
+    state.sessionBinding = binding;
+  }
   // Only after every auth-scope fence: a response from a replaced sign-in
   // never sets this sign-in's expiry.
   if (startedAuthenticated) noteSessionExpiry(response.headers.get(sessionExpiryHeaderName));
   onResponse?.(response);
   return data;
 }
+
+const {
+  listCustomIconLibrary,
+  rememberCustomIconLibraryEntries,
+  rememberCustomIconLibraryEntry,
+  removeCustomIconLibraryEntry
+} = bindCustomIconLibrary(api);
 
 const encryptedCollections = bindEncryptedCollections({
   api,
@@ -3285,7 +3310,7 @@ async function downloadAttachment(block) {
   if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return { applied: false };
 
   const attachment = getBlockAttachmentData(block);
-  const headers = new Headers();
+  const headers = authenticatedRequestHeaders(authenticationScope);
 
   let response;
   try {
@@ -3360,10 +3385,11 @@ async function downloadUserDataBackup({ operation = null } = {}) {
       assertNoPendingLocalPageDraftsForPages(ownedPageIds);
       assertNoPendingLocalCollaborationRecoveryForPages(ownedPageIds);
 
-      const headers = new Headers();
+      const headers = authenticatedRequestHeaders(authenticationScope);
       let response;
       let data = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return { applied: false };
         try {
           response = await fetch("/api/data/export", { headers, credentials: "include" });
         } catch {
@@ -3946,6 +3972,7 @@ async function applyRestoredWorkspaceData(data, targetKey, activeOperation) {
   // and optimistic versions from the previous generation must not be adopted by
   // restored page/block identities, even when the backup reuses the same IDs.
   clearWorkspaceScopedPendingMutationTasks();
+  resetCustomIconLibrary();
   state.user = data.user;
   state.snapshots.diffById = new Map();
   applyUserTheme();
@@ -4092,6 +4119,8 @@ function resetAuthenticationSessionState({ render = true, clearCommentDrafts = f
   resetMfaLogin();
   clearDirectPasskeyOptionsWarmup();
   setAuthenticated(false);
+  resetCustomIconLibrary();
+  state.sessionBinding = null;
   state.user = null;
   serverRecoveryCandidates = [];
   state.pages = [];
@@ -6062,6 +6091,7 @@ function showMfaLogin(data) {
 async function completeAuthenticatedLogin(data) {
   resetAuthenticationSessionState({ render: false });
   setAuthenticated(true);
+  state.sessionBinding = data.sessionBinding;
   state.user = data.user;
   adoptPageCommentDraftsForUser(data.user?.id ?? null);
   const targetKey = getAccountAvatarTargetKey(state.user);
@@ -6071,6 +6101,7 @@ async function completeAuthenticatedLogin(data) {
     setStatus(error.message, true);
     return { outcome: "invalid-response", error };
   }
+  announceSessionChange();
   const operation = authenticatedSessionOperationGuard.begin(targetKey);
   setAuthOperationBusy(true);
   elements.password.value = "";
@@ -6106,16 +6137,15 @@ async function completeAuthenticatedLogin(data) {
 
 async function confirmLogoutRecovery(scope) {
   const accountId = state.user?.id;
-  const accountSuffix = encodeURIComponent(accountId) + ":";
-  const prefixes = [pageDraftStoragePrefix + accountSuffix, collaborationRecoveryStoragePrefix + ":" + accountSuffix];
   let reliable = Boolean(indexedDbRecoveryStorage);
   try { await indexedDbRecoveryStorage?.refresh(); } catch { reliable = false; }
   if (!isCurrentAuthenticatedSessionScope(scope)) return null;
   const drafts = pageDraftStore.inspectUserDrafts(accountId);
   const collaboration = collaborationRecoveryStore.inspectAccountRecords(accountId);
   reliable &&= drafts.reliable && collaboration.reliable && !drafts.unreadableKeys.length && !collaboration.unreadableKeys.length;
-  reliable &&= !indexedDbRecoveryStorage.hasLegacyRecoveryCopies(prefixes);
-  if (!reliable || drafts.records.length || collaboration.records.length) {
+  const legacy = indexedDbRecoveryStorage?.prepareLegacyLogout(accountId);
+  reliable &&= legacy?.reliable;
+  if (!reliable || legacy?.hasCopies || drafts.records.length || collaboration.records.length) {
     const confirmed = await showConfirmDialog({
       message: t(reliable ? "account.logoutRemoveDrafts" : "account.logoutStorageUnavailable"),
       confirmLabel: t("dialog.signOut"), danger: true
@@ -6130,15 +6160,17 @@ async function confirmLogoutRecovery(scope) {
     for (const record of collaboration.records) {
       await collaborationRecoveryStore.removeDurably(accountId, record.pageId, record.sourceId, record.documentEpoch, record.generation);
     }
+    const legacyCleared = await legacy?.removeConfirmed();
     await indexedDbRecoveryStorage?.refresh();
     const remaining = pageDraftStore.inspectUserDrafts(accountId);
     const peers = collaborationRecoveryStore.inspectAccountRecords(accountId);
-    return reliable && remaining.reliable && peers.reliable && !remaining.records.length && !peers.records.length
-      && !remaining.unreadableKeys.length && !peers.unreadableKeys.length && !indexedDbRecoveryStorage.hasLegacyRecoveryCopies(prefixes);
+    return reliable && legacyCleared && remaining.reliable && peers.reliable && !remaining.records.length && !peers.records.length
+      && !remaining.unreadableKeys.length && !peers.unreadableKeys.length;
   };
 }
 
 async function finishExplicitLogout(cleanup) {
+  announceSessionChange("logout");
   resetAuthenticationSessionState({ clearCommentDrafts: true });
   const generation = authenticationSessionGeneration;
   const cleared = await cleanup().catch(() => false);
@@ -6154,8 +6186,12 @@ async function logout({ allDevices = false } = {}) {
     const cleanup = await confirmLogoutRecovery(scope);
     if (!cleanup || !isCurrentAuthenticatedSessionScope(scope)) return;
     const response = await fetch(allDevices ? "/api/auth/logout-all" : "/api/auth/logout", {
-      method: "POST", credentials: "include"
+      method: "POST", credentials: "include", headers: authenticatedRequestHeaders(scope)
     });
+    if (response.status === 401 && (await response.json().catch(() => null))?.error?.code === "SESSION_CHANGED") {
+      if (isCurrentAuthenticatedSessionScope(scope)) resetAuthenticationSessionState({ clearCommentDrafts: true });
+      return;
+    }
     if (!response.ok && response.status !== 401) {
       const result = await response.json().catch(() => null);
       if (result?.error?.code === "RECENT_LOGIN_REQUIRED") throw new Error(t("errors.RECENT_LOGIN_REQUIRED"));
@@ -6806,7 +6842,19 @@ function renderCustomIconLibrary() {
   elements.emojiCustomLibraryEmpty.classList.toggle("hidden", entries.length > 0);
 }
 
+function resetCustomIconLibrary() {
+  customIconLibraryLoadGeneration += 1;
+  state.customIconLibraryUserId = null;
+  state.customIconLibrary = [];
+  state.customIconLibraryRemovedKeys = new Set();
+  state.customIconLibraryRemovingValues = new Set();
+  renderCustomIconLibrary();
+  elements.emojiCustomUrlInput.value = "";
+  elements.emojiCustomPreview.replaceChildren();
+}
+
 async function refreshCustomIconLibrary() {
+  const scope = captureAuthenticatedSessionScope();
   const userId = state.user?.id ?? null;
   const generation = ++customIconLibraryLoadGeneration;
 
@@ -6817,27 +6865,22 @@ async function refreshCustomIconLibrary() {
     state.customIconLibraryRemovingValues = new Set();
   }
 
+  if (!userId || !isCurrentAuthenticatedSessionScope(scope)) return;
+  const isCurrent = () => generation === customIconLibraryLoadGeneration && isCurrentAuthenticatedSessionScope(scope);
   const workspaceEntries = collectWorkspaceCustomIconLibraryEntries();
-  if (!userId) {
-    state.customIconLibrary = mergeCustomIconLibraryEntries(workspaceEntries, state.customIconLibrary);
-    if (state.activeIconPickerTab === "custom") renderCustomIconLibrary();
-    return;
-  }
-
   try {
     const libraryState = await listCustomIconLibrary(userId);
-    if (generation !== customIconLibraryLoadGeneration || state.user?.id !== userId) return;
-    state.customIconLibraryRemovedKeys = new Set(libraryState.removedKeys);
+    if (!isCurrent()) return;
+    const removedKeys = new Set(libraryState.removedKeys);
     const mergedEntries = mergeCustomIconLibraryEntries(libraryState.entries, workspaceEntries, state.customIconLibrary);
-    state.customIconLibrary = await filterRemovedCustomIconLibraryEntries(mergedEntries, state.customIconLibraryRemovedKeys);
-    if (generation !== customIconLibraryLoadGeneration || state.user?.id !== userId) return;
+    const entries = await filterRemovedCustomIconLibraryEntries(mergedEntries, removedKeys);
+    if (!isCurrent()) return;
+    state.customIconLibraryRemovedKeys = removedKeys;
+    state.customIconLibrary = entries;
     if (state.activeIconPickerTab === "custom") renderCustomIconLibrary();
     void rememberCustomIconLibraryEntries(userId, workspaceEntries).catch(() => {});
   } catch (error) {
-    if (Number(error?.status ?? 0) === 401 && state.user?.id === userId) {
-      resetAuthenticationSessionState();
-      return;
-    }
+    if (!isCurrent() || error?.status === 401) return;
     // The workspace-derived list still provides reuse when the server library is unavailable.
     state.customIconLibrary = mergeCustomIconLibraryEntries(workspaceEntries, state.customIconLibrary);
     if (state.activeIconPickerTab === "custom") renderCustomIconLibrary();
@@ -6847,7 +6890,9 @@ async function refreshCustomIconLibrary() {
 function rememberCustomIconSelection(value) {
   const normalized = normalizeCustomIconLibraryValue(value);
   const userId = state.user?.id;
-  if (!normalized || !userId) return;
+  const scope = captureAuthenticatedSessionScope();
+  if (!normalized || !userId || !isCurrentAuthenticatedSessionScope(scope)) return;
+  customIconLibraryLoadGeneration += 1;
 
   if (state.customIconLibraryUserId !== userId) {
     state.customIconLibraryUserId = userId;
@@ -6857,8 +6902,8 @@ function rememberCustomIconSelection(value) {
   const entry = { value: normalized, lastUsedAt: Date.now() };
   state.customIconLibrary = mergeCustomIconLibraryEntries([entry], state.customIconLibrary);
   if (state.activeIconPickerTab === "custom") renderCustomIconLibrary();
-  void rememberCustomIconLibraryEntry(userId, normalized, entry.lastUsedAt)
-    .then(() => refreshCustomIconLibrary())
+  void rememberCustomIconLibraryEntry(userId, normalized)
+    .then(() => { if (isCurrentAuthenticatedSessionScope(scope)) return refreshCustomIconLibrary(); })
     .catch(() => {});
 }
 
@@ -7447,6 +7492,7 @@ async function saveEmojiSelection(
       if (isEmojiIconValue(emoji)) rememberRecentEmoji(emoji);
       else if (getCustomImageSource(emoji)) rememberCustomIconSelection(emoji);
       await saveBlockRow(row, { quiet: true, authenticationScope });
+      if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return;
       await publishCustomIconForOwnedPage(target.pageId, emoji);
       if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return;
       if (iconPickerOperationGuard.isCurrent(activeOperation, targetKey)) {
@@ -7484,6 +7530,7 @@ async function saveEmojiSelection(
       if (isEmojiIconValue(emoji)) rememberRecentEmoji(emoji);
       else if (getCustomImageSource(emoji)) rememberCustomIconSelection(emoji);
       await publishCustomIconForOwnedPage(target.pageId, emoji);
+      if (!isCurrentAuthenticatedSessionScope(authenticationScope)) return;
       if (state.selectedPage?.id === target.pageId) renderSelectedPage();
       if (isPageIconIntentCurrent()) {
         closeEmojiPicker({ restoreFocus: false });
@@ -12268,7 +12315,7 @@ async function sha256BytesHex(bytes) {
 async function downloadServerRecoveryCandidate(candidate) {
   const authenticationScope = captureAuthenticatedSessionScope();
   assertCurrentAuthenticatedSessionScope(authenticationScope);
-  const headers = new Headers();
+  const headers = authenticatedRequestHeaders(authenticationScope);
   // Bind credentialed dispatch to the account that initiated the download.
   assertCurrentAuthenticatedSessionScope(authenticationScope);
   const response = await fetch(
@@ -23221,6 +23268,7 @@ async function loadMe() {
   const data = await api("/api/auth/me", {
     skipAuthReset: true
   });
+  if (!state.authenticated) state.sessionBinding = data.sessionBinding;
   return data.user;
 }
 
@@ -23724,6 +23772,8 @@ function handleEmojiOptionClick(event) {
 
 async function removeCustomIconLibraryItem(index) {
   if (state.emojiSaving) return;
+  const scope = captureAuthenticatedSessionScope();
+  if (!isCurrentAuthenticatedSessionScope(scope)) return;
   const entry = state.customIconLibrary[index];
   const userId = state.user?.id;
   if (!entry?.value || !userId || state.customIconLibraryRemovingValues.has(entry.value)) return;
@@ -23735,26 +23785,28 @@ async function removeCustomIconLibraryItem(index) {
   })) return;
   if (
     state.emojiSaving
-    || state.user?.id !== userId
+    || !isCurrentAuthenticatedSessionScope(scope)
     || state.customIconLibrary[index]?.value !== entry.value
     || state.customIconLibraryRemovingValues.has(entry.value)
   ) return;
 
   // Invalidate any older refresh so a stale GET cannot reinsert the item after removal.
   customIconLibraryLoadGeneration += 1;
-  state.customIconLibraryRemovingValues.add(entry.value);
+  const removing = state.customIconLibraryRemovingValues;
+  removing.add(entry.value);
   renderCustomIconLibrary();
   try {
     const result = await removeCustomIconLibraryEntry(userId, entry.value);
-    if (state.user?.id !== userId) return;
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
     if (typeof result?.removedKey === "string") state.customIconLibraryRemovedKeys.add(result.removedKey);
     state.customIconLibrary = state.customIconLibrary.filter((candidate) => candidate.value !== entry.value);
     setCustomIconMessage(t("emoji.customLibraryRemoved"));
   } catch (error) {
+    if (!isCurrentAuthenticatedSessionScope(scope)) return;
     setCustomIconMessage(error?.message ?? t("emoji.customLibraryRemoveError"), true);
   } finally {
-    state.customIconLibraryRemovingValues.delete(entry.value);
-    if (state.activeIconPickerTab === "custom") renderCustomIconLibrary();
+    removing.delete(entry.value);
+    if (isCurrentAuthenticatedSessionScope(scope) && state.activeIconPickerTab === "custom") renderCustomIconLibrary();
   }
 }
 
@@ -24949,6 +25001,8 @@ elements.authForm.addEventListener("submit", async (event) => {
       return;
     }
     if (data?.mfaRequired) {
+      // The password step cleared the previous session cookie pending MFA.
+      announceSessionChange();
       showMfaLogin(data);
       return;
     }
@@ -28988,6 +29042,11 @@ window.addEventListener("scroll", () => {
   closePageActionsMenu();
   scheduleFloatingEditorPopoverReposition();
 }, { passive: true });
+
+const announceSessionChange = bindSessionChanges(window, (reason) => {
+  resetAuthenticationSessionState({ clearCommentDrafts: reason === "logout" });
+  setStatus(t("status.loginRequired"));
+});
 
 boot();
 

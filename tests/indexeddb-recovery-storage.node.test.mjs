@@ -256,6 +256,86 @@ test("logout detects only the selected account's retained legacy copies", async 
   } finally { storage.close(); }
 });
 
+test("confirmed logout removes only verified unchanged legacy drafts and collaboration copies", async () => {
+  const indexedDb = new FakeIndexedDb();
+  const legacy = new MemoryStorage();
+  const draft = createPageDraftStore(legacy, { sourceId: "tab" });
+  const account = "alice:a";
+  const prefix = "brainvault.pageDraft.v2:";
+  const collab = "brainvault.collaborationRecovery.v1";
+  const options = { migrationPrefixes: [prefix, collab] };
+  const direct = prefix + "alice%3Aa:page:tab";
+  const peer = collab + ":alice%3Aa:page:tab";
+  for (const userId of [account, "alice"]) {
+    assert.ok(draft.saveTitle({ userId, pageId: "page", value: "draft", expectedVersion: 1, revision: 1 }));
+  }
+  legacy.setItem(peer, JSON.stringify({
+    schemaVersion: 1, accountId: account, pageId: "page", sourceId: "tab", generation: "v1", update: "AQID"
+  }));
+  const storage = await createIndexedDbRecoveryStorage(indexedDb, legacy, options);
+  try {
+    const confirmation = storage.prepareLegacyLogout(account);
+    assert.ok(confirmation.reliable && confirmation.hasCopies);
+    assert.ok(legacy.getItem(peer) && legacy.getItem(direct), "preparing or cancelling must not delete");
+    const drafts = createPageDraftStore(storage);
+    const peers = createCollaborationRecoveryStore(storage);
+    assert.ok(await drafts.removePageIfUnchangedDurably(drafts.inspectUserDrafts(account).records[0]));
+    assert.ok(await peers.removeDurably(account, "page", "tab", null, "v1"));
+    assert.ok(await confirmation.removeConfirmed());
+    assert.equal(legacy.getItem(peer), null);
+    assert.equal(legacy.getItem(direct), null);
+    assert.ok(legacy.getItem(prefix + "alice:page:tab"));
+  } finally { storage.close(); }
+  const reopened = await createIndexedDbRecoveryStorage(indexedDb, legacy, options);
+  try {
+    assert.equal(reopened.getItem(direct), null);
+    assert.equal(reopened.getItem(peer), null);
+  } finally { reopened.close(); }
+});
+
+test("logout also erases verified plaintext migration receipts after the source is gone", async () => {
+  const legacy = new MemoryStorage();
+  const indexedDb = new FakeIndexedDb();
+  const options = { migrationPrefixes: ["brainvault.pageDraft.v2:"] };
+  const first = await createIndexedDbRecoveryStorage(indexedDb, legacy, options);
+  first.close();
+  const original = new MemoryStorage();
+  createPageDraftStore(original, { sourceId: "tab" }).saveTitle({
+    userId: "alice", pageId: "p", value: "old", expectedVersion: 1, revision: 1
+  });
+  const key = original.key(0);
+  const marker = "\u0000brainvault.recoveryLegacyMigration.v1:" + key;
+  const records = indexedDb.databases.get("brainvault-recovery").stores.get("recovery-records");
+  records.set(marker, "exact:" + original.getItem(key));
+  const storage = await createIndexedDbRecoveryStorage(indexedDb, legacy, options);
+  try {
+    const confirmation = storage.prepareLegacyLogout("alice");
+    assert.ok(confirmation.reliable && confirmation.hasCopies);
+    assert.ok(await confirmation.removeConfirmed());
+    assert.equal(records.has(marker), false);
+  } finally { storage.close(); }
+});
+
+test("logout preserves changed, unreadable and account-mismatched legacy records and reports leftovers", async () => {
+  const legacy = new MemoryStorage();
+  const prefix = "brainvault.pageDraft.v2:";
+  const key = prefix + "a:page:tab";
+  const draft = createPageDraftStore(legacy, { sourceId: "tab" });
+  assert.ok(draft.saveTitle({ userId: "a", pageId: "page", value: "first", expectedVersion: 1, revision: 1 }));
+  legacy.setItem(prefix + "a:bad:tab", "invalid");
+  legacy.setItem(prefix + "a:other:tab", legacy.getItem(key).replace('"userId":"a"', '"userId":"b"'));
+  const storage = await createIndexedDbRecoveryStorage(new FakeIndexedDb(), legacy, { migrationPrefixes: [prefix] });
+  try {
+    const confirmation = storage.prepareLegacyLogout("a");
+    assert.equal(confirmation.reliable, false);
+    assert.ok(draft.saveTitle({ userId: "a", pageId: "page", value: "second", expectedVersion: 1, revision: 2 }));
+    assert.equal(await confirmation.removeConfirmed(), false);
+    assert.match(legacy.getItem(key), /second/);
+    assert.ok(legacy.getItem(prefix + "a:other:tab"));
+    assert.equal(legacy.getItem(prefix + "a:bad:tab"), "invalid");
+  } finally { storage.close(); }
+});
+
 test("flush drains recovery writes queued while the barrier is in flight", async () => {
   const indexedDb = new FakeIndexedDb();
   const storage = await createIndexedDbRecoveryStorage(indexedDb, new MemoryStorage(), {

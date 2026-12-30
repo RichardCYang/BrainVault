@@ -40,6 +40,24 @@ test("secret generation prints independent 32-byte base64url values", () => {
   assertValidSecretPair(parseAssignments(result.stdout));
 });
 
+test("database configuration writes replacement metacharacters literally and preserves adjacent values", () => {
+  const workDir = mkdtempSync(join(tmpdir(), "brainvault-db-config-"));
+  try {
+    const envPath = join(workDir, ".env");
+    const password = "test$&$$$'end";
+    writeFileSync(envPath, 'A=keep\r\nDATABASE_URL="mariadb://old:old@localhost/db"\r\nB=keep\r\n');
+    const result = spawnSync(process.execPath, [join(rootDir, "scripts", "db-configure.mjs")], {
+      cwd: workDir, input: "new\n" + password + "\n", encoding: "utf8"
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const url = new URL("mariadb://new@localhost/db");
+    url.password = password;
+    assert.equal(readFileSync(envPath, "utf8"), `A=keep\r\nDATABASE_URL="${url}"\r\nB=keep\r\n`);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("--write fills placeholder values and protects existing secrets", () => {
   const workDir = mkdtempSync(join(tmpdir(), "brainvault-secret-test-"));
   const envPath = join(workDir, ".env");

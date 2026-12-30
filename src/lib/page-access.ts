@@ -1,6 +1,7 @@
 import { db, type DbClient } from "./db.js";
 import { ApiError, notFound } from "./http.js";
-import { toPublicUser } from "./mappers.js";
+import { toPublicUserFanout } from "./mappers.js";
+import { publicProfileSummaryProjection } from "./public-profile-summary.js";
 import { pageSummaryIconSql } from "./icon-value.js";
 import { storedCustomPageCoverSentinel } from "./page-cover.js";
 import type { BlockRow, PageRow, UserRow } from "../types/domain.js";
@@ -16,7 +17,7 @@ export type PageAccess = {
   shareGeneration: string | null;
   collectionId: string | null;
   collectionPermission: CollectionSharePermission | null;
-  owner: ReturnType<typeof toPublicUser>;
+  owner: ReturnType<typeof toPublicUserFanout>;
   shareCount: number;
   collectionArchived: boolean;
 };
@@ -240,7 +241,7 @@ export async function getPageAccess(
   }
 
   const owner = await client.queryOne<OwnerProfileRow>(
-    `SELECT id, username, name, avatar_data, preferred_language, default_collection_icon, theme, created_at, updated_at
+    `SELECT ${publicProfileSummaryProjection()}
      FROM users WHERE id = ?`,
     [page.owner_id]
   );
@@ -254,7 +255,7 @@ export async function getPageAccess(
     shareGeneration,
     collectionId,
     collectionPermission,
-    owner: toPublicUser(owner),
+    owner: toPublicUserFanout(owner),
     shareCount: await getEffectivePageShareCount(pageId, client, collectionId, { lock: lockAccess })
   };
 }

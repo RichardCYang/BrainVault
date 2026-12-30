@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import mariadb, { type Pool } from "mariadb";
+import type { Connection } from "mariadb";
 import { env } from "../config/env.js";
-import { parseDatabaseUrl, databaseOptionsWithSchema } from "./database-url.js";
-import { createClient, db, strictTransactionalSqlMode, transaction, type DbClient } from "./db.js";
+import { parseDatabaseUrl, quoteIdentifier } from "./database-url.js";
+import { withDatabaseMaintenance } from "./database-maintenance.js";
+import { createClient, strictTransactionalSqlMode, transaction, type DbClient } from "./db.js";
 
 const migrationsDir = path.resolve(process.cwd(), "migrations");
 const baselineMigration = "001_init.sql";
@@ -22,7 +23,7 @@ export function splitSqlStatements(sql: string) {
     .filter(Boolean);
 }
 
-async function ensureMigrationTable(client: DbClient = db) {
+async function ensureMigrationTable(client: DbClient) {
   await client.execute(schemaMigrationsTableSql);
 }
 
@@ -99,7 +100,7 @@ export type MigrationSummary = {
   skipped: string[];
 };
 
-async function reconcileBaselineSchema(database: DbClient, source?: Pool) {
+async function reconcileBaselineSchema(database: DbClient, source: Connection) {
   const baselinePath = path.join(migrationsDir, baselineMigration);
   if (!fs.existsSync(baselinePath)) {
     await ensureMigrationTable(database);
@@ -114,20 +115,18 @@ async function reconcileBaselineSchema(database: DbClient, source?: Pool) {
   return true;
 }
 
-export async function ensureSchema(): Promise<MigrationSummary> {
-  if (!env.MARIADB_ADMIN_URL) return migrate(db);
+export async function ensureSchema(prepare?: (connection: Connection) => Promise<void>): Promise<MigrationSummary> {
   const runtime = parseDatabaseUrl(env.DATABASE_URL, { requireDatabase: true });
-  const admin = parseDatabaseUrl(env.MARIADB_ADMIN_URL, { requireDatabase: false });
-  const pool = mariadb.createPool({
-    ...databaseOptionsWithSchema({ ...admin, database: runtime.database }),
-    connectionLimit: 1, bigIntAsNumber: true, checkNumberRange: true,
-    initSql: strictTransactionalSqlMode
+  const admin = parseDatabaseUrl(env.MARIADB_ADMIN_URL ?? env.DATABASE_URL, { requireDatabase: false });
+  return withDatabaseMaintenance(admin, runtime.database!, async (connection) => {
+    await connection.query(strictTransactionalSqlMode);
+    await prepare?.(connection);
+    await connection.query(`USE ${quoteIdentifier(runtime.database!)}`);
+    return migrate(createClient(connection), connection);
   });
-  try { return await migrate(createClient(pool), pool); }
-  finally { await pool.end(); }
 }
 
-async function migrate(database: DbClient, source?: Pool): Promise<MigrationSummary> {
+async function migrate(database: DbClient, source: Connection): Promise<MigrationSummary> {
   const baselineReconciled = await reconcileBaselineSchema(database, source);
   await ensureMigrationTable(database);
   await reconcileUserIdentifierColumn(database);

@@ -7,8 +7,8 @@ import { ApiError } from "../lib/http.js";
 import { enforceCountryLoginPolicy } from "../lib/country-login-policy.js";
 import { getClientIpAddress } from "../lib/login-history.js";
 import { toPublicUser } from "../lib/mappers.js";
-import { clearAuthSessionCookie, readAuthSessionCookie } from "../lib/session-cookie.js";
-import { ensureAuthSessionForRequest } from "../lib/auth-sessions.js";
+import { browserSessionBinding, clearAuthSessionCookie, readAuthSessionCookie } from "../lib/session-cookie.js";
+import { ensureAuthSessionForRequest, resolveAuthSessionId } from "../lib/auth-sessions.js";
 import { isAllowedCorsOrigin } from "./cors.js";
 import { parseExactHttpOrigin } from "../lib/request-origin.js";
 import type { UserRow } from "../types/domain.js";
@@ -148,6 +148,18 @@ async function authenticateRequest(
     source = selectedSource;
 
     const payload = verifyAuthToken(token);
+    const expectedSession = req.header("x-brainvault-session");
+    const binding = browserSessionBinding(payload.sub, resolveAuthSessionId(token, payload));
+    // Boot must discover the current session. Native image/document requests
+    // also cannot set application headers. Browser API calls after boot can.
+    const browserApiRequest = source === "cookie" && req.originalUrl.startsWith("/api/") && (
+      req.header("sec-fetch-dest") === "empty" || req.header("x-brainvault-workspace-generation") !== undefined
+    );
+    const sessionProbe = req.method === "GET" && req.originalUrl.split("?")[0] === "/api/auth/me";
+    if ((expectedSession !== undefined || (browserApiRequest && !sessionProbe)) && expectedSession !== binding) {
+      // The cookie may belong to a newer sign-in in another tab. Leave it intact.
+      throw new ApiError(401, "SESSION_CHANGED", "The browser session has changed");
+    }
     const user = await db.queryOne<UserRow>(
       `SELECT id, username, name, avatar_data, preferred_language, default_collection_icon, theme, default_page_mode, country_login_mode,
               password_hash, auth_version, attachment_generation, registration_approved, created_at, updated_at
@@ -185,6 +197,7 @@ async function authenticateRequest(
 
     // Session revocation must apply uniformly to cookie and optional bearer credentials.
     const authSessionId = await ensureAuthSessionForRequest(token, payload, req);
+    if (sessionProbe) res.setHeader("X-BrainVault-Session", binding);
     req.auth = { authVersion, workspaceGeneration };
     req.auth.credentialSource = source;
     req.auth.authenticatedAt = payload.authenticatedAt;

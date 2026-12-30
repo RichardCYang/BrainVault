@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { applicationInstanceLockName } from "./database-maintenance.js";
 import { env } from "../config/env.js";
 import { createClient, createDedicatedDbConnection, type DbClient } from "./db.js";
 import { parseDatabaseUrl } from "./database-url.js";
@@ -15,17 +15,11 @@ type ApplicationInstanceLeaseOptions = {
   onLeaseLost(error: unknown): void;
 };
 
-function applicationInstanceLockName() {
-  const database = parseDatabaseUrl(env.DATABASE_URL, { requireDatabase: true }).database!;
-  const databaseId = createHash("sha256").update(database, "utf8").digest("hex").slice(0, 32);
-  return `brainvault.active-instance.${databaseId}`;
-}
-
 export async function acquireApplicationInstanceLease(
   options: ApplicationInstanceLeaseOptions
 ): Promise<ApplicationInstanceLease> {
   const connection = await createDedicatedDbConnection();
-  const lockName = applicationInstanceLockName();
+  const lockName = applicationInstanceLockName(parseDatabaseUrl(env.DATABASE_URL, { requireDatabase: true }).database!);
   let acquired = false;
   let released = false;
   let leaseLost = false;

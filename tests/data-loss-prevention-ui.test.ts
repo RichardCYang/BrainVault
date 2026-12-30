@@ -312,7 +312,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("state.pageEditLockDepth = 0;");
     expect(client).toContain("resetAuthenticationSessionState({ render: false });\n  setAuthenticated(true);");
     expect(client.match(/response\.status === 401\s*&& isCurrentAuthenticatedSessionScope\(authenticationScope\)\s*\) \{\s*resetAuthenticationSessionState\(\);/g)).toHaveLength(3);
-    expect(client).toMatch(/const authenticationDenied = response\.status === 401[\s\S]*?authenticationDenied\s*&& !skipAuthReset\s*&& isCurrentAuthenticatedSessionScope\(authenticationScope\)[\s\S]*?resetAuthenticationSessionState\(\);/);
+    expect(client).toMatch(/const authenticationDenied = response\.status === 401[\s\S]*?authenticationDenied\s*&& \(!skipAuthReset \|\| data\?\.error\?\.code === "SESSION_CHANGED"\)\s*&& isCurrentAuthenticatedSessionScope\(authenticationScope\)[\s\S]*?resetAuthenticationSessionState\(\);/);
 
     const resetStart = client.indexOf("function resetAuthenticationSessionState");
     const resetEnd = client.indexOf("function setAccountMessage", resetStart);

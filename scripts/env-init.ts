@@ -35,6 +35,9 @@ contents = contents
   .replace(generatedPlaceholder, createSecret())
   .replace(generatedPlaceholder, createSecret())
   .replace(generatedDatabasePasswordPlaceholder, createDatabasePassword());
+if (process.platform === "win32") {
+  console.warn("Windows: restrict the project directory and .env ACLs to administrators and the service account.");
+}
 fs.writeFileSync(envPath, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
 try {
   fs.chmodSync(envPath, 0o600);

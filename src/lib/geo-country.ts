@@ -1,8 +1,18 @@
 import { readLimitedJson } from "./limited-json.js";
 import { isPrivateAddress, normalizeClientAddress } from "./network-address.js";
 import net from "node:net";
-const countryApiBaseUrl = (process.env.GEOIP_PROVIDER_URL?.trim() || "https://api.country.is").replace(/\/+$/, "");
-if (new URL(countryApiBaseUrl).protocol !== "https:") throw new Error("GEOIP_PROVIDER_URL must use HTTPS");
+
+// Operators may select a trusted internal Country.is mirror. Only the configured
+// base is used, never a request-supplied destination or a redirect.
+export function countryProviderBaseUrl(value: string) {
+  const url = new URL(value);
+  if (url.protocol !== "https:") throw new Error("GEOIP_PROVIDER_URL must use HTTPS");
+  if (url.username || url.password || url.href.includes("?") || url.href.includes("#")) {
+    throw new Error("GEOIP_PROVIDER_URL must be a base URL without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+const countryApiBaseUrl = countryProviderBaseUrl(process.env.GEOIP_PROVIDER_URL?.trim() || "https://api.country.is");
 const countryApiTimeoutMs = 2_000;
 const countryApiBatchSize = 100;
 const countryApiInfoMaxBytes = 64 * 1024;

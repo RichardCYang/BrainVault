@@ -53,6 +53,12 @@ export type PageDeletionSnapshotComment = {
   body_hash: string;
 };
 
+export type PageDeletionSnapshotDeletedComment = {
+  id: string;
+  page_id: string;
+  row_hash: string;
+};
+
 export type PageDeletionSnapshotVersionHistory = {
   id: string;
   page_id: string;
@@ -107,7 +113,8 @@ export function createPageDeletionSnapshot(
   workspace: PageDeletionSnapshotWorkspace,
   customIconPublications: readonly PageDeletionSnapshotCustomIconPublication[] = [],
   ownerNavigationCollapsed: readonly PageDeletionSnapshotNavigationCollapsed[] = [],
-  ownerNavigationOrder: readonly PageDeletionSnapshotNavigationOrder[] = []
+  ownerNavigationOrder: readonly PageDeletionSnapshotNavigationOrder[] = [],
+  deletedComments: readonly PageDeletionSnapshotDeletedComment[] = []
 ) {
   if (!workspace?.ownerId || !Number.isSafeInteger(workspace.generation) || workspace.generation < 1) {
     throw new Error("Invalid page deletion workspace generation");
@@ -204,6 +211,11 @@ export function createPageDeletionSnapshot(
         comment.body_hash
       ])}\n`
     );
+  }
+  for (const row of [...deletedComments].sort((left, right) =>
+    compareText(left.page_id, right.page_id) || compareText(left.id, right.id)
+  )) {
+    hash.update(`deleted-comment\0${JSON.stringify([row.page_id, row.id, row.row_hash])}\n`);
   }
   for (const version of [...versionHistory].sort((left, right) =>
     compareText(left.page_id, right.page_id)

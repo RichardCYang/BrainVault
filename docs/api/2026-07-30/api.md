@@ -2,6 +2,8 @@
 
 Most API routes use the `HttpOnly`, `SameSite=Strict` `brainvault_session` cookie. The cookie is `Secure` for configured HTTPS deployments, and compatibility bearer sessions default to disabled in production. Password, direct-passkey, and MFA completion never return the JWT in JSON, and the built-in browser client never stores it in `localStorage`. Accounts with MFA enabled receive a temporary opaque MFA session during password login and receive the normal authentication cookie only after completing a TOTP or passkey challenge. A discoverable passkey can instead complete the separate username-less primary login ceremony directly from the sign-in screen.
 
+For browser API calls using cookies, keep the `X-BrainVault-Session` response header from sign-in or the initial `GET /api/auth/me` in tab memory. Send it on subsequent authenticated requests and adopt the new value after successful credential rotation. The header alone cannot authenticate a request. On `401 SESSION_CHANGED`, clear the old view and pending actions. Never replay those actions under a different sign-in. Proxies must forward this header in both directions.
+
 ## Route overview
 
 | Method | Route | Description |

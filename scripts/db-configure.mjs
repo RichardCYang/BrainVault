@@ -41,7 +41,7 @@ function updateDatabaseUrl(contents, databaseUrl) {
   const databaseUrlLine = /^[\t ]*(?:export[\t ]+)?DATABASE_URL[\t ]*=.*$/gm;
 
   if (contents.match(databaseUrlLine)) {
-    return contents.replace(databaseUrlLine, assignment);
+    return contents.replace(databaseUrlLine, () => assignment);
   }
 
   if (contents.length === 0) {
@@ -123,6 +123,9 @@ async function main() {
 
   const updatedContents = updateDatabaseUrl(baseContents, databaseUrl.toString());
   const temporaryPath = `${envPath}.${randomUUID()}.tmp`;
+  if (process.platform === "win32") {
+    console.warn("Windows: restrict the project directory and .env ACLs to administrators and the service account.");
+  }
   try {
     fs.writeFileSync(temporaryPath, updatedContents, { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
     fs.renameSync(temporaryPath, envPath);

@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { createHash } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
 import {
@@ -18,8 +19,17 @@ const baseCookieOptions = {
   path: "/"
 };
 
+// A tab can identify its intended session without reading the HttpOnly cookie.
+// Renewal keeps the session ID, while a new login or credential rotation changes it.
+export function browserSessionBinding(userId: string, sessionId: string) {
+  return createHash("sha256").update(JSON.stringify(["brainvault:browser:v1", userId, sessionId])).digest("hex");
+}
+
 export function setAuthSessionCookie(res: Response, token: string) {
   const decoded = jwt.decode(token);
+  if (decoded && typeof decoded === "object" && decoded.sub && typeof decoded.sessionId === "string") {
+    res.setHeader("X-BrainVault-Session", browserSessionBinding(String(decoded.sub), decoded.sessionId));
+  }
   const expires =
     decoded && typeof decoded === "object" && typeof decoded.exp === "number"
       ? new Date(decoded.exp * 1000)

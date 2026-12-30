@@ -31,7 +31,8 @@ test("browser mutations retain the workspace generation from the user state that
   const apiEnd = app.indexOf("async function enqueueAccountProfilePatch", apiStart);
   const apiSource = app.slice(apiStart, apiEnd);
   const scopeCapture = apiSource.indexOf("const authenticationScope = captureAuthenticatedSessionScope()");
-  const generationHeader = apiSource.indexOf('"X-BrainVault-Workspace-Generation"', scopeCapture);
+  assert.match(app, /function authenticatedRequestHeaders\(scope, initial\)[\s\S]*?headers.set\("X-BrainVault-Workspace-Generation", String\(scope.workspaceGeneration\)\)/);
+  const generationHeader = apiSource.indexOf('authenticatedRequestHeaders(authenticationScope, requestOptions.headers)', scopeCapture);
   const transportDispatch = apiSource.indexOf("await fetchApiResponseText(", generationHeader);
   const synchronousDispatchFence = apiSource.indexOf(
     "beforeDispatch: assertRequestDispatchCurrent",

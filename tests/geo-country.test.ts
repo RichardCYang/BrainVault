@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  countryProviderBaseUrl,
   getCountryDatasetUpdatedAt,
   isCountryPolicyLocalNetworkIp,
   isPublicCountryLookupIp,
@@ -18,6 +19,13 @@ afterEach(() => {
 });
 
 describe("GeoIP country lookup", () => {
+  it("accepts an approved internal HTTPS mirror and rejects ambiguous provider URLs", () => {
+    expect(countryProviderBaseUrl("https://geo.internal:8443/country/")).toBe("https://geo.internal:8443/country");
+    for (const url of ["http://geo.internal", "https://user@geo.internal", "https://geo.internal/?url=", "https://geo.internal/#x"]) {
+      expect(() => countryProviderBaseUrl(url)).toThrow();
+    }
+  });
+
   it("normalizes mapped IPv4 and excludes addresses that cannot have a public country", () => {
     expect(normalizeCountryLookupIp("::ffff:8.8.8.8")).toBe("8.8.8.8");
     expect(isPublicCountryLookupIp("8.8.8.8")).toBe(true);

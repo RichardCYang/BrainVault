@@ -1,4 +1,6 @@
 import { inspectStorageKeys } from "./storage-snapshot.js";
+import { createPageDraftStore } from "./draft-store.js";
+import { createCollaborationRecoveryStore } from "./collaboration-recovery-store.js";
 
 const defaultDatabaseName = "brainvault-recovery";
 const defaultStoreName = "recovery-records";
@@ -881,7 +883,80 @@ export async function createIndexedDbRecoveryStorage(
     }, { operation: "delete", key });
   }
 
+  function prepareLegacyLogout(accountId) {
+    if (typeof accountId !== "string" || !accountId) throw new TypeError("Missing logout account");
+    const suffix = encodeURIComponent(accountId) + ":";
+    const accountPrefixes = ["brainvault.pageDraft.v2:" + suffix, "brainvault.collaborationRecovery.v1:" + suffix];
+    const matches = (key) => accountPrefixes.some((prefix) => key.startsWith(prefix));
+    // Validate the exact bytes shown for confirmation with the same key/body
+    // checks as the recovery UI. A prefix alone is not proof of ownership.
+    function valid(key, value) {
+      const copy = { length: 1, key: () => key, getItem: () => value };
+      const inspection = key.startsWith(accountPrefixes[0])
+        ? createPageDraftStore(copy).inspectUserDrafts(accountId)
+        : createCollaborationRecoveryStore(copy).inspectAccountRecords(accountId);
+      return inspection.reliable && inspection.records.length === 1;
+    }
+
+    const snapshot = inspectStorageKeys(legacyStorage);
+    let reliable = snapshot.reliable;
+    const copies = new Map();
+    for (const key of snapshot.keys) {
+      if (!matches(key)) continue;
+      try {
+        const value = legacyStorage.getItem(key);
+        if (value === null) continue;
+        if (valid(key, value)) copies.set(key, value);
+        else reliable = false;
+      } catch { reliable = false; }
+    }
+    // Pre-Web-Crypto receipts can contain plaintext even if the legacy key
+    // was already removed. Keep hashed migration receipts for rollback safety.
+    const receipts = [];
+    for (const [markers, markerKey] of [
+      [legacyMigrationMarkers, getLegacyMigrationMarkerKey],
+      [legacyLineageMarkers, getLegacyLineageMarkerKey]
+    ]) {
+      for (const [key, value] of markers) {
+        if (!matches(key) || !value.startsWith("exact:")) continue;
+        if (valid(key, value.slice(6))) receipts.push({ key, value, markers, id: markerKey(key) });
+        else reliable = false;
+      }
+    }
+    return {
+      reliable,
+      hasCopies: copies.size > 0 || receipts.length > 0,
+      async removeConfirmed() {
+        // Web Storage has no atomic compare-and-delete. Never await between
+        // comparing the confirmed bytes and removing an unchanged fallback.
+        for (const [key, value] of copies) {
+          if (legacyStorage.getItem(key) === value) legacyStorage.removeItem(key);
+        }
+        if (receipts.length) await enqueue(async () => {
+          const tx = createStrictWriteTransaction(db, storeName);
+          const store = tx.objectStore(storeName);
+          const complete = transactionComplete(tx);
+          const removed = [];
+          for (const receipt of receipts) {
+            const current = store.get(receipt.key);
+            const marker = store.get(receipt.id);
+            marker.onsuccess = () => {
+              if (current.result || marker.result?.value !== receipt.value) return;
+              if (legacyStorage.getItem(receipt.key) !== null) return;
+              store.delete(receipt.id);
+              removed.push(receipt);
+            };
+          }
+          await complete;
+          for (const receipt of removed) receipt.markers.delete(receipt.key);
+        }, { operation: "legacy-logout" });
+        return !api.hasLegacyRecoveryCopies(accountPrefixes);
+      }
+    };
+  }
+
   const api = {
+    prepareLegacyLogout,
     hasLegacyRecoveryCopies(accountPrefixes) {
       const matches = (key) => accountPrefixes.some((prefix) => key.startsWith(prefix));
       const snapshot = inspectStorageKeys(legacyStorage);

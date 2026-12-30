@@ -17,76 +17,57 @@ function normalizeStoredEntry(entry) {
   };
 }
 
-async function request(path, options = {}) {
-  const headers = new Headers(options.headers ?? {});
-  let body = options.body;
-  if (body && typeof body === "object" && !(body instanceof FormData)) {
-    headers.set("Content-Type", "application/json");
-    body = JSON.stringify(body);
+export function bindCustomIconLibrary(api) {
+  async function listCustomIconLibrary(userId) {
+    if (typeof userId !== "string" || !userId) return { entries: [], removedKeys: [] };
+    const data = await api(customIconApiPath);
+    const entries = (Array.isArray(data?.icons) ? data.icons : [])
+      .map(normalizeStoredEntry)
+      .filter(Boolean)
+      .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+      .slice(0, customIconLibraryLimit);
+    const removedKeys = (Array.isArray(data?.removedKeys) ? data.removedKeys : [])
+      .filter((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
+    return { entries, removedKeys };
   }
 
-  const response = await fetch(path, {
-    ...options,
-    credentials: "include",
-    headers,
-    body
-  });
-  if (!response.ok) {
-    const error = new Error(`CUSTOM_ICON_LIBRARY_HTTP_${response.status}`);
-    error.status = response.status;
-    throw error;
+  async function rememberCustomIconLibraryEntry(userId, value) {
+    if (
+      typeof userId !== "string"
+      || !userId
+      || typeof value !== "string"
+      || !value.startsWith("image:")
+    ) return;
+
+    await api(`${customIconApiPath}/restore`, {
+      method: "POST",
+      body: { value }
+    });
   }
-  if (response.status === 204) return null;
-  return response.json();
-}
 
-export async function listCustomIconLibrary(userId) {
-  if (typeof userId !== "string" || !userId) return { entries: [], removedKeys: [] };
-  const data = await request(customIconApiPath);
-  const entries = (Array.isArray(data?.icons) ? data.icons : [])
-    .map(normalizeStoredEntry)
-    .filter(Boolean)
-    .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-    .slice(0, customIconLibraryLimit);
-  const removedKeys = (Array.isArray(data?.removedKeys) ? data.removedKeys : [])
-    .filter((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
-  return { entries, removedKeys };
-}
+  async function rememberCustomIconLibraryEntries(userId, entries) {
+    if (typeof userId !== "string" || !userId || !Array.isArray(entries) || !entries.length) return;
+    const values = [...new Set(entries
+      .map((entry) => entry?.value)
+      .filter((value) => typeof value === "string" && uploadedCustomIconValuePattern.test(value)))]
+      .slice(0, customIconLibraryLimit);
+    if (!values.length) return;
 
-export async function rememberCustomIconLibraryEntry(userId, value) {
-  if (
-    typeof userId !== "string"
-    || !userId
-    || typeof value !== "string"
-    || !value.startsWith("image:")
-  ) return;
+    await api(`${customIconApiPath}/touch`, {
+      method: "POST",
+      body: { values }
+    });
+  }
 
-  await request(`${customIconApiPath}/restore`, {
-    method: "POST",
-    body: { value }
-  });
-}
+  async function removeCustomIconLibraryEntry(userId, value) {
+    if (typeof userId !== "string" || !userId || typeof value !== "string") return null;
+    return api(customIconApiPath, {
+      method: "DELETE",
+      body: { value }
+    });
+  }
 
-export async function rememberCustomIconLibraryEntries(userId, entries) {
-  if (typeof userId !== "string" || !userId || !Array.isArray(entries) || !entries.length) return;
-  const values = [...new Set(entries
-    .map((entry) => entry?.value)
-    .filter((value) => typeof value === "string" && uploadedCustomIconValuePattern.test(value)))]
-    .slice(0, customIconLibraryLimit);
-  if (!values.length) return;
-
-  await request(`${customIconApiPath}/touch`, {
-    method: "POST",
-    body: { values }
-  });
-}
-
-export async function removeCustomIconLibraryEntry(userId, value) {
-  if (typeof userId !== "string" || !userId || typeof value !== "string") return null;
-  return request(customIconApiPath, {
-    method: "DELETE",
-    body: { value }
-  });
+  return { listCustomIconLibrary, rememberCustomIconLibraryEntry, rememberCustomIconLibraryEntries, removeCustomIconLibraryEntry };
 }
 
 export async function customIconLibraryValueKey(value) {

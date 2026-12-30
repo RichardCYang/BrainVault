@@ -1,9 +1,9 @@
 import "dotenv/config";
+import { withDatabaseMaintenance } from "../src/lib/database-maintenance.js";
 import mariadb, { type Pool } from "mariadb";
 import {
   assertSecureDatabaseTransport,
   databaseOptionsWithSchema,
-  databaseOptionsWithoutSchema,
   parseDatabaseUrl,
   quoteIdentifier,
   quoteString
@@ -57,45 +57,42 @@ async function main() {
   const admin = parseDatabaseUrl(process.env.MARIADB_ADMIN_URL ?? databaseUrl, { requireDatabase: false });
   const usingAdminUrl = Boolean(process.env.MARIADB_ADMIN_URL);
 
-  let adminPool: Pool | undefined;
   let targetPool: Pool | undefined;
 
   try {
-    adminPool = mariadb.createPool({
-      ...databaseOptionsWithoutSchema(admin),
-      connectionLimit: 1
-    });
-    await adminPool.query(
-      `CREATE DATABASE IF NOT EXISTS ${quoteIdentifier(target.database!)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-    );
-    console.log(`Database ready: ${target.database}`);
+    await withDatabaseMaintenance(admin, target.database!, async (connection) => {
+      await connection.query(
+        `CREATE DATABASE IF NOT EXISTS ${quoteIdentifier(target.database!)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+      console.log(`Database ready: ${target.database}`);
 
-    if (usingAdminUrl) {
-      for (const accountHost of databaseUserHosts) {
-        const account = `${quoteString(target.user)}@${quoteString(accountHost)}`;
-        await adminPool.query(
-          `CREATE USER IF NOT EXISTS ${account} IDENTIFIED BY ${quoteString(target.password)}`
-        );
-        await adminPool.query(
-          `ALTER USER ${account} IDENTIFIED BY ${quoteString(target.password)}`
-        );
-        await adminPool.query(
-          `GRANT SELECT, INSERT, UPDATE, DELETE ` +
-          `ON ${quoteIdentifier(target.database!)}.* TO ${account}`
-        );
+      if (usingAdminUrl) {
+        for (const accountHost of databaseUserHosts) {
+          const account = `${quoteString(target.user)}@${quoteString(accountHost)}`;
+          await connection.query(
+            `CREATE USER IF NOT EXISTS ${account} IDENTIFIED BY ${quoteString(target.password)}`
+          );
+          await connection.query(
+            `ALTER USER ${account} IDENTIFIED BY ${quoteString(target.password)}`
+          );
+          await connection.query(
+            `GRANT SELECT, INSERT, UPDATE, DELETE ` +
+            `ON ${quoteIdentifier(target.database!)}.* TO ${account}`
+          );
+        }
+        await connection.query(`DROP USER IF EXISTS ${quoteString(target.user)}@'%'`);
+        console.log(`User ready on exact hosts: ${databaseUserHosts.join(", ")}`);
+      } else {
+        console.log("MARIADB_ADMIN_URL is not set. Skipped user creation/grants and used DATABASE_URL credentials.");
       }
-      await adminPool.query(`DROP USER IF EXISTS ${quoteString(target.user)}@'%'`);
-      console.log(`User ready on exact hosts: ${databaseUserHosts.join(", ")}`);
-    } else {
-      console.log("MARIADB_ADMIN_URL is not set. Skipped user creation/grants and used DATABASE_URL credentials.");
-    }
 
-    targetPool = mariadb.createPool({
-      ...databaseOptionsWithSchema(target),
-      connectionLimit: 1
+      targetPool = mariadb.createPool({
+        ...databaseOptionsWithSchema(target),
+        connectionLimit: 1
+      });
+      await targetPool.query("SELECT 1 AS ok");
+      console.log("Connection check passed.");
     });
-    await targetPool.query("SELECT 1 AS ok");
-    console.log("Connection check passed.");
   } catch (error) {
     console.error("MariaDB initialization failed.");
     console.error("Make sure a MariaDB server is running and DATABASE_URL points to it.");
@@ -103,7 +100,6 @@ async function main() {
     throw redactInitSqlError(error);
   } finally {
     await closePool(targetPool);
-    await closePool(adminPool);
   }
 }
 

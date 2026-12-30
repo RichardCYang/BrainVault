@@ -125,8 +125,16 @@ export class TransactionCommitOutcomeUnknownError extends Error {
   }
 }
 
-export async function transaction<Result>(fn: (client: DbClient) => Promise<Result>, source = pool) {
-  const conn = await source.getConnection();
+export async function transaction<Result>(fn: (client: DbClient) => Promise<Result>, source: Pool | Connection = pool) {
+  // Maintenance uses one caller-owned connection across multiple transactions.
+  let pooled: PoolConnection | undefined;
+  let conn: Connection;
+  if ("getConnection" in source) {
+    pooled = await source.getConnection();
+    conn = pooled;
+  } else {
+    conn = source;
+  }
   let commitStarted = false;
   let rollbackFailed = false;
 
@@ -146,21 +154,19 @@ export async function transaction<Result>(fn: (client: DbClient) => Promise<Resu
     if (commitStarted) throw new TransactionCommitOutcomeUnknownError(error);
     throw error;
   } finally {
-    try {
-      const disposable = conn as PoolConnection & {
-        end?: () => Promise<void>;
-        destroy?: () => void;
-      };
-      if (rollbackFailed && typeof disposable.end === "function") {
-        await disposable.end().catch(() => {
-          disposable.destroy?.();
-        });
-      } else {
-        await conn.release();
-      }
-    } catch (releaseError) {
-      console.error("Failed to release a database connection", releaseError);
+    if (pooled) await releaseTransactionConnection(pooled, rollbackFailed);
+  }
+}
+
+async function releaseTransactionConnection(conn: PoolConnection, rollbackFailed: boolean) {
+  try {
+    if (rollbackFailed) {
+      await conn.end().catch(() => conn.destroy());
+    } else {
+      await conn.release();
     }
+  } catch (releaseError) {
+    console.error("Failed to release a database connection", releaseError);
   }
 }
 
