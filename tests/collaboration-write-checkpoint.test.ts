@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessCollaborationWriteCheckpoint } from "../src/lib/collaboration-protocol.js";
+import { assessCollaborationWriteCheckpoint, currentCollaborationMaterializationVersion } from "../src/lib/collaboration-protocol.js";
 
 describe("collaboration durable-room freshness checkpoint", () => {
   it("accepts an ordinary write only when the room includes the durable tip", () => {
@@ -75,7 +75,8 @@ describe("collaboration durable-room freshness checkpoint", () => {
       durableUpdateId: 12,
       roomUpdateId: 12,
       snapshot: true,
-      snapshotBaseUpdateId: 12
+      snapshotBaseUpdateId: 12,
+      materialization: { materializedUpdateId: 12, materializationVersion: currentCollaborationMaterializationVersion }
     })).toEqual({ accepted: true });
 
     expect(assessCollaborationWriteCheckpoint({
@@ -88,5 +89,15 @@ describe("collaboration durable-room freshness checkpoint", () => {
       currentUpdateId: 12,
       reason: "snapshot-base-mismatch"
     });
+  });
+
+  it.each([
+    undefined,
+    { materializedUpdateId: 11, materializationVersion: currentCollaborationMaterializationVersion },
+    { materializedUpdateId: 12, materializationVersion: 1 }
+  ])("defers client compaction without a trusted SQL checkpoint (%j)", (materialization) => {
+    expect(assessCollaborationWriteCheckpoint({
+      durableUpdateId: 12, roomUpdateId: 12, snapshot: true, snapshotBaseUpdateId: 12, materialization
+    })).toEqual({ accepted: false, currentUpdateId: 12, reason: "snapshot-not-materialized" });
   });
 });

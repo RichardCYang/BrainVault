@@ -56,7 +56,7 @@ import { toBlocksWithinPageBudget, toPublicUserFanout } from "../lib/mappers.js"
 import { publicProfileSummaryProjection } from "../lib/public-profile-summary.js";
 import { renderBlockHtml } from "../lib/markdown.js";
 import { changedAccordionImages } from "../lib/accordion-image-references.js";
-import { assertNewAccordionImages } from "../lib/custom-icons.js";
+import { assertMaterializedAccordionImages } from "../lib/custom-icons.js";
 import { prepareBlockContent } from "../lib/collaboration-block-content.js";
 import {
   assertStructuredBlockMetadataIntegrity,
@@ -69,9 +69,9 @@ import {
   diffPageVersionBlocks,
   diffPageVersionPage,
   loadPageVersionActors,
-  recordPageVersion,
-  toPageVersionActor
+  recordPageVersion
 } from "../lib/page-version-history.js";
+import { pendingCollaborationActorIds, type CollaborationUpdateActors } from "../lib/collaboration-actors.js";
 import {
   currentCollaborationMaterializationVersion,
   isUnsupportedCollaborationMaterializationVersion,
@@ -135,11 +135,12 @@ async function capturePageCommentMutationAdmission(
   // owner restores their workspace. Capture both the owner generation and the
   // effective grant so a request cannot adopt a replacement page generation.
   const row = await db.queryOne<{
+    id: string;
     owner_id: string;
     attachment_generation: number | bigint | string;
     access_share_generation: string | null;
   }>(
-    `SELECT p.owner_id,
+    `SELECT p.id, p.owner_id,
             u.attachment_generation,
             CASE
               WHEN p.owner_id = ? THEN NULL
@@ -161,7 +162,7 @@ async function capturePageCommentMutationAdmission(
        )`,
     [userId, userId, userId, pageId, userId]
   );
-  if (!row) throw notFound("Page");
+  if (!row || row.id !== pageId) throw notFound("Page");
 
   const ownerWorkspaceGeneration = Number(row.attachment_generation);
   if (!Number.isSafeInteger(ownerWorkspaceGeneration) || ownerWorkspaceGeneration < 1) {
@@ -222,6 +223,7 @@ async function capturePageShareAdministrationAdmission(
   // Direct grants are owner-controlled capabilities. Preserve the admission
   // snapshot and transaction-bound revalidation across workspace restores.
   const row = await db.queryOne<{
+    id: string;
     owner_id: string;
     attachment_generation: number | bigint | string;
     collection_id: string | null;
@@ -229,7 +231,7 @@ async function capturePageShareAdministrationAdmission(
     collection_share_generation: string | null;
     direct_share_user_id: string | null;
   }>(
-    `SELECT p.owner_id,
+    `SELECT p.id, p.owner_id,
             u.attachment_generation,
             pcm.collection_id,
             cs.permission AS collection_permission,
@@ -245,7 +247,7 @@ async function capturePageShareAdministrationAdmission(
      WHERE p.id = ?`,
     [userId, userId, pageId]
   );
-  if (!row) throw notFound("Page");
+  if (!row || row.id !== pageId) throw notFound("Page");
 
   if (row.owner_id !== userId && !(leaving && row.direct_share_user_id === userId)) {
     if (!row.collection_permission && !row.direct_share_user_id) throw notFound("Page");
@@ -429,7 +431,6 @@ type PageCommentCreateMutationReceipt = {
 
 type CollaborationUpdateRow = {
   id: number | bigint;
-  user_id: string;
   update_data: Buffer;
   update_hash: string;
 };
@@ -790,7 +791,7 @@ collaborationRouter.post(
           throw new ApiError(409, "PAGE_COMMENT_LIMIT_REACHED", `A page can contain up to ${maxPageCommentsPerPage} comments`);
         }
         const commentId = createId("cmt");
-        await reserveBackupResourceIds(client, access.page.owner_id, "comment", [commentId]);
+        await reserveBackupResourceIds(client, access.page.owner_id, "comment", [commentId], user.id);
         await client.execute(
           `INSERT INTO page_comments (id, page_id, user_id, body)
            VALUES (?, ?, ?, ?)`,
@@ -1790,7 +1791,7 @@ collaborationRouter.put(
         }
 
         const updateRows = await client.query<CollaborationUpdateRow>(
-          `SELECT id, update_data, user_id, SHA2(update_data, 256) AS update_hash
+          `SELECT id, update_data, SHA2(update_data, 256) AS update_hash
            FROM page_yjs_updates
            WHERE page_id = ?
            ORDER BY id ASC
@@ -1881,13 +1882,12 @@ collaborationRouter.put(
           // Do not fetch or decode the BLOB history a second time under locks.
           // Hash the bounded payloads in SQL so a same-id, same-length compaction
           // cannot make a stale worker replay look current. One extra row detects growth.
-          const currentHistory = await client.query<{
-            id: number;
+          const currentHistory = await client.query<CollaborationUpdateActors & {
             update_bytes: number;
             update_hash: string;
           }>(
             `SELECT id, OCTET_LENGTH(update_data) AS update_bytes,
-                    SHA2(update_data, 256) AS update_hash
+                    SHA2(update_data, 256) AS update_hash, user_id, actor_ids
              FROM page_yjs_updates
              WHERE page_id = ? ORDER BY id ASC LIMIT ? FOR UPDATE`,
             [pageId, updateRows.length + 1]
@@ -1961,7 +1961,7 @@ collaborationRouter.put(
           const newBlockIds = orderedBlocks
             .map((block) => block.id)
             .filter((blockId) => !existingById.has(blockId));
-          await reserveBackupResourceIds(client, attachmentOwnerId, "block", newBlockIds);
+          await reserveBackupResourceIds(client, attachmentOwnerId, "block", newBlockIds, user.id);
           for (let offset = 0; offset < newBlockIds.length; offset += 500) {
             const batch = newBlockIds.slice(offset, offset + 500);
             if (!batch.length) continue;
@@ -1979,6 +1979,7 @@ collaborationRouter.put(
             }
           }
 
+          const addedAccordionImages = new Set<string>();
           for (const block of orderedBlocks) {
             const existing = existingById.get(block.id);
             if (block.type === "ATTACHMENT" && !existing) {
@@ -1994,10 +1995,12 @@ collaborationRouter.put(
             if (existing && existing.type !== "ATTACHMENT" && block.type === "ATTACHMENT") {
               throw new ApiError(400, "ATTACHMENT_TYPE_IMMUTABLE", "Blocks cannot be converted into attachments");
             }
-            const addedAccordionImages = changedAccordionImages(block.type, block.metadata, existing?.metadata);
-            if (addedAccordionImages.length > 0) {
-              await assertNewAccordionImages(addedAccordionImages, attachmentOwnerId, user.id, client);
+            for (const value of changedAccordionImages(block.type, block.metadata, existing?.metadata)) {
+              addedAccordionImages.add(value);
             }
+          }
+          if (addedAccordionImages.size) {
+            await assertMaterializedAccordionImages(addedAccordionImages, attachmentOwnerId);
           }
 
           // Materialization can rewrite or delete any canonical non-attachment row based
@@ -2282,13 +2285,11 @@ collaborationRouter.put(
           await client.execute("DELETE FROM pending_collaboration_blocks WHERE page_id = ?", [pageId]);
           const versionActors = await loadPageVersionActors(
             client,
-            updateRows
-              .filter((row) => Number(row.id) > materializedUpdateId)
-              .map((row) => row.user_id)
+            pendingCollaborationActorIds(currentHistory, materializedUpdateId)
           );
           await recordPageVersion(client, {
             pageId,
-            actors: versionActors.length ? versionActors : [toPageVersionActor(user)],
+            actors: versionActors,
             source: "COLLABORATION",
             changes: [
               ...diffPageVersionPage(versionBeforePage, currentPage),

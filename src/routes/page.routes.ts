@@ -1021,7 +1021,7 @@ async function capturePageCreateParentAdmission(
      WHERE p.id = ?`,
     [userId, parentPageId]
   );
-  if (!row) return null;
+  if (!row || row.page_id !== parentPageId) return null;
   if (row.owner_id !== userId && row.collection_permission !== "ADMIN") return null;
   const ownerWorkspaceGeneration = Number(row.attachment_generation);
   if (!Number.isSafeInteger(ownerWorkspaceGeneration) || ownerWorkspaceGeneration < 1) {
@@ -1085,6 +1085,7 @@ async function capturePageAdministrationMutationAdmission(
   // one statement. A restore can legitimately recreate the same stable page,
   // membership, version, and share-generation identifiers.
   const row = await db.queryOne<{
+    id: string;
     owner_id: string;
     attachment_generation: number | bigint | string;
     collection_id: string | null;
@@ -1092,7 +1093,7 @@ async function capturePageAdministrationMutationAdmission(
     collection_share_generation: string | null;
     direct_share_user_id: string | null;
   }>(
-    `SELECT p.owner_id,
+    `SELECT p.id, p.owner_id,
             u.attachment_generation,
             pcm.collection_id,
             cs.permission AS collection_permission,
@@ -1108,7 +1109,7 @@ async function capturePageAdministrationMutationAdmission(
      WHERE p.id = ?`,
     [userId, userId, pageId]
   );
-  if (!row) throw notFound("Page");
+  if (!row || row.id !== pageId) throw notFound("Page");
 
   if (row.owner_id !== userId) {
     if (!row.collection_permission && !row.direct_share_user_id) throw notFound("Page");
@@ -1722,7 +1723,7 @@ pageRouter.post("/", admitPageProjection, validate({ body: createPageSchema }), 
       // made, and every later recovery point would silently stop existing.
       await assertWorkspacePageCapacity(client, pageOwnerId);
       if (creation.initialMarkdown) await assertWorkspaceBlockCapacity(client, pageOwnerId, 1);
-      await reserveBackupResourceIds(client, pageOwnerId, "page", [id]);
+      await reserveBackupResourceIds(client, pageOwnerId, "page", [id], user.id);
       await assertWorkspaceIconReference(creation.icon, pageOwnerId, user.id, client);
 
       await client.execute(
@@ -1750,7 +1751,7 @@ pageRouter.post("/", admitPageProjection, validate({ body: createPageSchema }), 
 
       if (creation.initialMarkdown) {
         const blockId = createId("blk");
-        await reserveBackupResourceIds(client, pageOwnerId, "block", [blockId]);
+        await reserveBackupResourceIds(client, pageOwnerId, "block", [blockId], user.id);
         await client.execute(
           `INSERT INTO blocks (id, page_id, type, markdown, html_cache, sort_order)
            VALUES (?, ?, 'MARKDOWN', ?, ?, 0)`,

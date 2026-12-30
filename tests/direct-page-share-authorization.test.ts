@@ -91,7 +91,7 @@ beforeEach(() => {
     if (sql.includes("SELECT * FROM tags WHERE owner_id = ? AND name = ?")) return tag;
     if (sql.includes("p.is_collection") && sql.includes("cs.permission AS collection_permission")) {
       const permission = permissions.get(String(params[0]));
-      return { owner_id: owner.id, attachment_generation: 1, is_collection: 1,
+      return { id: collection.id, owner_id: owner.id, attachment_generation: 1, is_collection: 1,
         collection_permission: permission ?? null, collection_share_generation: permission ? collectionGeneration : null,
         page_share_user_id: null };
     }
@@ -123,9 +123,9 @@ beforeEach(() => {
     }
     if (sql.includes("cs.permission AS collection_permission")) {
       const actorId = String(params[0]);
-      if (params[2] !== page.id) return undefined;
+      if (String(params[2]).toLowerCase() !== page.id) return undefined;
       return {
-        owner_id: owner.id, attachment_generation: 1, collection_id: collection.id,
+        id: page.id, owner_id: owner.id, attachment_generation: 1, collection_id: collection.id,
         collection_permission: permissions.get(actorId) ?? null,
         collection_share_generation: permissions.has(actorId) ? collectionGeneration : null,
         direct_share_user_id: actorId === editor.id ? editor.id : null
@@ -136,6 +136,37 @@ beforeEach(() => {
 });
 
 describe("Canonical workspace identifiers", () => {
+  it("returns 404 before checking roles for case-aliased page and collection IDs", async () => {
+    const app = request(createApp());
+    const alias = page.id.toUpperCase();
+    for (const operation of [
+      app.patch(`/api/pages/${alias}`).send({ title: "Changed", expectedVersion: 1 }),
+      app.post(`/api/pages/${alias}/shares`).send({ username: outsider.username }),
+      app.post(`/api/collections/${collection.id.toUpperCase()}/shares`).send({ username: outsider.username, permission: "READ" })
+    ]) {
+      await operation.set("Cookie", cookieFor(writer)).set("Origin", env.PUBLIC_ORIGIN).expect(404);
+    }
+    expect(database.execute.mock.calls.every(([sql]) => sql.includes("user_auth_sessions"))).toBe(true);
+  });
+
+  it("rejects case-aliased targets in comment and block admission", async () => {
+    const query = database.queryOne.getMockImplementation()!;
+    database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+      if (sql.includes("AS access_share_generation")) return { ...page, attachment_generation: 1, access_share_generation: null };
+      return query(sql, params);
+    });
+    const app = request(createApp());
+    const alias = page.id.toUpperCase();
+    for (const operation of [
+      app.post(`/api/pages/${alias}/comments`).send({ body: "comment" }),
+      app.post(`/api/pages/${alias}/blocks`).send({ markdown: "text" })
+    ]) {
+      await operation.set("Cookie", cookieFor(owner)).set("Origin", env.PUBLIC_ORIGIN).expect(404);
+    }
+    expect(database.queryOne.mock.calls.filter(([sql]) => sql.includes("AS access_share_generation"))).toHaveLength(2);
+    expect(database.query.mock.calls.some(([sql]) => sql.includes("FOR UPDATE"))).toBe(false);
+  });
+
   it("requires the stored parent spelling even when the database returns a match", async () => {
     const query = database.queryOne.getMockImplementation()!;
     database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {

@@ -44,6 +44,7 @@ import {
   type CollaborationWriteRejectionReason
 } from "./collaboration-protocol.js";
 import { reserveCollaborationBlocks } from "./collaboration-block-reservations.js";
+import { loadPendingCollaborationActorIds } from "./collaboration-actors.js";
 import { reserveCollaborationStorage } from "./workspace-storage.js";
 import { assertNewAccordionImages } from "./custom-icons.js";
 import { CollaborationDocumentError } from "./collaboration-document.js";
@@ -1124,11 +1125,12 @@ export class PageCollaborationHub {
           if (updateId === undefined) {
             throw new InvalidYjsUpdateError("Stored collaboration history has no compaction checkpoint");
           }
+          const actorIds = await loadPendingCollaborationActorIds(dbClient, pageId, collaborationState.materialized_update_id);
           const replacement = await dbClient.execute<{ affectedRows: number }>(
             `UPDATE page_yjs_updates
-             SET update_data = ?, is_snapshot = 1
+             SET update_data = ?, is_snapshot = 1, actor_ids = ?
              WHERE page_id = ? AND id = ?`,
-            [stateUpdate, pageId, updateId]
+            [stateUpdate, JSON.stringify(actorIds), pageId, updateId]
           );
           if (replacement.affectedRows !== 1) {
             throw new InvalidYjsUpdateError("Stored collaboration history could not be compacted safely");
@@ -1634,7 +1636,11 @@ export class PageCollaborationHub {
           roomUpdateId: room.maxUpdateId,
           roomUpdateHash: room.maxUpdateHash,
           snapshot,
-          snapshotBaseUpdateId: baseUpdateId
+          snapshotBaseUpdateId: baseUpdateId,
+          materialization: {
+            materializedUpdateId: collaborationState.materialized_update_id,
+            materializationVersion: collaborationState.materialization_version
+          }
         });
         if (!checkpoint.accepted) return checkpoint;
 
@@ -1686,13 +1692,23 @@ export class PageCollaborationHub {
           }
           await reserveCollaborationStorage(dbClient, room.pageId, access.page.owner_id, contentDelta);
           await reserveCollaborationBlocks(dbClient, access.page.owner_id, room.pageId, addedBlockIds, addedAttachments,
-            validation.workspaceChange.repairIds);
+            client.user.id, validation.workspaceChange.repairIds);
         }
         await assertNewAccordionImages(validation.newAccordionImages ?? [], access.page.owner_id, client.user.id, dbClient);
+        // The sender of a byte-only compaction or an exact copy of SQL is
+        // not an editor. A server compaction includes the incoming edit.
+        let actorIds: string | null = null;
+        if (snapshot || currentUpdateId === 0) {
+          actorIds = "[]";
+        } else if (durableSnapshot) {
+          actorIds = JSON.stringify(await loadPendingCollaborationActorIds(
+            dbClient, room.pageId, collaborationState.materialized_update_id, client.user.id
+          ));
+        }
         const insert = await dbClient.execute<{ insertId: number | bigint }>(
-          `INSERT INTO page_yjs_updates (page_id, user_id, update_data, is_snapshot)
-           VALUES (?, ?, ?, ?)`,
-          [room.pageId, client.user.id, persistedUpdate, durableSnapshot ? 1 : 0]
+          `INSERT INTO page_yjs_updates (page_id, user_id, update_data, is_snapshot, actor_ids)
+           VALUES (?, ?, ?, ?, ?)`,
+          [room.pageId, client.user.id, persistedUpdate, durableSnapshot ? 1 : 0, actorIds]
         );
         const updateId = toSafeUpdateId(insert.insertId);
         if (durableSnapshot) {

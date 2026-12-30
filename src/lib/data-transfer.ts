@@ -66,7 +66,7 @@ import {
   backupPageCoverUrlSchema,
   storedCustomPageCoverSentinel
 } from "./page-cover.js";
-import { reserveBackupResourceIds } from "./backup-resource-owners.js";
+import { backupIdConflict, reserveBackupResourceIds } from "./backup-resource-owners.js";
 import { createId, windowsReservedDeviceNamePattern } from "./id.js";
 import { portableIdSchema as idSchema } from "../utils/schemas.js";
 import {
@@ -2907,52 +2907,62 @@ function batch<T>(items: T[], size = 500) {
 }
 
 async function assertNoForeignIdConflicts(userId: string, manifest: BrainVaultBackup) {
+  // Check both sources before staging any files. A retired ID should fail
+  // at the same point as a live ID. The transaction still locks ownership.
   for (const ids of batch(manifest.data.pages.map((item) => item.id))) {
     if (!ids.length) continue;
+    const placeholders = ids.map(() => "?").join(",");
     const rows = await db.query<{ id: string; owner_id: string }>(
-      `SELECT id, owner_id FROM pages WHERE id IN (${ids.map(() => "?").join(",")})`,
-      ids
+      `SELECT id, owner_id FROM pages WHERE id IN (${placeholders})
+       UNION ALL SELECT resource_id, owner_id FROM backup_resource_owners
+       WHERE kind = 'page' AND resource_id IN (${placeholders})`,
+      [...ids, ...ids]
     );
-    const conflict = rows.find((row) => row.owner_id !== userId);
-    if (conflict) throw new ApiError(409, "BACKUP_ID_CONFLICT", "The backup contains an identifier owned by another account");
+    if (rows.some((row) => row.owner_id !== userId)) throw backupIdConflict();
   }
   for (const ids of batch(manifest.data.blocks.map((item) => item.id))) {
     if (!ids.length) continue;
+    const placeholders = ids.map(() => "?").join(",");
     const rows = await db.query<{ id: string; owner_id: string }>(
       `SELECT b.id, p.owner_id FROM blocks b INNER JOIN pages p ON p.id = b.page_id
-       WHERE b.id IN (${ids.map(() => "?").join(",")})`,
-      ids
+       WHERE b.id IN (${placeholders})
+       UNION ALL SELECT resource_id, owner_id FROM backup_resource_owners
+       WHERE kind = 'block' AND resource_id IN (${placeholders})`,
+      [...ids, ...ids]
     );
-    const conflict = rows.find((row) => row.owner_id !== userId);
-    if (conflict) throw new ApiError(409, "BACKUP_ID_CONFLICT", "The backup contains an identifier owned by another account");
+    if (rows.some((row) => row.owner_id !== userId)) throw backupIdConflict();
   }
   for (const ids of batch((manifest.data.pageComments ?? []).map((item) => item.id))) {
     if (!ids.length) continue;
+    const placeholders = ids.map(() => "?").join(",");
     const rows = await db.query<{ id: string; owner_id: string }>(
       `SELECT pc.id, p.owner_id FROM page_comments pc INNER JOIN pages p ON p.id = pc.page_id
-       WHERE pc.id IN (${ids.map(() => "?").join(",")})`,
-      ids
+       WHERE pc.id IN (${placeholders})
+       UNION ALL SELECT resource_id, owner_id FROM backup_resource_owners
+       WHERE kind = 'comment' AND resource_id IN (${placeholders})`,
+      [...ids, ...ids]
     );
-    const conflict = rows.find((row) => row.owner_id !== userId);
-    if (conflict) throw new ApiError(409, "BACKUP_ID_CONFLICT", "The backup contains an identifier owned by another account");
+    if (rows.some((row) => row.owner_id !== userId)) throw backupIdConflict();
   }
 }
 
-// During account migration an old block ID may already be reserved, even
-// without a live block. Never claim another workspace's ID or rename files.
-async function remapTransferredBlockConflicts(userId: string, manifest: BrainVaultBackup) {
+// Preserve only the destination's own IDs and file names. A stable mapping
+// avoids charging the permanent ledger again on repeat account transfers.
+async function remapTransferredBlockIds(userId: string, manifest: BrainVaultBackup) {
   if (manifest.source.userId === userId) return;
   const replacements = new Map<string, string>();
   const candidates = manifest.data.blocks.filter((block) => block.type !== "ATTACHMENT").map((block) => block.id);
   for (const ids of batch(candidates)) {
     if (!ids.length) continue;
-    const conflicts = await db.query<{ resource_id: string }>(
-      `SELECT resource_id FROM backup_resource_owners WHERE kind = 'block' AND owner_id <> ?
+    const owned = await db.query<{ resource_id: string }>(
+      `SELECT resource_id FROM backup_resource_owners WHERE kind = 'block' AND owner_id = ?
          AND resource_id IN (${ids.map(() => "?").join(", ")})`, [userId, ...ids]
     );
-    const reserved = new Set(conflicts.map((row) => row.resource_id.toLowerCase()));
+    const reserved = new Set(owned.map((row) => row.resource_id));
     for (const id of ids) {
-      if (reserved.has(id.toLowerCase())) replacements.set(id, createId("blk"));
+      if (reserved.has(id)) continue;
+      const key = JSON.stringify(["transferred-block", userId, manifest.source.userId, id]);
+      replacements.set(id, "blk_" + createHash("sha256").update(key).digest("hex").slice(0, 32));
     }
   }
   if (!replacements.size) return;
@@ -4375,7 +4385,7 @@ export async function importUserDataBackup(
   validateManifestRelations(manifest);
   for (const block of manifest.data.blocks) prepareRestoredBlock(block);
   checkProgress();
-  await remapTransferredBlockConflicts(userId, manifest);
+  await remapTransferredBlockIds(userId, manifest);
   // Check source/count limits before staging files or deleting existing data.
   // Generated HTML is measured incrementally inside importRows' transaction.
   const incomingPageUsage = new Map<string, PageResourceUsage>();
@@ -4654,9 +4664,9 @@ export async function importUserDataBackup(
             "The workspace changed while the backup was being prepared. No data was replaced."
           );
         }
-        await reserveBackupResourceIds(client, userId, "page", manifest.data.pages.map((row) => row.id));
-        await reserveBackupResourceIds(client, userId, "block", manifest.data.blocks.map((row) => row.id));
-        await reserveBackupResourceIds(client, userId, "comment", (manifest.data.pageComments ?? []).map((row) => row.id));
+        await reserveBackupResourceIds(client, userId, "page", manifest.data.pages.map((row) => row.id), userId);
+        await reserveBackupResourceIds(client, userId, "block", manifest.data.blocks.map((row) => row.id), userId);
+        await reserveBackupResourceIds(client, userId, "comment", (manifest.data.pageComments ?? []).map((row) => row.id), userId);
         const destination = resolvePageCollectionMemberships(manifest.data.pages);
         const restoreCollectionSharingPlan = prepareRestoreCollectionSharingPlan(
           approved, userId, manifest.data, lockedWorkspaceSnapshot.collectionShares

@@ -579,6 +579,7 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
   // admit a stale collaborator upload across a workspace restore that reuses
   // the same stable page and share identifiers.
   const row = await db.queryOne<{
+    id: string;
     owner_id: string;
     attachment_generation: number | bigint | string;
     access_share_generation: string | null;
@@ -586,7 +587,7 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
     collection_archived?: number | boolean | null;
     is_collection?: number | boolean | null;
   }>(
-    `SELECT p.owner_id, u.attachment_generation, p.is_archived, p.is_collection,
+    `SELECT p.id, p.owner_id, u.attachment_generation, p.is_archived, p.is_collection,
             COALESCE(col.is_archived, 0) AS collection_archived,
             CASE
               WHEN p.owner_id = ? THEN NULL
@@ -609,7 +610,7 @@ async function capturePageMutationAdmission(pageId: string, userId: string): Pro
        )`,
     [userId, userId, userId, pageId, userId]
   );
-  if (!row) throw notFound("Page");
+  if (!row || row.id !== pageId) throw notFound("Page");
 
   const ownerWorkspaceGeneration = Number(row.attachment_generation);
   if (!Number.isSafeInteger(ownerWorkspaceGeneration) || ownerWorkspaceGeneration < 1) {
@@ -1121,7 +1122,7 @@ blockRouter.post(
             body.parentBlockId,
             body.sortOrder
           );
-          await reserveBackupResourceIds(client, ownerId, "block", [id]);
+          await reserveBackupResourceIds(client, ownerId, "block", [id], user.id);
           movedPath = await moveAttachmentFile(file.path, ownerId, id);
           movedAttachmentGeneration = attachmentGeneration;
           cleanupPath = null;
@@ -1428,7 +1429,7 @@ blockRouter.post("/pages/:pageId/blocks", admitPageProjection, validate({ params
       }
       assertDirectBlockMutationAllowed(lockedAccess);
       assertPageNotArchived(lockedAccess.page);
-      await reserveBackupResourceIds(client, ownerId, "block", [id]);
+      await reserveBackupResourceIds(client, ownerId, "block", [id], user.id);
       assertCanonicalStructuredMetadataPayload(creation.type, creation.metadata);
       const losslessMetadata = assertLosslessStructuredMetadata(creation.type, creation.metadata);
       await assertNewAccordionImages(changedAccordionImages(creation.type, losslessMetadata), ownerId, user.id, client);

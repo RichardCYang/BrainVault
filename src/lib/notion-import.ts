@@ -154,8 +154,8 @@ export async function importNotionZip(
         const usage = await getAttachmentStorageUsage(user.id);
         assertAttachmentStorageLimit(usage.bytes, actualTotalAssetBytes, usage.files, attachmentCount);
       }
-      await reserveBackupResourceIds(client, user.id, "page", pages.map((page) => page.id));
-      await reserveBackupResourceIds(client, user.id, "block", prepared.flatMap(({ blocks }) => blocks.map((block) => block.id)));
+      await reserveBackupResourceIds(client, user.id, "page", pages.map((page) => page.id), user.id);
+      await reserveBackupResourceIds(client, user.id, "block", prepared.flatMap(({ blocks }) => blocks.map((block) => block.id)), user.id);
       for (const { page, blocks } of prepared) {
         await client.execute("INSERT INTO pages (id, owner_id, parent_page_id, title) VALUES (?, ?, ?, ?)",
           [page.id, user.id, page.parentId, page.title]);

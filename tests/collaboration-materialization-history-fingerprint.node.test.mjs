@@ -14,11 +14,11 @@ test("materialization revalidation fingerprints Yjs payload bytes, not only ids 
   const materializeRoute = route.slice(materializeRouteStart);
   assert.match(
     materializeRoute,
-    /SELECT id, update_data, user_id, SHA2\(update_data, 256\) AS update_hash[\s\S]*FOR UPDATE/
+    /SELECT id, update_data, SHA2\(update_data, 256\) AS update_hash[\s\S]*FOR UPDATE/
   );
   assert.match(
     materializeRoute,
-    /SELECT id, OCTET_LENGTH\(update_data\) AS update_bytes,[\s\S]*SHA2\(update_data, 256\) AS update_hash[\s\S]*LIMIT \? FOR UPDATE/
+    /SELECT id, OCTET_LENGTH\(update_data\) AS update_bytes,[\s\S]*SHA2\(update_data, 256\) AS update_hash, user_id, actor_ids[\s\S]*LIMIT \? FOR UPDATE/
   );
   assert.match(
     materializeRoute,

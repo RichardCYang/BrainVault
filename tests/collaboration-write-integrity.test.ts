@@ -75,13 +75,13 @@ describe("collaboration update admission", () => {
     const client = { execute: vi.fn(), queryOne: vi.fn(), query: vi.fn(async () => []) } as unknown as DbClient;
     const id = collaborationBlockPrefix("owner", "page") + "a".repeat(32);
     for (const [owner, page, candidate] of [["different", "page", id], ["owner", "other", id], ["owner", "page", "short"]]) {
-      await expect(reserveCollaborationBlocks(client, owner, page, [candidate], []))
+      await expect(reserveCollaborationBlocks(client, owner, page, [candidate], [], "editor"))
         .rejects.toMatchObject({ code: "BLOCK_ID_CONFLICT" });
     }
     expect(client.execute).not.toHaveBeenCalled();
-    await expect(reserveCollaborationBlocks(client, "owner", "page", [id], [])).resolves.toBeUndefined();
+    await expect(reserveCollaborationBlocks(client, "owner", "page", [id], [], "editor")).resolves.toBeUndefined();
     const repaired = "blk_" + "b".repeat(32);
-    await expect(reserveCollaborationBlocks(client, "owner", "page", [repaired], [], [repaired])).resolves.toBeUndefined();
+    await expect(reserveCollaborationBlocks(client, "owner", "page", [repaired], [], "editor", [repaired])).resolves.toBeUndefined();
   });
 
   it("allows moving an attachment and disallows changing its contents", () => {
@@ -105,7 +105,7 @@ describe("collaboration update admission", () => {
         queryOne: vi.fn(async (sql: string) => pending && sql.includes("pending_collaboration_blocks") ? other : null),
         query: vi.fn(async () => pending ? [] : [other])
       } as unknown as DbClient;
-      await expect(reserveCollaborationBlocks(client, "owner", "page", [other.id], []))
+      await expect(reserveCollaborationBlocks(client, "owner", "page", [other.id], [], "editor"))
         .rejects.toMatchObject({ code: "BLOCK_ID_CONFLICT" });
     }
   });
@@ -115,7 +115,7 @@ describe("collaboration update admission", () => {
       execute: vi.fn(), queryOne: vi.fn(),
       query: vi.fn(async () => [{ ...file, page_id: "page", checked: 0, metadata: JSON.stringify(metadata) }])
     } as unknown as DbClient;
-    const add = (block: typeof file) => reserveCollaborationBlocks(client, "owner", "page", [file.id], [block]);
+    const add = (block: typeof file) => reserveCollaborationBlocks(client, "owner", "page", [file.id], [block], "editor");
     await expect(add(file)).resolves.toBeUndefined();
     await expect(add({ ...file, markdown: "new.txt" })).rejects.toMatchObject({ code: "ATTACHMENT_READ_ONLY" });
   });

@@ -126,7 +126,9 @@ test("F-03 & F-08: direct page share deletion fences Yjs tail under FOR UPDATE a
   assert.match(prepareFn, /if \(type === "ACCORDION"\)[\s\S]*summarizeAccordionData\(getAccordionData\(metadata\)\)/);
   assert.match(prepareFn, /if \(type === "TREEVIEW"\)[\s\S]*summarizeTreeViewData\(getTreeViewData\(metadata\)\)/);
   assert.match(collabRoutes, /changedAccordionImages\(block\.type, block\.metadata, existing\?\.metadata\)/);
-  assert.match(collabRoutes, /assertNewAccordionImages\(addedAccordionImages, attachmentOwnerId, user\.id, client\)/);
+  assert.match(collabRoutes, /assertMaterializedAccordionImages\(addedAccordionImages, attachmentOwnerId\)/);
+  const server = await readProjectFile("src/lib/collaboration-server.ts");
+  assert.match(server, /assertNewAccordionImages\(validation\.newAccordionImages \?\? \[\], access\.page\.owner_id, client\.user\.id, dbClient\)/);
 });
 
 test("F-04: backup restore preserves notion_import_receipts and notion-import requires recent authentication", async () => {

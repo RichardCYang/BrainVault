@@ -254,10 +254,10 @@ it("keeps recovery HEAD metadata-only and charges before fetching a GET body", a
 it("counts new block reservations once and rejects excess growth inside the writing transaction", async () => {
   const client = { query: vi.fn(), queryOne: vi.fn(), execute: vi.fn() };
   client.query.mockResolvedValue([{ resource_id: "old" }]);
-  await reserveBackupResourceIds(client, "owner", "block", ["old", "old"]);
+  await reserveBackupResourceIds(client, "owner", "block", ["old", "old"], "editor");
   expect(client.execute).toHaveBeenCalledOnce();
   client.queryOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ owner_id: "owner" });
-  await expect(reserveBackupResourceIds(client, "owner", "block", ["new", "old"]))
+  await expect(reserveBackupResourceIds(client, "owner", "block", ["new", "old"], "owner"))
     .rejects.toMatchObject({ code: "WORKSPACE_STORAGE_LIMIT" });
   expect(client.execute.mock.calls.at(-1)[1]).toEqual(["owner", 1]);
 });

@@ -1,11 +1,15 @@
 import type { DbClient } from "./db.js";
 import { ApiError } from "./http.js";
 
+export function backupIdConflict() {
+  return new ApiError(409, "BACKUP_ID_CONFLICT", "A resource identifier belongs to another workspace");
+}
+
 // Call in the same transaction as creating rows or restoring a backup.
 // The unique key serializes competing workspaces, even for an ID
 // whose live row is absent. Keep batch and lock order deterministic.
 export async function reserveBackupResourceIds(
-  client: DbClient, ownerId: string, kind: "page" | "block" | "comment", ids: readonly string[]
+  client: DbClient, ownerId: string, kind: "page" | "block" | "comment", ids: readonly string[], actorId: string
 ) {
   const ordered = [...new Set(ids)].sort();
   let newBlockIds = 0;
@@ -31,10 +35,15 @@ export async function reserveBackupResourceIds(
        WHERE kind = ? AND resource_id IN (${batch.map(() => "?").join(", ")}) AND owner_id <> ?
        LIMIT 1 FOR UPDATE`, [kind, ...batch, ownerId]
     );
-    if (conflict) throw new ApiError(409, "BACKUP_ID_CONFLICT", "A resource identifier belongs to another workspace");
+    if (conflict) throw backupIdConflict();
   }
   if (newBlockIds > 0) {
     const { env } = await import("../config/env.js");
+    // Retired IDs still count. Reserve the last quarter of total capacity for
+    // the owner, without charging for replay or materialization a second time.
+    const limit = actorId === ownerId
+      ? env.WORKSPACE_MAX_RESERVED_BLOCK_IDS
+      : Math.floor(env.WORKSPACE_MAX_RESERVED_BLOCK_IDS * 0.75);
     await client.execute(
       `INSERT INTO workspace_block_reservation_usage (owner_id, reserved_count) VALUES (?, ?)
        ON DUPLICATE KEY UPDATE reserved_count = reserved_count + VALUES(reserved_count)`,
@@ -42,7 +51,7 @@ export async function reserveBackupResourceIds(
     );
     const over = await client.queryOne(
       "SELECT owner_id FROM workspace_block_reservation_usage WHERE owner_id = ? AND reserved_count > ? FOR UPDATE",
-      [ownerId, env.WORKSPACE_MAX_RESERVED_BLOCK_IDS]
+      [ownerId, limit]
     );
     if (over) throw new ApiError(413, "WORKSPACE_STORAGE_LIMIT", "The workspace block ID reservation limit was reached");
   }

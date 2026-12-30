@@ -99,7 +99,7 @@ beforeEach(() => {
     return [];
   });
   state.queryOne.mockImplementation(async (sql, params = []) => {
-    if (sql.includes("attachment_generation")) return { id: "usr_budget", owner_id: "usr_budget",
+    if (sql.includes("attachment_generation")) return { id: sql.includes("AS access_share_generation") ? page.id : "usr_budget", owner_id: "usr_budget",
       attachment_generation: 1, access_share_generation: null, is_archived: 0 };
     if (sql.includes("SELECT * FROM pages")) return page;
     if (sql.includes("SELECT * FROM blocks")) return state.blocks.find((b) => b.id === params[0]);

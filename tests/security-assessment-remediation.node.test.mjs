@@ -119,7 +119,7 @@ test('BV-31: owner can purge collection; ADMIN can purge members but not its col
   assert.throws(()=>deletionGate(admin,[child],[]),{code:'PAGE_EDIT_CONFLICT'});
 });
 test('BV-31: direct-grant mutation admission denies delegated ADMIN and retains owner generation binding',async()=>{
-  let row={owner_id:'usr_owner',attachment_generation:7,collection_id:'pag_root',collection_permission:'ADMIN',collection_share_generation:'share_admin'};
+  let row={id:'pag_child',owner_id:'usr_owner',attachment_generation:7,collection_id:'pag_root',collection_permission:'ADMIN',collection_share_generation:'share_admin'};
   const source=section(erase('src/routes/collaboration.routes.ts'),'async function capturePageShareAdministrationAdmission(', 'async function assertPageShareAdministrationOwnerWorkspaceGeneration(');
   const {capturePageShareAdministrationAdmission:admit}=factory(source,{db:{queryOne:async()=>row},ApiError,notFound},['capturePageShareAdministrationAdmission']);
   await assert.rejects(admit('pag_child','usr_admin'),{code:'PAGE_OWNER_REQUIRED'});

@@ -42,7 +42,7 @@ async function attachTags(client: DbClient, ownerId: string, pageId: string, tag
 async function insertBlocks(client: DbClient, ownerId: string, pageId: string, blocks: DemoBlock[]) {
   for (const [sortOrder, block] of blocks.entries()) {
     const id = createId("blk");
-    await reserveBackupResourceIds(client, ownerId, "block", [id]);
+    await reserveBackupResourceIds(client, ownerId, "block", [id], ownerId);
     const metadata = block.metadata ?? null;
     await client.execute(
       `INSERT INTO blocks (id, page_id, type, markdown, html_cache, checked, sort_order, metadata)
@@ -74,7 +74,7 @@ async function createPageIfMissing(
 
   await transaction(async (client) => {
     const pageId = createId("pag");
-    await reserveBackupResourceIds(client, userId, "page", [pageId]);
+    await reserveBackupResourceIds(client, userId, "page", [pageId], userId);
     await client.execute("INSERT INTO pages (id, owner_id, title, icon) VALUES (?, ?, ?, ?)", [
       pageId,
       userId,

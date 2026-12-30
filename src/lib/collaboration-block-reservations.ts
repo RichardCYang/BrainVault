@@ -17,6 +17,7 @@ export async function reserveCollaborationBlocks(
   pageId: string,
   addedBlockIds: readonly string[],
   addedAttachments: CollaborationMaterialization["blocks"],
+  actorId: string,
   repairIds: readonly string[] = []
 ) {
   // Allow older IDs to be reintroduced only on their original page, before
@@ -37,7 +38,7 @@ export async function reserveCollaborationBlocks(
       throw new CollaborationDocumentError("BLOCK_ID_CONFLICT", "Invalid block identifier");
     }
   }
-  await reserveBackupResourceIds(dbClient, ownerId, "block", addedBlockIds);
+  await reserveBackupResourceIds(dbClient, ownerId, "block", addedBlockIds, actorId);
   const uploads = new Map(addedAttachments.map((block) => [block.id, block]));
   const ordered = [...addedBlockIds].sort();
   for (let offset = 0; offset < ordered.length; offset += 500) {

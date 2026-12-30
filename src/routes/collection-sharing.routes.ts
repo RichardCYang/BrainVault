@@ -177,6 +177,7 @@ async function captureCollectionManagementAdmission(
   // admission to both the grant lineage and the owner's workspace generation:
   // a restore boundary must remain authoritative even if stable IDs reappear.
   const row = await db.queryOne<{
+    id: string;
     owner_id: string;
     attachment_generation: number | bigint | string;
     is_collection: boolean;
@@ -184,7 +185,7 @@ async function captureCollectionManagementAdmission(
     collection_share_generation: string | null;
     page_share_user_id: string | null;
   }>(
-    `SELECT p.owner_id, u.attachment_generation, p.is_collection,
+    `SELECT p.id, p.owner_id, u.attachment_generation, p.is_collection,
             cs.permission AS collection_permission,
             cs.generation AS collection_share_generation,
             ps.user_id AS page_share_user_id
@@ -198,7 +199,7 @@ async function captureCollectionManagementAdmission(
      WHERE p.id = ?`,
     [userId, userId, collectionId]
   );
-  if (!row) throw notFound("Page");
+  if (!row || row.id !== collectionId) throw notFound("Page");
 
   const isOwner = row.owner_id === userId;
   const hasAnyAccess = isOwner || row.collection_permission !== null || row.page_share_user_id !== null;

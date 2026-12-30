@@ -2,6 +2,7 @@ import { attachmentTombstoneBytes } from "../src/lib/collaboration-document.ts";
 import { changedAccordionImages } from "../src/lib/accordion-image-references.ts";
 import assert from "node:assert/strict";
 import { reserveBackupResourceIds } from "../src/lib/backup-resource-owners.js";
+import { pendingCollaborationActorIds } from "../src/lib/collaboration-actors.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -67,14 +68,18 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
     },
     async query(sql, params) {
       locked();
-      if (sql.includes("SELECT id, update_data, user_id")) {
+      if (sql.includes("SELECT id, update_data,")) {
         state.blobReads += 1;
         return cloneHistory();
       }
       if (sql.includes("OCTET_LENGTH(update_data) AS update_bytes")) {
+        assert.equal(state.transactionId, 2);
+        assert.ok(sql.includes("user_id, actor_ids"));
         assert.ok(sql.includes("LIMIT ? FOR UPDATE"));
         return state.history.slice(0, params[1]).map((row) => ({
           id: row.id,
+          user_id: row.user_id,
+          actor_ids: row.actor_ids ?? null,
           update_bytes: row.update_data.length,
           update_hash: hashUpdate(row.update_data)
         }));
@@ -103,8 +108,8 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
   };
   const dependencies = {
     prepareBlockContent, changedAccordionImages,
-    async assertNewAccordionImages(images, ownerId, actorId) {
-      state.iconCheck = { images, ownerId, actorId };
+    async assertMaterializedAccordionImages(images, ownerId) {
+      state.iconCheck = { images: [...images], ownerId };
       throw new ApiError(400, "INVALID_CUSTOM_ICON", "Image unavailable");
     },
     ApiError, CollaborationDocumentError, CollaborationValidationCapacityError, attachmentTombstoneBytes,
@@ -175,9 +180,9 @@ function setup({ duringReplay, beforeRequest, workerError } = {}) {
       }
     },
     async removeDeletedAttachmentFiles() { throw new Error("No attachments in this fixture"); },
-    async loadPageVersionActors() { return []; },
-    async recordPageVersion() { locked(); },
-    toPageVersionActor: (user) => user,
+    pendingCollaborationActorIds,
+    async loadPageVersionActors(_client, ids) { return ids.map((id) => ({ id })); },
+    async recordPageVersion(_client, version) { locked(); state.version = version; },
     diffPageVersionPage: () => [], diffPageVersionBlocks: () => [],
     toBlock: (block) => block,
     assertLosslessStructuredMetadata: (_type, value) => value
@@ -216,6 +221,23 @@ test("snapshot replay runs between transactions and commits only after reauthori
   assert.equal(h.state.writes.length, 3);
   assert.match(h.state.writes[2].sql, /DELETE FROM pending_collaboration_blocks WHERE page_id = \?/);
   assert.ok(h.state.writes.every((write) => write.transaction === 2));
+});
+
+test("a compacted snapshot keeps all pending editors and excludes the replay caller", async () => {
+  const h = setup({ beforeRequest(s) {
+    s.checkpoint.materialized_update_id = 3;
+    s.history[0].actor_ids = JSON.stringify(["earlier", "later"]);
+  } });
+  const { error } = await h.run();
+  assert.equal(error, undefined);
+  assert.deepEqual(h.state.version.actors, [{ id: "earlier" }, { id: "later" }]);
+});
+
+test("a pure compaction does not credit the sender or the materializer", async () => {
+  const h = setup({ beforeRequest(s) { s.history[0].actor_ids = []; } });
+  const { error } = await h.run();
+  assert.equal(error, undefined);
+  assert.deepEqual(h.state.version.actors, []);
 });
 
 test("an already materialized snapshot never dispatches a worker", async () => {
@@ -288,7 +310,7 @@ test("over-budget history is rejected before BLOB loading or worker dispatch", a
   assert.equal(h.state.writes.length, 0);
 });
 
-test("materialization rechecks new accordion icons as the requesting editor", async () => {
+test("materialization rechecks new accordion files against the owner workspace", async () => {
   const icon = "image:/upload/icons/owner/i.png";
   const h = setup({ beforeRequest: (s) => {
     s.storedBlocks = [{ id: "b", type: "ACCORDION", metadata: null }];
@@ -297,7 +319,7 @@ test("materialization rechecks new accordion icons as the requesting editor", as
   } });
   const { error } = await h.run();
   assert.equal(error?.code, "INVALID_CUSTOM_ICON");
-  assert.deepEqual(h.state.iconCheck, { images: [icon], ownerId: "owner", actorId: "editor" });
+  assert.deepEqual(h.state.iconCheck, { images: [icon], ownerId: "owner" });
   assert.equal(h.state.checkpoint.materialized_update_id, 0);
 });
 

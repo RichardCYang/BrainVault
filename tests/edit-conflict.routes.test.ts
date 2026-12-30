@@ -85,7 +85,7 @@ beforeEach(() => {
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
     if (sql.includes("AS direct_share_user_id") && params[2] === database.page.id) {
-      return { owner_id: user.id, attachment_generation: user.attachment_generation, collection_id: null };
+      return { id: database.page.id, owner_id: user.id, attachment_generation: user.attachment_generation, collection_id: null };
     }
     if (sql.includes("SELECT u.id FROM users u JOIN pages p")) return user;
     if (sql.includes("AS page_content")) return { content: 1024, history: 256, page_content: 1024, page_history: 256 };

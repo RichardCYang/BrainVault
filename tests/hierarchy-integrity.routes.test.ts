@@ -79,7 +79,7 @@ beforeEach(() => {
     if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
     if (sql.includes("AS direct_share_user_id") && database.pages.has(String(params[2]))) {
-      return { owner_id: user.id, attachment_generation: 1, collection_id: null };
+      return { id: params[2], owner_id: user.id, attachment_generation: 1, collection_id: null };
     }
     if (sql.includes("FROM pages WHERE id = ?")) {
       return database.pages.get(String(params[0]));

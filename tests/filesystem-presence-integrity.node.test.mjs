@@ -26,5 +26,7 @@ test("restoring a custom icon library entry rolls back on uncertain filesystem e
   const restoreSource = customIconsSource.slice(restoreStart, restoreEnd);
   assert.ok(restoreStart >= 0 && restoreEnd > restoreStart);
   assert.match(restoreSource, /DELETE FROM custom_icon_library_removals/);
-  assert.match(restoreSource, /catch \(error\) \{[\s\S]*?isDefinitivePathAbsenceError\(error\)[\s\S]*?throw error;/);
+  assert.match(restoreSource, /!await hasExactIconFiles\(\[filePath\]\)[\s\S]*?throw new ApiError/);
+  const check = customIconsSource.slice(customIconsSource.indexOf("async function hasExactIconFiles"), customIconsSource.indexOf("async function assertWorkspaceIconFiles"));
+  assert.match(check, /catch \(error\) \{[\s\S]*?isDefinitivePathAbsenceError\(error\)[\s\S]*?throw error;/);
 });

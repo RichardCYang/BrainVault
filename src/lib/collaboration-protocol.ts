@@ -4,6 +4,7 @@ export const maxCollaborationDocumentBytes = 16 * 1024 * 1024;
 export type CollaborationWriteRejectionReason =
   | "room-stale"
   | "snapshot-base-mismatch"
+  | "snapshot-not-materialized"
   | "snapshot-changed-document"
   | "snapshot-too-early";
 
@@ -29,7 +30,8 @@ export function assessCollaborationWriteCheckpoint({
   roomUpdateId,
   roomUpdateHash,
   snapshot,
-  snapshotBaseUpdateId
+  snapshotBaseUpdateId,
+  materialization
 }: {
   durableUpdateId: number;
   durableUpdateHash?: string | null;
@@ -37,6 +39,7 @@ export function assessCollaborationWriteCheckpoint({
   roomUpdateHash?: string | null;
   snapshot: boolean;
   snapshotBaseUpdateId: number | null;
+  materialization?: Pick<CollaborationMaterializationState, "materializedUpdateId" | "materializationVersion">;
 }): CollaborationWriteCheckpoint {
   const hashCheckRequested = durableUpdateHash !== undefined || roomUpdateHash !== undefined;
   if (
@@ -55,6 +58,13 @@ export function assessCollaborationWriteCheckpoint({
       currentUpdateId: durableUpdateId,
       reason: "snapshot-base-mismatch"
     };
+  }
+  // A client compaction is optional. Wait for a trusted SQL checkpoint,
+  // including when upgrading a legacy materialization at the same cursor.
+  if (snapshot && (!materialization || needsCollaborationMaterialization({
+    ...materialization, latestUpdateId: durableUpdateId
+  }))) {
+    return { accepted: false, currentUpdateId: durableUpdateId, reason: "snapshot-not-materialized" };
   }
   return { accepted: true };
 }

@@ -621,7 +621,8 @@ function verifyCrossInstanceWriteFence() {
     durableUpdateId: 10,
     roomUpdateId: 10,
     snapshot: true,
-    snapshotBaseUpdateId: 10
+    snapshotBaseUpdateId: 10,
+    materialization: { materializedUpdateId: 10, materializationVersion: currentCollaborationMaterializationVersion }
   }), { accepted: true });
 
   const reproduction = JSON.parse(execFileSync(

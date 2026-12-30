@@ -47,7 +47,8 @@ const result = {
     transientFilesystemErrorIsPropagated: fixedTransient.propagated && fixedTransient.missingIds.length === 0,
     definitiveAbsenceStillPrunesStaleRow: !fixedAbsent.propagated && fixedAbsent.missingIds.includes("cicon_1"),
     libraryListingNoLongerCatchesAllErrorsAsMissing: !/catch \{\s*missingIds\.push\(row\.id\);\s*\}/.test(source),
-    restoreRollsBackOnUncertainFilesystemError: /catch \(error\) \{[\s\S]*?isDefinitivePathAbsenceError\(error\)[\s\S]*?throw error;/.test(restoreSource)
+    restoreRollsBackOnUncertainFilesystemError: restoreSource.includes("!await hasExactIconFiles([filePath])")
+      && /async function hasExactIconFiles[\s\S]*?isDefinitivePathAbsenceError\(error\)[\s\S]*?throw error;/.test(source)
   }
 };
 

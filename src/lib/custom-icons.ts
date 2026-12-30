@@ -111,11 +111,52 @@ export function getCustomIconFilePath(publicPath: string) {
   return path.join(customIconUploadRoot, safeStorageSegment(userId), filename);
 }
 
-export async function assertNewAccordionImages(values: readonly string[], ownerId: string, actorId: string, client: DbClient) {
-  for (const value of new Set(values)) {
-    if (!value.startsWith(imageIconPrefix) || !isServerCustomIconPath(value.slice(imageIconPrefix.length))) throw new ApiError(400, "INVALID_ICON", "Upload the accordion icon before using it");
-    await assertWorkspaceIconReference(value, ownerId, actorId, client);
+// lstat can resolve case aliases on Windows. Backup staging and publication
+// references use the exact directory entry, including its original spelling.
+async function hasExactIconFiles(files: readonly string[]) {
+  if (!files.length) return true;
+  const directory = path.dirname(files[0]);
+  try {
+    const names = new Set(await readdir(directory));
+    for (const file of files) {
+      if (path.dirname(file) !== directory || !names.has(path.basename(file)) || !(await lstat(file)).isFile()) return false;
+    }
+    return true;
+  } catch (error) {
+    if (isDefinitivePathAbsenceError(error)) return false;
+    throw error;
   }
+}
+
+async function assertWorkspaceIconFiles(
+  values: Iterable<string>, ownerId: string, writer?: { actorId: string; client: DbClient }
+) {
+  const files: string[] = [];
+  for (const value of new Set(values)) {
+    const publicPath = value.slice(imageIconPrefix.length);
+    const file = getCustomIconFilePath(publicPath);
+    if (!value.startsWith(imageIconPrefix) || !file) {
+      throw new ApiError(400, "INVALID_ICON", "Upload the accordion icon before using it");
+    }
+    if (!publicPath.startsWith(`${customIconPublicPrefix}${ownerId}/`)
+      || (writer && !await canUserReadCustomIcon(writer.actorId, publicPath, writer.client))) {
+      throw new ApiError(400, "INVALID_CUSTOM_ICON", "Select an available icon from this workspace");
+    }
+    files.push(file);
+  }
+  if (!await hasExactIconFiles(files)) {
+    throw new ApiError(400, "INVALID_CUSTOM_ICON", "Select an available icon from this workspace");
+  }
+}
+
+export function assertNewAccordionImages(values: readonly string[], ownerId: string, actorId: string, client: DbClient) {
+  return assertWorkspaceIconFiles(values, ownerId, { actorId, client });
+}
+
+// Only for server replay of accepted Yjs updates. The original writer was
+// authorized on admission. Replaying the log never publishes or serves a file.
+export function assertMaterializedAccordionImages(values: Iterable<string>, ownerId: string) {
+  return assertWorkspaceIconFiles(values, ownerId);
 }
 
 export async function assertWorkspaceIconReference(
@@ -124,15 +165,7 @@ export async function assertWorkspaceIconReference(
   if (!value?.trim().startsWith(imageIconPrefix)) return;
   const publicPath = value.trim().slice(imageIconPrefix.length).trim();
   if (!isServerCustomIconPath(publicPath)) return;
-  const file = getCustomIconFilePath(publicPath);
-  if (!publicPath.startsWith(`${customIconPublicPrefix}${ownerId}/`) || !file
-    || !(await canUserReadCustomIcon(actorId, publicPath, client))
-    || !(await lstat(file).catch((error) => {
-      if (isDefinitivePathAbsenceError(error)) return null;
-      throw error;
-    }))?.isFile()) {
-    throw new ApiError(400, "INVALID_CUSTOM_ICON", "Select an available icon from this workspace");
-  }
+  await assertWorkspaceIconFiles([imageIconPrefix + publicPath], ownerId, { actorId, client });
 }
 
 export async function canUserReadCustomIcon(
@@ -208,15 +241,9 @@ export async function publishCustomIconForPage(
       throw new ApiError(404, "PAGE_NOT_FOUND", "Page not found");
     }
     const filePath = getCustomIconFilePath(publicPath);
-    const hasFile = filePath
-      ? Boolean(
-          (await lstat(filePath).catch((error) => {
-            if (isDefinitivePathAbsenceError(error)) return null;
-            throw error;
-          }))?.isFile()
-        )
-      : false;
-    if (!hasFile) throw new ApiError(404, "CUSTOM_ICON_NOT_FOUND", "Custom icon not found");
+    if (!filePath || !await hasExactIconFiles([filePath])) {
+      throw new ApiError(404, "CUSTOM_ICON_NOT_FOUND", "Custom icon not found");
+    }
 
     await client.execute(
       `INSERT INTO custom_icon_page_publications (page_id, owner_id, file_path)
@@ -404,16 +431,9 @@ export async function restoreCustomIconToLibrary(
 
     if (!isServerCustomIconPath(publicPath) || !publicPath.startsWith(`${customIconPublicPrefix}${safeUserId}/`)) return;
     const filePath = getCustomIconFilePath(publicPath);
-    if (!filePath) return;
-    try {
-      const fileStat = await lstat(filePath);
-      if (!fileStat.isFile()) return;
-    } catch (error) {
-      // Keep the removal tombstone transactionally intact when the filesystem
-      // cannot prove that the file is absent. Throwing rolls back the DELETE
-      // above instead of reporting a successful library restore that lost state.
-      if (isDefinitivePathAbsenceError(error)) return;
-      throw error;
+    // Throw so a failed restore also rolls back removal of the tombstone.
+    if (!filePath || !await hasExactIconFiles([filePath])) {
+      throw new ApiError(404, "CUSTOM_ICON_NOT_FOUND", "Custom icon not found");
     }
 
     const filename = path.basename(publicPath);

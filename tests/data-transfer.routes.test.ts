@@ -599,7 +599,28 @@ describe("Workspace restore sharing", () => {
     await expect(prepareUserDataBackup(userId)).rejects.toMatchObject({ code: "INVALID_DATA_BACKUP" });
   });
 
-  it.each(["legacy", "migration"])("rebinds non-file block IDs consistently during %s recovery", async (mode) => {
+  it.each(["live", "retired"])("rejects %s foreign IDs before creating a safety copy", async (state) => {
+    const bytes = await saveSnapshot();
+    const query = store.query.getMockImplementation()!;
+    store.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.startsWith("SELECT id, owner_id FROM pages WHERE id IN")) {
+        if (state === "live" || sql.includes("FROM backup_resource_owners")) {
+          return [{ id: pageId, owner_id: "usr_other" }];
+        }
+        return [];
+      }
+      return query(sql, params);
+    });
+    safetySnapshot.create.mockClear();
+    const response = await request(createApp()).post("/api/data/import")
+      .set("Authorization", `Bearer ${token}`).set("X-Restore-Operation-Id", "foreign_identifier")
+      .attach("backup", bytes, "backup.zip").expect(409);
+    expect(response.body.error).toEqual({ code: "DATABASE_CONSTRAINT_FAILED", message: "Database constraint failed" });
+    expect(safetySnapshot.create).not.toHaveBeenCalled();
+    expect(store.restoreEvents).not.toContain("delete-pages");
+  });
+
+  it.each(["legacy", "migration", "owned"])("rebinds non-file block IDs consistently during %s recovery", async (mode) => {
     const parent = "blk_original";
     store.blocks.set(parent, { ...store.blocks.get(blockId), id: parent, type: "MARKDOWN", markdown: "CON", metadata: null });
     store.blocks.get(blockId)!.parent_block_id = parent;
@@ -622,8 +643,13 @@ describe("Workspace restore sharing", () => {
       root.source.userId = "usr_original";
       plan.manifestBuffer = Buffer.from(JSON.stringify(root));
       const query = store.query.getMockImplementation()!;
-      store.query.mockImplementation((sql: string, params: unknown[]) =>
-        sql.includes("SELECT resource_id FROM backup_resource_owners") ? [{ resource_id: parent }] : query(sql, params));
+      store.query.mockImplementation((sql: string, params: unknown[]) => {
+        if (sql.includes("SELECT resource_id FROM backup_resource_owners WHERE kind = 'block' AND owner_id = ?")) {
+          expect(params).toEqual([userId, parent]);
+          return mode === "owned" ? [{ resource_id: parent }] : [];
+        }
+        return query(sql, params);
+      });
     }
     const zipPath = path.join(attachmentUploadRoot, ".data-transfer", `${mode}-blocks.zip`);
     const output = createWriteStream(zipPath);
@@ -635,12 +661,18 @@ describe("Workspace restore sharing", () => {
     await request(createApp()).post("/api/data/import").set("Authorization", `Bearer ${token}`)
       .set("X-Restore-Operation-Id", "repair_identifiers").attach("backup", zipPath).expect(200);
     const id = store.blocks.get(blockId)!.parent_block_id as string;
-    expect(id).toMatch(/^blk_[a-f0-9]{32}$/);
+    if (mode === "owned") expect(id).toBe(parent);
+    else expect(id).toMatch(/^blk_[a-f0-9]{32}$/);
     expect(store.blocks.get(id)?.markdown).toBe("CON");
     const changes = JSON.parse(store.pageVersions[0].changes);
     expect(changes[0].block.id).toBe(id);
     expect(changes[1].fields[0].after).toBe(id);
     expect(await readFile(getAttachmentFilePath(userId, blockId))).toEqual(originalBytes);
+    if (mode === "migration") {
+      await request(createApp()).post("/api/data/import").set("Authorization", `Bearer ${token}`)
+        .set("X-Restore-Operation-Id", "repeat_migration").attach("backup", zipPath).expect(200);
+      expect(store.blocks.get(blockId)!.parent_block_id).toBe(id);
+    }
   });
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8, 9] as const)("keeps the live delegation chain for v%i snapshots", async (version) => {
