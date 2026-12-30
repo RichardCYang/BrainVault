@@ -100,7 +100,7 @@ describe("page and collection emoji picker", () => {
     expect(iconDataSource).toContain('labelKo: "폴더"');
     expect(iconDataSource).toContain('labelEn: "Folder"');
     expect(app).toContain('body: { icon: emoji, expectedVersion: currentPage?.version }');
-    expect(app).toContain('body: { defaultCollectionIcon: emoji }');
+    expect(app).toMatch(/enqueueAccountProfilePatch\(accountTargetKey, \{\s*defaultCollectionIcon: emoji/);
     expect(app).toContain('renderIconValue(elements.pageIconButton, page.icon, "📄")');
     expect(customIconMigration).toMatch(/default_collection_icon MEDIUMTEXT/i);
     expect(customIconMigration).toMatch(/icon MEDIUMTEXT/i);
@@ -138,7 +138,7 @@ describe("page and collection emoji picker", () => {
 
   it("persists selected emojis and keeps collection identity separate from the icon", () => {
     expect(app).toContain('body: { icon: emoji, expectedVersion: currentPage?.version }');
-    expect(app).toContain('body: { defaultCollectionIcon: emoji }');
+    expect(app).toMatch(/enqueueAccountProfilePatch\(accountTargetKey, \{\s*defaultCollectionIcon: emoji/);
     expect(app).toContain('isCollection: true');
     expect(app).toContain('page?.isCollection === true');
     expect(migration).toContain("ADD COLUMN IF NOT EXISTS is_collection");

@@ -124,14 +124,14 @@ describe("Attachment integration surface", () => {
       /removeDeletedAttachmentFiles\([\s\S]*deletion\.ownerId,[\s\S]*deletion\.attachmentIds,[\s\S]*deletion\.attachmentGeneration/
     );
     expect(pageRouteSource).toMatch(
-      /removeDeletedAttachmentFiles\([\s\S]*user\.id,[\s\S]*deletion\.attachmentIds,[\s\S]*deletion\.attachmentGeneration/
+      /removeDeletedAttachmentFiles\(\s*deletion\.ownerId,\s*deletion\.attachmentIds,\s*deletion\.attachmentGeneration/
     );
     const uploadStart = routeSource.indexOf('"/pages/:pageId/attachments"');
     const uploadEnd = routeSource.indexOf('"/blocks/:blockId/attachment"', uploadStart);
     const uploadSource = routeSource.slice(uploadStart, uploadEnd);
-    const userLock = uploadSource.indexOf('"SELECT id FROM users WHERE id = ? FOR UPDATE"');
+    const userLock = uploadSource.indexOf("await lockBlockCreateUsers(client, [user.id, ownerId])");
     const pageLock = uploadSource.indexOf(
-      "const lockedAccess = await getPageAccess(pageId, user.id, client, { lockPage: true })"
+      "const lockedAccess = await getPageAccess(pageId, user.id, client, { lockPage: true, lockAccess: true })"
     );
     const fileMove = uploadSource.indexOf("movedPath = await moveAttachmentFile");
     const blockInsert = uploadSource.indexOf("INSERT INTO blocks");
@@ -144,10 +144,13 @@ describe("Attachment integration surface", () => {
     expect(earlyAuthorization).toBeGreaterThanOrEqual(0);
     expect(multipartIntake).toBeGreaterThan(earlyAuthorization);
     expect(uploadSource).toContain("lockedAccess.page.owner_id !== ownerId");
-    expect(routeSource).toContain("assertDirectBlockMutationAllowed(access)");
-    expect(uploadSource).toContain("assertDirectBlockMutationAllowed(lockedAccess)");
+    expect(uploadSource).toContain("assertPageCanEdit(lockedAccess)");
+    expect(uploadSource).toContain("lockedAccess.shareGeneration !== target.actorShareGeneration");
+    expect(uploadSource).toContain("await assertSharedUploadCapacity(client, pageId)");
     expect(uploadSource).toContain("inspectAttachmentUpload(file.path, file.originalname, file.mimetype)");
-    expect(await readFile("src/lib/attachments.ts", "utf8")).toContain("await handle.sync()");
+    expect(await readFile("src/lib/attachments.ts", "utf8")).toMatch(
+      /await syncPath\(target\);\s*await syncPath\(targetDirectory\);\s*await rm\(temporaryPath\);/
+    );
     expect(pageRouteSource).toContain('row.type === "ATTACHMENT"');
     expect(appSource).toContain('{ type: "ATTACHMENT", command: "/file", icon: "attachment" }');
     expect(appSource).toContain("uploadAttachmentFromRow");

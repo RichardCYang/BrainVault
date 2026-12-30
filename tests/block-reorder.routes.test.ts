@@ -81,9 +81,9 @@ beforeEach(() => {
   database.execute.mockReset();
 
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
-    if (sql.includes("FROM pages WHERE id = ? AND owner_id = ?")) return page;
-    if (sql.includes("SELECT * FROM pages WHERE id = ?")) return page;
+    if (sql.includes("FROM pages WHERE id = ?") && params[0] === page.id) return page;
     if (sql.includes("FROM block_order_mutations")) {
       return database.receipts.get(`${String(params[0])}:${String(params[1])}`);
     }
@@ -120,15 +120,27 @@ beforeEach(() => {
       return { affectedRows: 1 };
     }
     if (!sql.includes("UPDATE blocks")) return { affectedRows: 1 };
-    const withParent = sql.includes("parent_block_id = ?");
-    const blockId = String(params[withParent ? 2 : 1]);
-    const expectedVersion = Number(params[withParent ? 3 : 2]);
-    const block = database.blocks.get(blockId);
-    if (!block || Number(block.edit_version) !== expectedVersion) return { affectedRows: 0 };
-    block.sort_order = Number(params[0]);
-    if (withParent) block.parent_block_id = params[1];
-    block.edit_version = Number(block.edit_version) + 1;
-    return { affectedRows: 1 };
+    // The batch carries sort pairs, optional parent pairs, page and version
+    // bounds, then one (id, expected version) pair per row.
+    const bounds = params.indexOf(Number.MAX_SAFE_INTEGER);
+    expect(bounds).toBeGreaterThan(0);
+    const size = (params.length - bounds - 1) / 2;
+    expect(Number.isInteger(size)).toBe(true);
+    expect(params[bounds - 1]).toBe(page.id);
+    const parents = new Map<string, unknown>();
+    for (let i = size * 2; i < bounds - 1; i += 2) parents.set(String(params[i]), params[i + 1]);
+    let affectedRows = 0;
+    for (let i = 0; i < size * 2; i += 2) {
+      const id = String(params[i]);
+      const block = database.blocks.get(id);
+      expect(params[bounds + 1 + i]).toBe(id);
+      if (!block || block.edit_version !== params[bounds + 2 + i]) continue;
+      block.sort_order = params[i + 1];
+      if (parents.has(id)) block.parent_block_id = parents.get(id);
+      block.edit_version = Number(block.edit_version) + 1;
+      affectedRows++;
+    }
+    return { affectedRows };
   });
 });
 

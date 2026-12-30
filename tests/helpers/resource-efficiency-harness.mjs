@@ -68,6 +68,10 @@ export function makeAppHarness(mode = "current", { instrument = false } = {}) {
     class HTMLElement {}
     class HTMLTextAreaElement extends HTMLElement {}
     const collaborationBlockMutationPromises = new Map();
+    const collaborationTitleMutationPromise = null;
+    const collaborationTitleBases = new WeakMap();
+    const setCollaborationTitleBase = (input, value) => collaborationTitleBases.set(input, value);
+    let lastCollaborationTitleBeforeRemote = null;
     const getBlockRow = () => null;
     let deferredCollaborationRender = null;
     ${Object.values(parts).join("\n")}

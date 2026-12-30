@@ -37,7 +37,8 @@ describe("Accordion block UI integration", () => {
 
   it("renders accordion item content as Markdown in read mode through the standard HTML cache", () => {
     expect(app).toContain('previewHtml: block.htmlCache ?? ""');
-    expect(editor).toContain('preview.innerHTML = previewHtml');
+    expect(editor).toContain('renderServerBlockHtml(preview, previewHtml)');
+    expect(editor).not.toContain('preview.innerHTML = previewHtml');
     const markdown = readFileSync(new URL("../src/lib/markdown.ts", import.meta.url), "utf8");
     expect(markdown).toContain('renderAccordionHtml(safeMetadata, renderMarkdown)');
   });

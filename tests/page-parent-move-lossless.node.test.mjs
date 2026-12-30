@@ -29,7 +29,11 @@ test("page parent move does not rewrite page content or child records", () => {
   assert.doesNotMatch(patchRoute, /DELETE\s+FROM\s+blocks\b/i);
   assert.doesNotMatch(patchRoute, /INSERT\s+INTO\s+blocks\b/i);
   assert.doesNotMatch(patchRoute, /UPDATE\s+page_shares\b/i);
-  assert.doesNotMatch(patchRoute, /DELETE\s+FROM\s+page_shares\b/i);
+  // A move retires old delegated shares and grants masked by collection READ.
+  const shareDeletes = patchRoute.match(/DELETE\s+(?:ps\s+)?FROM\s+page_shares\b[^\x60]*/gi);
+  assert.equal(shareDeletes?.length, 2);
+  assert.match(shareDeletes[0], /WHERE shared_by <> \? AND page_id IN/);
+  assert.match(shareDeletes[1], /cs\.permission = 'READ'\s+AND ps\.permission = 'EDIT' AND ps\.page_id IN/);
   assert.doesNotMatch(patchRoute, /UPDATE\s+pages\s+SET[\s\S]*?WHERE\s+parent_page_id\s*=\s*\?/i);
   assert.match(patchRoute, /recordPageVersion\(client, \{/);
 });

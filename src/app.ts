@@ -191,6 +191,7 @@ export function createApp() {
       limit: env.RATE_LIMIT_MAX,
       standardHeaders: "draft-8",
       legacyHeaders: false,
+      message: { error: { code: "GLOBAL_RATE_LIMITED", message: "Too many requests. Try again later." } },
       // Public application assets are bounded by the static file set and do not
       // consume the shared per-IP API budget. Authenticated/private routes still do.
       skip: (req) => isPublicAssetRateLimitExempt(req, publicAssetPaths)

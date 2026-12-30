@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { portableIdSchema } from "../src/utils/schemas.js";
 
 async function source(path: string) {
   return (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
@@ -56,7 +57,12 @@ describe("reported security reproductions are now blocked", () => {
       source("src/lib/collaboration-materialization.ts"),
       source("src/routes/page.routes.ts")
     ]);
-    expect(materialization).toContain("/^[a-zA-Z0-9_-]+$/");
+    expect(materialization).toContain("portableIdSchema as collaborationBlockIdSchema");
+    expect(materialization).toContain("collaborationBlockIdSchema.safeParse(id)");
+    expect(portableIdSchema.safeParse("blk_A-1").success).toBe(true);
+    for (const id of ["", "id with spaces", "id\"", "a".repeat(65), "CON"]) {
+      expect(portableIdSchema.safeParse(id).success).toBe(false);
+    }
     expect(pages).toContain("escapeHtmlAttribute(block.id)");
   });
 

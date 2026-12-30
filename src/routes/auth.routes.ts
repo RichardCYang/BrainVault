@@ -488,7 +488,13 @@ authRouter.get("/me", requireAuth, async (req, res) => {
 
 authRouter.get("/dependency-status", requireAuth, (_req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
-  res.json({ ...dependencyMonitor.getStatus(), runtime: runtimeMonitor.getStatus() });
+  const packages = dependencyMonitor.getStatus();
+  const runtime = runtimeMonitor.getStatus();
+  // Keep details in operator logs. A retained warning takes precedence over
+  // an incomplete check, which must never be reported as a clean result.
+  const warning = packages.fixable > 0 || packages.unpatched > 0 || runtime.updateVersion !== null;
+  const incomplete = packages.failed || runtime.failed || packages.checkedAt === null || runtime.checkedAt === null;
+  res.json({ needsAttention: warning ? true : incomplete ? null : false });
 });
 
 authRouter.get("/navigation-preferences", requireAuth, async (req, res, next) => {

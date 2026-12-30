@@ -24,7 +24,7 @@
 | `POST` | `/api/auth/mfa/login/passkey/options` | passkey認証チャレンジを作成します。 |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | passkeyを検証してログインを完了します。 |
 | `GET` | `/api/auth/me` | 現在のユーザーを取得します。 |
-| `GET` | `/api/auth/dependency-status` | 修正版の有無別のパッケージ数、Node.js の推奨更新バージョン、各検査の最終成功日時と失敗状況を取得します。 |
+| `GET` | `/api/auth/dependency-status` | パッケージと Node.js の検査結果を `needsAttention` だけで返します。警告が残っていれば `true`、両方の検査が成功し警告がなければ `false`、それ以外は `null` です。 |
 | `GET` | `/api/auth/login-history?months=3` | 現在のユーザーの成功・失敗ログイン試行を新しい順に取得します。1～12か月を指定できます。 |
 | `PATCH` | `/api/auth/profile` | 表示名、プロフィール画像、または優先言語を更新します。 |
 | `POST` | `/api/auth/password` | 現在のパスワードを確認した後、パスワードを変更します。 |
@@ -59,6 +59,12 @@
 | `GET` | `/api/search?q=...` | タイトルとブロックMarkdownを検索します。 |
 
 `GET /api/pages`は安定したkeyset paginationを使用し、要求ごとに最大500行を受け付けます。オプションの`compact=true`モードはワークスペースナビゲーション走査向けで、階層、アクセス、共同編集、タグ、カーソル動作を維持しつつ、繰り返しの所有者プロフィールデータとページごとのブロック／子数を省略します。後方互換性のため既定値は完全応答のままです。UIはさらに`navigation=true`を送信します。この明示的opt-inではナビゲーションがページタグを描画しないためタグenrichmentを省略しますが、タグフィルタリングは引き続き適用されます。`navigation=true`を省略すると既存のcompact応答を正確に維持します。
+
+## 応答の判定
+
+全体のリクエスト上限を超えた場合は HTTP 429 とともに `error.code` が `GLOBAL_RATE_LIMITED` の JSON を返します。再試行の時期は `Retry-After` ヘッダーに従ってください。
+
+標準のブックマークモードで HTTP 200 を取得成功と判定できるのは、`warning` がなく、`preview.verified` が `true` で `preview.previewToken` が空でない場合だけです。宛先のブロックとその他の取得失敗は、どちらも `BOOKMARK_FETCH_FAILED` 警告付きの署名なしの代替情報を返すことがあり、警告だけでは原因を特定できません。`database-url` モードはタイトルとファビコンだけを返します。
 
 ## コレクション共有API
 

@@ -1246,6 +1246,18 @@ describe("Complete data transfer routes", () => {
     expect(store.restoreEvents).not.toContain("delete-pages");
   });
 
+  it("round-trips distinct tag names and their page links under the binary collation", async () => {
+    store.tags.get(tagId)!.name = "cafe";
+    store.tags.set("tag_accent", { ...store.tags.get(tagId), id: "tag_accent", name: "café" });
+    store.pageTags.push({ page_id: pageId, tag_id: "tag_accent" });
+    await saveSnapshot();
+    store.tags.clear();
+    store.pageTags = [];
+    await restoreSnapshot().expect(200);
+    const names = store.pageTags.filter(link => link.page_id === pageId).map(link => store.tags.get(link.tag_id)?.name);
+    expect(names.sort()).toEqual(["cafe", "café"]);
+  });
+
   it("replaces the owner's unlinked tags without deleting another workspace's rows", async () => {
     const backup = await request(createApp()).get("/api/data/export")
       .set("Authorization", `Bearer ${token}`).buffer(true).parse(binaryParser).expect(200);

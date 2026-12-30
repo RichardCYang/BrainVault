@@ -521,6 +521,7 @@ test("incremental title presentation preserves labels, menus, toggle accessibili
     getAttribute(name) { return this.attributes.get(name) ?? null; }
   });
   const pageLabel = makeNode();
+  const pageButton = makeNode();
   const toggleButton = makeNode();
   toggleButton.setAttribute("aria-expanded", "true");
   const pageMenu = makeNode();
@@ -540,6 +541,7 @@ test("incremental title presentation preserves labels, menus, toggle accessibili
   const sandbox = {
     state,
     navigationPageRenderEntries: new Map([["page_1", {
+      button: pageButton,
       label: pageLabel,
       toggleButton,
       menuButton: pageMenu
@@ -552,12 +554,14 @@ test("incremental title presentation preserves labels, menus, toggle accessibili
     homeDocumentTitleElements: new Map([["page_1", homeTitle]]),
     homeDocumentMenuButtons: new Map([["page_1", homeMenu]]),
     elements: { navigationContextMenu, collectionViewTitle },
+    syncDocumentTitle() {},
     t: (key, values = {}) => `${key}:${values.title ?? ""}`
   };
   vm.runInNewContext(source, sandbox);
   sandbox.syncPageTitleSummaryPresentation("page_1", "Renamed");
 
   assert.equal(pageLabel.textContent, "Renamed");
+  assert.equal(pageButton.title, "Renamed");
   assert.equal(collectionLabel.textContent, "Renamed");
   assert.equal(subpageTitle.textContent, "Renamed");
   assert.equal(homeTitle.textContent, "Renamed");

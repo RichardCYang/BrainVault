@@ -144,14 +144,21 @@ for(const reverse of [false,true])test(`300-level all-memo tree no longer revisi
   assert.ok(after.metrics.setAdds<before.metrics.setAdds/20);
 });
 
-test('search keeps authentication ahead of account throttling and preserves the response contract',()=>{
+test('search keeps authentication ahead of account throttling and preserves the response contract',async()=>{
   const before=sourceFor('src/routes/search.routes.ts','baseline'),after=sourceFor('src/routes/search.routes.ts');
   for (const source of [before, after]) {
     assert.match(source, /searchRouter\.use\(requireAuth\);/);
     assert.match(source, /max\(120\)/);
   }
   assert.ok(after.indexOf('searchRouter.use(workspaceQueryRateLimit)') > after.indexOf('searchRouter.use(requireAuth)'));
-  assert.equal(after.slice(after.indexOf('    res.setHeader')).replaceAll('\r\n','\n').replace(/sanitizeDisplayLabel\((page\.title|block\.page_title)\)/g, '$1'),before.slice(before.indexOf('    res.setHeader')).replaceAll('\r\n','\n'));
+  const data = searchFixture(1, 0);
+  data.pages[0].updated_at = new Date('2026-07-01T00:00:00.123Z');
+  data.blocks[0].updated_at = new Date('2026-07-01T00:00:00.456Z');
+  const {response, headers} = await makeSearch('current', data).run();
+  assert.equal(headers['Cache-Control'], 'private, no-store');
+  assert.deepEqual(response.results.map(hit => hit.kind), ['block', 'page']);
+  assert.deepEqual(Object.keys(response.results[0]).sort(), ['blockId','kind','pageIcon','pageId','pageTitle','snippet','type','updatedAt']);
+  assert.deepEqual(Object.keys(response.results[1]).sort(), ['icon','kind','pageId','title','updatedAt']);
 });
 
 test('search neutralizes bidi controls in both page and block title projections',async()=>{
@@ -169,7 +176,11 @@ for(const q of ['needle','한글','%','_','!','%_!','x\' OR 1=1 --','\\','😀']
   assert.equal(b.transactions,1);assert.equal(after.calls.length,2);
   for(let i=0;i<2;i++) {
     const original=before.calls[i],current=after.calls[i];
-    assert.equal(current.sql.slice(current.sql.indexOf('FROM')),original.sql.slice(original.sql.indexOf('FROM')));
+    const predicates = sql => sql.slice(sql.indexOf('FROM')).replace(/\s+/g, ' ');
+    const archivedCollectionFilter = ' AND NOT EXISTS ( SELECT 1 FROM page_collection_memberships pcm_arch'
+      + ' INNER JOIN pages col_arch ON col_arch.id = pcm_arch.collection_id'
+      + ' WHERE pcm_arch.page_id = p.id AND col_arch.is_archived = 1 )';
+    assert.equal(predicates(current.sql), predicates(original.sql).replace('p.is_archived = 0', 'p.is_archived = 0' + archivedCollectionFilter));
     assert.deepEqual(current.params,original.params);
     assert.equal(current.params.filter(p=>p==='user-owner').length,4);
   }

@@ -12535,7 +12535,7 @@ body.search-dialog-open {
   background: transparent;
 }
 
-.dependency-alert-count {
+.dependency-alert-badge {
   min-width: 1.3rem;
   padding: 0.12rem 0.35rem;
   border-radius: 1rem;
@@ -12558,11 +12558,6 @@ body.search-dialog-open {
   font-size: var(--text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
-}
-
-.dependency-alert small {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 .account-security-tabs {

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { baseline, sourceFor, loadApp, loadTimetable, countTimetableWork, pagesFixture, timetableFixture, formatTime, randomGenerator, freeze } from './helpers/chronological-sort-resource-harness.mjs';
 const sha = value => createHash('sha256').update(value).digest('hex');
+// The archive uses CRLF. Check its original bytes above the comparison layer.
+const normalizeEol = source => source.replace(/\r\n/g, '\n');
 const sameRows = (actual, expected) => {
   assert.equal(actual.length, expected.length);
   actual.forEach((row, i) => assert.equal(row, expected[i], `row identity/order ${i}`));
@@ -80,7 +82,11 @@ test('navigation: direct incremental comparator remains equivalent, including Na
   for (const left of pages) for (const right of pages) assert.ok(Object.is(a.compareNavigationOrder(left, right), b.compareNavigationOrder(left, right)));
 });
 test('home recent selection algorithm is unchanged', () => {
-  const range = source => source.slice(source.indexOf('function takeMostRecent('), source.indexOf('function compareNavigationOrder('));
+  const range = source => {
+    const start = source.indexOf('function takeMostRecent('), end = source.indexOf('function compareNavigationOrder(', start);
+    assert.ok(start >= 0 && end > start);
+    return normalizeEol(source.slice(start, end));
+  };
   assert.equal(range(sourceFor('public/app.js')), range(sourceFor('public/app.js', 'baseline')));
 });
 
@@ -139,7 +145,8 @@ for (const side of ['client', 'server']) {
     const path = side === 'client' ? 'public/timetable-block.js' : 'src/lib/timetable.ts';
     const removeSort = source => {
       const start = source.indexOf('function sortEntries('), end = source.indexOf('export function createDefaultTimetableData(', start);
-      return source.slice(0, start) + source.slice(end);
+      assert.ok(start >= 0 && end > start);
+      return normalizeEol(source.slice(0, start) + source.slice(end));
     };
     assert.equal(removeSort(sourceFor(path)), removeSort(sourceFor(path, 'baseline')));
   });

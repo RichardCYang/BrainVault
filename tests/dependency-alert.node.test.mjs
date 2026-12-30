@@ -19,7 +19,6 @@ function fixture(api) {
   const timers = new Map();
   const dependencies = {
     document, elements, state, api, t, getAccountAvatarTargetKey,
-    formatDate: () => "12:34",
     window: {
       setTimeout: (fn, delay) => { timers.set(fn, delay); return fn; },
       clearTimeout: (fn) => timers.delete(fn)
@@ -32,9 +31,9 @@ function fixture(api) {
   return { state, elements, load, timers };
 }
 
-test("security tab shows both kinds of findings, retains stale results and clears after a clean check", async () => {
+test("the security tab keeps a generic warning offline and clears it after a clean check", async () => {
   setLanguage("ko", { persist: false });
-  const statuses = [{ checkedAt: 1, fixable: 1, unpatched: 2 }, null, { checkedAt: 2, fixable: 0, unpatched: 0 }];
+  const statuses = [{ needsAttention: true }, null, { needsAttention: false }];
   const { elements, load, timers } = fixture(async (path) => {
     assert.equal(path, "/api/auth/dependency-status");
     const status = statuses.shift();
@@ -42,41 +41,30 @@ test("security tab shows both kinds of findings, retains stale results and clear
     return status;
   });
   await load();
-  assert.equal(elements.dependencyAlertCount.textContent, "3");
-  assert.ok(elements.dependencyAlertCount.closest("#account-tab-security"));
+  assert.ok(elements.dependencyAlertBadge.closest("#account-tab-security"));
   assert.ok(elements.dependencyAlert.closest("#account-panel-security"));
   assert.equal(elements.dependencyAlert.classList.contains("hidden"), false);
-  assert.match(elements.dependencyAlertDetail.textContent, /1개는 수정 버전.*2개는 아직/);
-  assert.match(elements.dependencyAlertChecked.textContent, /12:34/);
+  assert.equal(elements.dependencyAlertBadge.classList.contains("hidden"), false);
+  assert.equal(elements.dependencyAlertBadge.textContent, "!");
+  assert.equal(elements.dependencyAlertBadge.getAttribute("aria-label"), elements.dependencyAlertTitle.textContent);
+  assert.match(elements.dependencyAlertDetail.textContent, /서버 관리자/);
+  assert.doesNotMatch(elements.dependencyAlert.textContent, /\d/);
   assert.equal(timers.get(load), 60_000);
   await load();
-  assert.match(elements.dependencyAlertDetail.textContent, /최신 의존성 상태/);
-  assert.equal(elements.dependencyAlertCount.textContent, "3");
+  assert.match(elements.dependencyAlertDetail.textContent, /최신 보안 상태/);
+  assert.equal(elements.dependencyAlertBadge.classList.contains("hidden"), false);
   await load();
   assert.ok(elements.dependencyAlert.classList.contains("hidden"));
-  assert.ok(elements.dependencyAlertCount.classList.contains("hidden"));
+  assert.ok(elements.dependencyAlertBadge.classList.contains("hidden"));
 });
 
-test("runtime notices have a separate patch target and share the security badge", async () => {
+test("an incomplete check shows an availability notice without an update badge", async () => {
   setLanguage("ko", { persist: false });
-  const runtime = { checkedAt: 1, updateVersion: "24.23.0", failed: false };
-  const results = [{ runtime }, { runtime, fixable: 2 }, { runtime: { ...runtime, failed: true } }, {}];
-  const { elements, load } = fixture(async () => results.shift());
+  const { elements, load } = fixture(async () => ({ needsAttention: null }));
   await load();
-  assert.ok(elements.runtimeAlert.closest("#account-panel-security"));
-  assert.equal(elements.runtimeAlert.classList.contains("hidden"), false);
-  assert.ok(elements.dependencyAlert.classList.contains("hidden"));
-  assert.match(elements.runtimeAlertTitle.textContent, /Node\.js.*v24\.23\.0/);
-  assert.match(elements.runtimeAlertDetail.textContent, /재시작/);
-  assert.equal(elements.dependencyAlertCount.textContent, "1");
-  await load();
-  assert.equal(elements.dependencyAlertCount.textContent, "3");
-  await load();
-  assert.match(elements.runtimeAlertDetail.textContent, /다시 확인/);
-  assert.match(elements.runtimeAlertChecked.textContent, /12:34/);
-  await load();
-  assert.ok(elements.runtimeAlert.classList.contains("hidden"));
-  assert.ok(elements.dependencyAlertCount.classList.contains("hidden"));
+  assert.equal(elements.dependencyAlert.classList.contains("hidden"), false);
+  assert.match(elements.dependencyAlertDetail.textContent, /다시 확인/);
+  assert.ok(elements.dependencyAlertBadge.classList.contains("hidden"));
 });
 
 test("late responses after closing settings neither display nor reschedule the alert", async () => {
@@ -84,7 +72,7 @@ test("late responses after closing settings neither display nor reschedule the a
   const { elements, state, load, timers } = fixture(() => pending.promise);
   const request = load();
   state.accountSettingsOpen = false;
-  pending.resolve({ checkedAt: 1, fixable: 1, unpatched: 0 });
+  pending.resolve({ needsAttention: true });
   await request;
   assert.ok(elements.dependencyAlert.classList.contains("hidden"));
   assert.equal(timers.size, 0);
@@ -92,8 +80,7 @@ test("late responses after closing settings neither display nor reschedule the a
 
 test("every supported language provides the complete alert", () => {
   for (const { code } of supportedLanguages) {
-    for (const key of ["title", "action", "failed"]) assert.ok(translationCatalogs[code].runtimeAlert[key]);
-    for (const key of ["title", "fixable", "unpatched", "checked", "failed"]) {
+    for (const key of ["title", "action", "failed"]) {
       assert.ok(translationCatalogs[code].dependencyAlert[key]);
     }
   }

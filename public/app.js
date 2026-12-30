@@ -1359,15 +1359,10 @@ const elements = {
   accountSettingsPanels: [...document.querySelectorAll("[data-account-panel-content]")],
   accountSecurityTabs: [...document.querySelectorAll("[data-security-panel]")],
   accountSecurityPanels: [...document.querySelectorAll("[data-security-panel-content]")],
-  dependencyAlertCount: $("#dependency-alert-count"),
+  dependencyAlertBadge: $("#dependency-alert-badge"),
   dependencyAlert: $("#dependency-alert"),
   dependencyAlertTitle: $("#dependency-alert-title"),
   dependencyAlertDetail: $("#dependency-alert-detail"),
-  dependencyAlertChecked: $("#dependency-alert-checked"),
-  runtimeAlert: $("#runtime-alert"),
-  runtimeAlertTitle: $("#runtime-alert-title"),
-  runtimeAlertDetail: $("#runtime-alert-detail"),
-  runtimeAlertChecked: $("#runtime-alert-checked"),
   accountActiveSessionsRefresh: $("#account-active-sessions-refresh"),
   accountActiveSessionsSummary: $("#account-active-sessions-summary"),
   accountActiveSessionsBody: $("#account-active-sessions-body"),
@@ -5042,37 +5037,21 @@ async function saveCountryLoginPolicy() {
 }
 
 function renderDependencyStatus() {
-  const { fixable = 0, unpatched = 0, checkedAt, failed, runtime } = state.dependencyStatus ?? {};
-  const count = fixable + unpatched;
-  const title = count ? t("dependencyAlert.title", { count }) : "";
+  const status = state.dependencyStatus;
+  const warning = status?.needsAttention === true;
+  const unavailable = status && (status.needsAttention == null || status.failed);
+  const title = warning ? t("dependencyAlert.title") : "";
   const detail = [
-    fixable && t("dependencyAlert.fixable", { count: fixable }),
-    unpatched && t("dependencyAlert.unpatched", { count: unpatched }),
-    failed && t("dependencyAlert.failed")
+    warning && t("dependencyAlert.action"),
+    unavailable && t("dependencyAlert.failed")
   ].filter(Boolean).join(" ");
-  const checked = checkedAt ? t("dependencyAlert.checked", { date: formatDate(checkedAt) }) : "";
-
-  const version = runtime?.updateVersion;
-  const runtimeTitle = version ? t("runtimeAlert.title", { version }) : "";
-  const runtimeDetail = [
-    version && t("runtimeAlert.action"),
-    runtime?.failed && t("runtimeAlert.failed")
-  ].filter(Boolean).join(" ");
-  const runtimeChecked = runtime?.checkedAt ? t("dependencyAlert.checked", { date: formatDate(runtime.checkedAt) }) : "";
-  const total = count + (version ? 1 : 0);
-  elements.dependencyAlertCount.classList.toggle("hidden", !total);
-  elements.dependencyAlertCount.textContent = total ? String(total) : "";
-  elements.dependencyAlertCount.setAttribute("aria-label", [title, runtimeTitle].filter(Boolean).join(". "));
-  elements.dependencyAlert.classList.toggle("hidden", !count && !failed);
-  elements.runtimeAlert.classList.toggle("hidden", !version && !runtime?.failed);
+  elements.dependencyAlertBadge.classList.toggle("hidden", !warning);
+  elements.dependencyAlertBadge.setAttribute("aria-label", title);
+  elements.dependencyAlert.classList.toggle("hidden", !warning && !unavailable);
   // Avoid announcing the same alert to screen readers on every refresh.
   for (const [element, text] of [
     [elements.dependencyAlertTitle, title],
-    [elements.dependencyAlertDetail, detail],
-    [elements.dependencyAlertChecked, checked],
-    [elements.runtimeAlertTitle, runtimeTitle],
-    [elements.runtimeAlertDetail, runtimeDetail],
-    [elements.runtimeAlertChecked, runtimeChecked]
+    [elements.dependencyAlertDetail, detail]
   ]) {
     if (element.textContent !== text) element.textContent = text;
     element.classList.toggle("hidden", !text);

@@ -47,8 +47,8 @@ describe("Sidebar bottom actions", () => {
     expect(collectionList).toBeGreaterThan(defaultSectionEnd);
     expect(collectionList).toBeLessThan(navigationEnd);
     expect(client).toContain("function isCollectionPage(page)");
-    expect(client).toContain("elements.collectionList.replaceChildren()");
-    expect(client).toContain("elements.collectionList.append(renderCollectionSection");
+    expect(client).toContain("elements.collectionList.replaceChildren(collectionListFragment)");
+    expect(client).toContain("collectionListFragment.append(renderCollectionSection");
     expect(client).toContain('elements.collectionList.addEventListener("click", handleSidebarPageClick)');
     expect(styles).toContain(".collection-list");
     expect(styles).toContain(".custom-collection .collection-title-button.active");

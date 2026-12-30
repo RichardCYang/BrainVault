@@ -62,9 +62,9 @@ The development command starts BrainVault on `http://localhost:4000` by default 
 
 Run `npm ci` and `npm run audit:dependencies` in CI before release. Review dependency and lockfile changes, rebuild and deploy the tested artifact. After the listener opens, a read-only `npm audit` checks all severities, including development dependencies.
 
-The running server checks every six hours. **Account settings → Security** shows affected package counts, fix availability, and the last successful check time. The open settings dialog refreshes once a minute. Failed checks keep the previous result and retry after 15 minutes.
+The running server checks every six hours. **Account settings → Security** shows a combined warning for package and Node.js findings. Operators can review package names and recommended Node.js versions in the server logs. The open settings dialog refreshes once a minute. Failed checks keep the previous warning and retry after 15 minutes.
 
-At startup and every six hours, BrainVault checks the [Node.js security advisories](https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json) for the running version and OS. When a [published stable release](https://nodejs.org/dist/index.json) on the same major line contains a fix, **Account settings → Security** shows the recommended version. The operator must update Node.js and restart BrainVault. Both feeds require outbound HTTPS. A failed check retries after 15 minutes while the server keeps running.
+At startup and every six hours, BrainVault checks the [Node.js security advisories](https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json) for the running version and OS. When a [published stable release](https://nodejs.org/dist/index.json) on the same major line contains a fix, the operator must update Node.js and restart BrainVault. Both feeds require outbound HTTPS. A failed check retries after 15 minutes while the server keeps running.
 
 ## Common commands
 

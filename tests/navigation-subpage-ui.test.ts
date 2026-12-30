@@ -10,7 +10,8 @@ describe("Nested page creation from navigation menus", () => {
     expect(index).toContain('id="navigation-add-subpage-button"');
     expect(index).toContain('data-action="add-navigation-subpage"');
     expect(index).toContain('data-i18n="navigationMenu.addSubpage"');
-    expect(client).toContain('elements.navigationAddSubpageButton.classList.toggle("hidden", kind !== "page")');
+    expect(client).toContain('elements.navigationAddSubpageButton.classList.remove("hidden")');
+    expect(client).toContain('kind === "collection" ? "collection.addTitle" : "navigationMenu.addSubpage"');
     expect(client).toContain('!item.classList.contains("hidden")');
   });
 
@@ -18,7 +19,7 @@ describe("Nested page creation from navigation menus", () => {
     expect(client).toContain("async function createNavigationSubpage()");
     expect(client).toContain("const parentPageId = target.id;");
     expect(client).toContain('{ title: t("newDocumentTitle"), icon: "📄", parentPageId }');
-    expect(client).toContain('{ creatingKey: "status.creatingSubpage", createdKey: "status.subpageCreated" }');
+    expect(client).toMatch(/creatingKey: "status.creatingSubpage",\s*createdKey: "status.subpageCreated",\s*navigationGeneration/);
     expect(client).toContain('if (button.dataset.action === "add-navigation-subpage")');
     expect(client).toContain("await createNavigationSubpage();");
   });

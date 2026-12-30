@@ -28,6 +28,7 @@ import { signAuthToken } from "../src/lib/auth.js";
 
 const user = {
   id: "usr_edit_conflict",
+  attachment_generation: 1,
   username: "edit-conflict",
   name: "Edit Conflict",
   password_hash: "unused",
@@ -75,17 +76,20 @@ beforeEach(() => {
   database.afterTransaction = null;
 
   database.query.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
-    if (sql.includes("SELECT id, parent_block_id, type, edit_version FROM blocks") && sql.includes("FOR UPDATE")) {
+    if (sql.includes("SELECT * FROM blocks WHERE page_id = ?") && sql.includes("FOR UPDATE")) {
       return params[0] === database.page.id ? [database.block] : [];
     }
     return [];
   });
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
-    if (sql.includes("FROM pages WHERE id = ? AND owner_id = ?")) {
-      return params[0] === database.page.id ? database.page : undefined;
+    if (sql.includes("AS direct_share_user_id") && params[2] === database.page.id) {
+      return { owner_id: user.id, attachment_generation: user.attachment_generation, collection_id: null };
     }
-    if (sql.includes("SELECT * FROM pages WHERE id = ?")) {
+    if (sql.includes("SELECT u.id FROM users u JOIN pages p")) return user;
+    if (sql.includes("AS page_content")) return { content: 1024, history: 256, page_content: 1024, page_history: 256 };
+    if (sql.includes("FROM pages WHERE id = ?")) {
       return params[0] === database.page.id ? database.page : undefined;
     }
     if (sql.includes("INNER JOIN pages p") && sql.includes("WHERE b.id = ?")) {
@@ -104,24 +108,24 @@ beforeEach(() => {
       return { affectedRows: 1 };
     }
     if (sql.startsWith("UPDATE blocks SET")) {
-      const expectedVersion = Number(params.at(-1));
+      const expectedVersion = Number(params.at(-2));
       if (expectedVersion !== Number(database.block.edit_version)) return { affectedRows: 0 };
       database.block.markdown = params[0];
       database.block.html_cache = params[1];
       if (sql.includes("last_mutation_id = ?")) {
-        database.block.last_mutation_id = params.at(-4);
-        database.block.last_mutation_hash = params.at(-3);
+        database.block.last_mutation_id = params.at(-6);
+        database.block.last_mutation_hash = params.at(-5);
       }
       database.block.edit_version = Number(database.block.edit_version) + 1;
       return { affectedRows: 1 };
     }
     if (sql.startsWith("UPDATE pages SET")) {
-      const expectedVersion = Number(params.at(-1));
+      const expectedVersion = Number(params.at(-2));
       if (expectedVersion !== Number(database.page.edit_version)) return { affectedRows: 0 };
       database.page.title = params[0];
       if (sql.includes("last_mutation_id = ?")) {
-        database.page.last_mutation_id = params.at(-5);
-        database.page.last_mutation_hash = params.at(-4);
+        database.page.last_mutation_id = params.at(-6);
+        database.page.last_mutation_hash = params.at(-5);
       }
       database.page.edit_version = Number(database.page.edit_version) + 1;
       return { affectedRows: 1 };
@@ -301,7 +305,7 @@ describe("Optimistic edit conflict protection", () => {
     const response = await request(createApp())
       .delete(`/api/blocks/${database.block.id}`)
       .set("Authorization", `Bearer ${token}`)
-      .send({ expectedVersions: [{ id: database.block.id, version: 1 }] })
+      .send({ mutationId: "mut_stale_block_delete", expectedVersions: [{ id: database.block.id, version: 1 }] })
       .expect(409);
 
     expect(response.body.error.code).toBe("BLOCK_EDIT_CONFLICT");
@@ -323,6 +327,7 @@ describe("Optimistic edit conflict protection", () => {
     const deletion = await request(createApp())
       .delete(`/api/blocks/${database.block.id}`)
       .set("Authorization", `Bearer ${token}`)
+      .send({ mutationId: "mut_missing_delete_snapshot" })
       .expect(400);
 
     expect(deletion.body.error.code).toBe("BLOCK_DELETE_SNAPSHOT_REQUIRED");

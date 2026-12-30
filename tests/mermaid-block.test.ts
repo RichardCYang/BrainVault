@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "linkedom";
 import { renderBlockHtml } from "../src/lib/markdown.js";
 import { blockTypeSchema } from "../src/utils/schemas.js";
 
@@ -20,11 +21,14 @@ describe("Mermaid block integration", () => {
   });
 
   it("stores only escaped Mermaid source in the server html cache", () => {
-    const rendered = renderBlockHtml("MERMAID", 'flowchart TD\nA[<img src=x onerror=alert(1)>] --> B');
+    const diagram = 'flowchart TD\nA[<img src=x onerror=alert(1)>] --> B';
+    const rendered = renderBlockHtml("MERMAID", diagram);
     expect(rendered).toContain('class="rendered-mermaid-source"');
     expect(rendered).toContain('class="language-mermaid"');
     expect(rendered).not.toContain("<img");
-    expect(rendered).not.toContain("onerror=");
+    const { document } = parseHTML(rendered);
+    expect(document.querySelector("[onerror]")).toBeNull();
+    expect(document.querySelector(".language-mermaid")?.textContent).toBe(diagram);
     expect(rendered).not.toContain("<svg");
   });
 

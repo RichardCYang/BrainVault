@@ -24,7 +24,7 @@
 | `POST` | `/api/auth/mfa/login/passkey/options` | passkey 인증 챌린지를 생성합니다. |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | passkey를 검증하고 로그인을 완료합니다. |
 | `GET` | `/api/auth/me` | 현재 사용자를 조회합니다. |
-| `GET` | `/api/auth/dependency-status` | 수정 버전 유무별 패키지 수, Node.js 보안 업데이트 권장 버전, 각 검사의 최근 성공 시각과 실패 여부를 조회합니다. |
+| `GET` | `/api/auth/dependency-status` | 패키지와 Node.js 검사 결과를 `needsAttention` 하나로 반환합니다. 경고가 남아 있으면 `true`, 두 검사 모두 정상일 때만 `false`, 그 외에는 `null`입니다. |
 | `GET` | `/api/auth/login-history?months=3` | 현재 사용자의 성공/실패 로그인 시도를 최신순으로 조회합니다. 1~12개월을 허용합니다. |
 | `PATCH` | `/api/auth/profile` | 표시 이름, 프로필 이미지 또는 기본 언어를 변경합니다. |
 | `POST` | `/api/auth/password` | 현재 비밀번호를 확인한 뒤 비밀번호를 변경합니다. |
@@ -59,6 +59,12 @@
 | `GET` | `/api/search?q=...` | 제목과 블록 Markdown을 검색합니다. |
 
 `GET /api/pages`는 안정적인 keyset pagination을 사용하며 요청당 최대 500행을 허용합니다. 선택적 `compact=true` 모드는 워크스페이스 탐색 스캔을 위한 것으로, 계층 구조, 접근 권한, 협업, 태그, 커서 동작은 유지하면서 반복되는 소유자 프로필 데이터와 페이지별 블록/자식 수를 생략합니다. 이전 버전과의 호환성을 위해 기본값은 여전히 전체 응답입니다. UI는 추가로 `navigation=true`를 전송합니다. 이 명시적 opt-in은 탐색 화면에서 페이지 태그를 렌더링하지 않으므로 태그 enrichment를 건너뛰지만 태그 필터링은 계속 적용합니다. `navigation=true`를 생략하면 기존 compact 응답을 정확히 그대로 유지합니다.
+
+## 응답 해석
+
+일반 요청 한도를 넘으면 HTTP 429와 함께 `error.code`가 `GLOBAL_RATE_LIMITED`인 JSON을 반환합니다. 재시도 시점은 `Retry-After` 헤더를 따르세요.
+
+기본 북마크 모드에서는 HTTP 200이어도 `warning`이 없고 `preview.verified`가 `true`이며 `preview.previewToken`이 비어 있지 않을 때만 미리보기 수집 성공으로 집계하세요. 차단된 주소와 일부 조회 실패는 모두 `BOOKMARK_FETCH_FAILED` 경고와 함께 서명 없는 기본 정보를 반환합니다. 이 경고만으로 차단 원인을 구분할 수 없습니다. `database-url` 모드는 제목과 파비콘만 반환합니다.
 
 ## 컬렉션 공유 API
 

@@ -6859,96 +6859,41 @@ for (const [language, addition] of Object.entries(uxAuditTranslationAdditions)) 
   }
 }
 
-const runtimeAlerts = {
-  en: {
-    title: "Node.js security update available · v{version}",
-    action: "Ask the server operator to update Node.js and restart BrainVault. The runtime is not updated automatically.",
-    failed: "Unable to check for Node.js security updates. The server will retry automatically."
-  },
-  ja: {
-    title: "Node.js のセキュリティ更新があります · v{version}",
-    action: "サーバー管理者に Node.js の更新と BrainVault の再起動を依頼してください。ランタイムは自動更新されません。",
-    failed: "Node.js のセキュリティ更新を確認できません。自動的に再試行します。"
-  },
-  ko: {
-    title: "Node.js 보안 업데이트가 있습니다 · v{version}",
-    action: "서버 관리자에게 Node.js 업데이트와 BrainVault 재시작을 요청하세요. 런타임은 자동으로 업데이트되지 않습니다.",
-    failed: "Node.js 보안 업데이트를 확인할 수 없습니다. 잠시 후 자동으로 다시 확인합니다."
-  },
-  fr: {
-    title: "Mise à jour de sécurité de Node.js disponible · v{version}",
-    action: "Demandez à l’administrateur de mettre à jour Node.js et de redémarrer BrainVault. La mise à jour du moteur est manuelle.",
-    failed: "Vérification des mises à jour de sécurité de Node.js impossible. Un nouvel essai est prévu."
-  },
-  de: {
-    title: "Sicherheitsupdate für Node.js verfügbar · v{version}",
-    action: "Bitten Sie die Serververwaltung, Node.js manuell zu aktualisieren und BrainVault neu zu starten.",
-    failed: "Die Sicherheitsupdates für Node.js konnten nicht geprüft werden. Die Prüfung wird automatisch wiederholt."
-  },
-  es: {
-    title: "Actualización de seguridad de Node.js disponible · v{version}",
-    action: "Pide a quien administra el servidor que actualice Node.js manualmente y reinicie BrainVault.",
-    failed: "No se pudieron comprobar las actualizaciones de seguridad de Node.js. Se volverá a intentar automáticamente."
-  },
-  pt: {
-    title: "Atualização de segurança do Node.js disponível · v{version}",
-    action: "Peça à administração do servidor que atualize o Node.js manualmente e reinicie o BrainVault.",
-    failed: "Não foi possível verificar as atualizações de segurança do Node.js. Uma nova tentativa será feita automaticamente."
-  }
-};
-for (const [language, messages] of Object.entries(runtimeAlerts)) {
-  translationCatalogs[language].runtimeAlert = messages;
-}
-
 const dependencyAlerts = {
   en: {
-    title: "Server packages with known vulnerabilities ({count})",
-    fixable: "Fixes are available for {count}. Ask the server operator to review and deploy them.",
-    unpatched: "No fix is available yet for {count}.",
-    checked: "Last successful check · {date}",
-    failed: "The latest dependency status is unavailable. The server will check again automatically."
+    title: "Server security needs attention",
+    action: "Ask the server operator to review the package and Node.js security checks.",
+    failed: "The latest security status is unavailable. It will be checked again automatically."
   },
   ja: {
-    title: "サーバーのパッケージ{count}件に既知の脆弱性があります",
-    fixable: "{count}件に修正版があります。修正版の確認と適用をサーバー管理者に依頼してください。",
-    unpatched: "{count}件はまだ修正版がありません。",
-    checked: "前回の検査成功日時 · {date}",
-    failed: "依存関係の最新の状態を取得できません。自動的に再確認します。"
+    title: "サーバーのセキュリティに関する確認が必要です",
+    action: "パッケージと Node.js のセキュリティ検査結果の確認をサーバー管理者に依頼してください。",
+    failed: "最新のセキュリティ状態を取得できません。自動的に再確認します。"
   },
   ko: {
-    title: "서버 패키지 {count}개에 알려진 취약점이 있습니다",
-    fixable: "{count}개는 수정 버전이 있습니다. 서버 관리자에게 수정 버전 검토와 배포를 요청하세요.",
-    unpatched: "{count}개는 아직 수정 버전이 없습니다.",
-    checked: "마지막으로 검사에 성공한 시각 · {date}",
-    failed: "최신 의존성 상태를 확인할 수 없습니다. 잠시 후 자동으로 다시 확인합니다."
+    title: "서버 보안 점검이 필요합니다",
+    action: "서버 관리자에게 패키지와 Node.js 보안 검사 결과를 검토해 달라고 요청하세요.",
+    failed: "최신 보안 상태를 확인할 수 없습니다. 잠시 후 자동으로 다시 확인합니다."
   },
   fr: {
-    title: "Paquets du serveur avec des vulnérabilités connues ({count})",
-    fixable: "Des correctifs sont disponibles pour {count} paquets. Demandez à l’administrateur de les vérifier et de les déployer.",
-    unpatched: "Paquets encore sans correctif ({count}).",
-    checked: "Dernière vérification réussie · {date}",
-    failed: "L’état actuel des dépendances est indisponible. Une nouvelle vérification est prévue."
+    title: "La sécurité du serveur nécessite une vérification",
+    action: "Demandez à l’administrateur de consulter les résultats des contrôles de sécurité des paquets et de Node.js.",
+    failed: "L’état de la sécurité est indisponible. Une nouvelle vérification est prévue."
   },
   de: {
-    title: "Serverpakete mit bekannten Sicherheitslücken ({count})",
-    fixable: "Für {count} Pakete gibt es Updates. Bitten Sie die Serververwaltung, sie zu prüfen und einzuspielen.",
-    unpatched: "Pakete ohne verfügbare Korrektur ({count}).",
-    checked: "Letzte erfolgreiche Prüfung · {date}",
-    failed: "Der aktuelle Stand der Abhängigkeiten ist nicht verfügbar. Die Prüfung wird automatisch wiederholt."
+    title: "Die Serversicherheit muss überprüft werden",
+    action: "Bitten Sie die Serververwaltung, die Ergebnisse der Sicherheitsprüfungen für Pakete und Node.js zu überprüfen.",
+    failed: "Der aktuelle Sicherheitsstatus ist nicht verfügbar. Die Prüfung wird automatisch wiederholt."
   },
   es: {
-    title: "Paquetes del servidor con vulnerabilidades conocidas ({count})",
-    fixable: "Hay correcciones para {count}. Pide a quien administra el servidor que las revise y las aplique.",
-    unpatched: "Aún no hay correcciones para {count}.",
-    checked: "Última comprobación correcta · {date}",
-    failed: "El estado actual de las dependencias no está disponible. Se volverá a comprobar automáticamente."
+    title: "La seguridad del servidor requiere atención",
+    action: "Pide a quien administra el servidor que revise los resultados de seguridad de los paquetes y de Node.js.",
+    failed: "El estado de seguridad actual no está disponible. Se volverá a comprobar automáticamente."
   },
   pt: {
-    title: "Pacotes do servidor com vulnerabilidades conhecidas ({count})",
-    fixable: "Há correções para {count}. Peça à administração do servidor que as revise e aplique.",
-    unpatched: "Ainda não há correções para {count}.",
-    checked: "Última verificação bem-sucedida · {date}",
-    failed: "O estado atual das dependências está indisponível. A verificação será repetida automaticamente."
+    title: "A segurança do servidor requer atenção",
+    action: "Peça à administração do servidor que analise os resultados das verificações de segurança dos pacotes e do Node.js.",
+    failed: "O estado atual da segurança está indisponível. A verificação será repetida automaticamente."
   }
 };
 for (const [language, messages] of Object.entries(dependencyAlerts)) {
@@ -10614,6 +10559,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "Your current country ({country}) is on the blocklist, so saving would sign you out and block this connection. Remove it before saving.",
     "errors.INVALID_CREDENTIALS": "Could not sign in. Check your ID and password. If they are correct, the account may be awaiting administrator approval, temporarily locked after repeated attempts, or restricted from this location. Wait a few minutes before trying again.",
     "errors.RATE_LIMITED": "Too many sign-in attempts. Wait a few minutes, then try again.",
+    "errors.GLOBAL_RATE_LIMITED": "Too many requests. Wait a moment and try again.",
     "errors.MFA_TEMPORARILY_LOCKED": "Too many verification attempts. Wait a few minutes, then try again.",
     "errors.PAGE_SHARE_RATE_LIMITED": "Sharing is being changed too quickly. Wait a moment and try again.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "Pages are being reordered too quickly. Wait a moment and try again.",
@@ -10662,6 +10608,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "현재 국가({country})가 차단 목록에 있어 저장하면 로그아웃되고 현재 연결이 차단됩니다. 저장하기 전에 제거하세요.",
     "errors.INVALID_CREDENTIALS": "로그인할 수 없습니다. 아이디와 비밀번호를 확인하세요. 올바르게 입력했다면 계정이 관리자 승인 대기 중이거나, 반복된 시도로 잠시 잠겼거나, 현재 위치에서 접속이 제한되었을 수 있습니다. 몇 분 후 다시 시도하세요.",
     "errors.RATE_LIMITED": "로그인 시도가 너무 많습니다. 몇 분 후 다시 시도하세요.",
+    "errors.GLOBAL_RATE_LIMITED": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
     "errors.MFA_TEMPORARILY_LOCKED": "인증 시도가 너무 많습니다. 몇 분 후 다시 시도하세요.",
     "errors.PAGE_SHARE_RATE_LIMITED": "공유 설정을 너무 빠르게 변경하고 있습니다. 잠시 후 다시 시도하세요.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "페이지 순서를 너무 빠르게 변경하고 있습니다. 잠시 후 다시 시도하세요.",
@@ -10710,6 +10657,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "現在の国（{country}）がブロックリストにあるため、保存するとログアウトされ、この接続がブロックされます。保存する前に削除してください。",
     "errors.INVALID_CREDENTIALS": "サインインできませんでした。IDとパスワードを確認してください。正しい場合は、アカウントが管理者の承認待ち、繰り返しの試行による一時ロック中、またはこの場所からのアクセスが制限されている可能性があります。数分待ってから再試行してください。",
     "errors.RATE_LIMITED": "サインインの試行回数が多すぎます。数分待ってから再試行してください。",
+    "errors.GLOBAL_RATE_LIMITED": "リクエストが多すぎます。しばらく待ってから再試行してください。",
     "errors.MFA_TEMPORARILY_LOCKED": "認証の試行回数が多すぎます。数分待ってから再試行してください。",
     "errors.PAGE_SHARE_RATE_LIMITED": "共有設定の変更が速すぎます。少し待ってから再試行してください。",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "ページの並べ替えが速すぎます。少し待ってから再試行してください。",
@@ -10758,6 +10706,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "Votre pays actuel ({country}) est dans la liste bloquée : l’enregistrement vous déconnecterait et bloquerait cette connexion. Retirez-le avant d’enregistrer.",
     "errors.INVALID_CREDENTIALS": "Connexion impossible. Vérifiez votre identifiant et votre mot de passe. S’ils sont corrects, le compte attend peut-être l’approbation d’un administrateur, est temporairement verrouillé après plusieurs tentatives ou est restreint depuis cet emplacement. Patientez quelques minutes avant de réessayer.",
     "errors.RATE_LIMITED": "Trop de tentatives de connexion. Patientez quelques minutes, puis réessayez.",
+    "errors.GLOBAL_RATE_LIMITED": "Trop de requêtes. Patientez un instant et réessayez.",
     "errors.MFA_TEMPORARILY_LOCKED": "Trop de tentatives de vérification. Patientez quelques minutes, puis réessayez.",
     "errors.PAGE_SHARE_RATE_LIMITED": "Le partage est modifié trop rapidement. Patientez un instant et réessayez.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "Les pages sont réorganisées trop rapidement. Patientez un instant et réessayez.",
@@ -10806,6 +10755,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "Ihr aktuelles Land ({country}) steht auf der Sperrliste. Beim Speichern würden Sie abgemeldet und diese Verbindung gesperrt. Entfernen Sie es vor dem Speichern.",
     "errors.INVALID_CREDENTIALS": "Anmeldung nicht möglich. Prüfen Sie ID und Passwort. Wenn beides stimmt, wartet das Konto eventuell auf die Freigabe durch die Administration, ist nach wiederholten Versuchen vorübergehend gesperrt oder von diesem Standort aus eingeschränkt. Warten Sie einige Minuten, bevor Sie es erneut versuchen.",
     "errors.RATE_LIMITED": "Zu viele Anmeldeversuche. Warten Sie einige Minuten und versuchen Sie es dann erneut.",
+    "errors.GLOBAL_RATE_LIMITED": "Zu viele Anfragen. Warten Sie einen Moment und versuchen Sie es erneut.",
     "errors.MFA_TEMPORARILY_LOCKED": "Zu viele Bestätigungsversuche. Warten Sie einige Minuten und versuchen Sie es dann erneut.",
     "errors.PAGE_SHARE_RATE_LIMITED": "Die Freigabe wird zu schnell geändert. Warten Sie einen Moment und versuchen Sie es erneut.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "Seiten werden zu schnell neu angeordnet. Warten Sie einen Moment und versuchen Sie es erneut.",
@@ -10854,6 +10804,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "Tu país actual ({country}) está en la lista bloqueada, así que al guardar se cerraría tu sesión y se bloquearía esta conexión. Quítalo antes de guardar.",
     "errors.INVALID_CREDENTIALS": "No se pudo iniciar sesión. Revisa tu ID y tu contraseña. Si son correctos, puede que la cuenta esté pendiente de aprobación, bloqueada temporalmente tras varios intentos o restringida desde esta ubicación. Espera unos minutos antes de volver a intentarlo.",
     "errors.RATE_LIMITED": "Demasiados intentos de inicio de sesión. Espera unos minutos y vuelve a intentarlo.",
+    "errors.GLOBAL_RATE_LIMITED": "Demasiadas solicitudes. Espera un momento y vuelve a intentarlo.",
     "errors.MFA_TEMPORARILY_LOCKED": "Demasiados intentos de verificación. Espera unos minutos y vuelve a intentarlo.",
     "errors.PAGE_SHARE_RATE_LIMITED": "El uso compartido se está cambiando demasiado rápido. Espera un momento y vuelve a intentarlo.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "Las páginas se están reordenando demasiado rápido. Espera un momento y vuelve a intentarlo.",
@@ -10902,6 +10853,7 @@ const apiErrorAndRecoveryTranslations = {
     "account.countryLoginSelfBlockBlocklist": "Seu país atual ({country}) está na lista de bloqueados, então salvar encerraria sua sessão e bloquearia esta conexão. Remova-o antes de salvar.",
     "errors.INVALID_CREDENTIALS": "Não foi possível entrar. Verifique seu ID e sua senha. Se estiverem corretos, a conta pode estar aguardando aprovação do administrador, temporariamente bloqueada após várias tentativas ou restrita a partir deste local. Aguarde alguns minutos antes de tentar novamente.",
     "errors.RATE_LIMITED": "Muitas tentativas de entrada. Aguarde alguns minutos e tente novamente.",
+    "errors.GLOBAL_RATE_LIMITED": "Muitas solicitações. Aguarde um momento e tente novamente.",
     "errors.MFA_TEMPORARILY_LOCKED": "Muitas tentativas de verificação. Aguarde alguns minutos e tente novamente.",
     "errors.PAGE_SHARE_RATE_LIMITED": "O compartilhamento está sendo alterado rápido demais. Aguarde um momento e tente novamente.",
     "errors.NAVIGATION_ORDER_RATE_LIMITED": "As páginas estão sendo reordenadas rápido demais. Aguarde um momento e tente novamente.",

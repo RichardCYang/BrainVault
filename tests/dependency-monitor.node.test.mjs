@@ -73,7 +73,7 @@ test("only authenticated callers can read the cached summary and requests cannot
   const handler = routes.match(/authRouter\.get\("\/dependency-status", requireAuth, [\s\S]*?\n\}\);/)?.[0];
   assert.ok(handler);
   assert.match(handler, /private, no-store/);
-  assert.match(handler, /\.\.\.dependencyMonitor\.getStatus\(\)/);
-  assert.match(handler, /runtime: runtimeMonitor\.getStatus\(\)/);
+  assert.match(handler, /dependencyMonitor\.getStatus\(\)/);
+  assert.match(handler, /runtimeMonitor\.getStatus\(\)/);
   assert.doesNotMatch(handler, /auditDependencies|\.start\(|execFile|spawn/);
 });

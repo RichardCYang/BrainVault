@@ -72,7 +72,8 @@ describe("page sharing and Yjs collaboration wiring", () => {
     expect(collaboration).toContain("this.startupUpdatePending");
     expect(exitGuard).toContain("assertCollaborationExitSafe");
     expect(recoveryStore).toContain("brainvault.collaborationRecovery.v1");
-    expect(recoveryStore).toContain("const recoverySchemaVersion = 2");
+    expect(recoveryStore).toContain("const recoverySchemaVersion = 3");
+    expect(recoveryStore).toContain("const base64RecoverySchemaVersion = 2");
     expect(recoveryStore).toContain("documentEpoch");
     expect(recoveryStore).toContain("legacyRecoverySchemaVersion");
     expect(recoveryStore).toContain("loadPageRecords");
@@ -118,13 +119,14 @@ describe("page sharing and Yjs collaboration wiring", () => {
     expect(collaborationCaret).toContain("getTextControlCaretRect");
     expect(app).toContain("renderRemoteCollaborationCarets");
     expect(app).toContain("getTextSelectionControlKey");
-    expect(server).toContain("control: typeof source.control");
+    expect(server).toContain("control: z.string().max(32).nullable()");
     expect(app).toContain("createPageCollaboration");
     expect(app).toContain("flushMaterialization");
     expect(collaboration).toContain("documentEpoch: snapshot.documentEpoch");
     expect(collaboration).toContain("updateId: snapshot.updateId");
     expect(collaboration).not.toContain("body: snapshot");
-    expect(app).toContain("if (state.sharePageEntries.length === 1) {");
+    expect(app).toContain("await setSelectedPageShareCount(Number(data.count ?? state.sharePageEntries.length))");
+    expect(app).toContain("if (!previousEnabled && collaboration.enabled) {");
     expect(app).toContain("await flushPendingPageEdits();");
     expect(app).toContain("adoptAttachment");
   });

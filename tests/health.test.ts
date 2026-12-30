@@ -3,6 +3,7 @@ import request from "supertest";
 import { z } from "zod";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { renderBlockHtml, renderMarkdown, sanitizeRenderedHtml } from "../src/lib/markdown.js";
 import { closeDb } from "../src/lib/db.js";
 import { getTableData } from "../src/lib/table.js";
@@ -13,13 +14,29 @@ afterAll(async () => {
 });
 
 describe("BrainVault web shell and health endpoint", () => {
+  it("returns the API error envelope and retry headers at the global request limit", async () => {
+    const originalLimit = env.RATE_LIMIT_MAX;
+    try {
+      env.RATE_LIMIT_MAX = 1;
+      const app = createApp();
+      await request(app).get("/api/auth/me").expect(401);
+      const response = await request(app).get("/api/auth/me")
+        .expect(429).expect("Content-Type", /application\/json/);
+      expect(response.body).toEqual({ error: { code: "GLOBAL_RATE_LIMITED", message: expect.any(String) } });
+      expect(response.headers.ratelimit).toContain("r=0");
+      expect(Number(response.headers["retry-after"])).toBeGreaterThan(0);
+    } finally {
+      env.RATE_LIMIT_MAX = originalLimit;
+    }
+  });
+
   it("serves the web UI at /", async () => {
     const response = await request(createApp()).get("/").expect(200);
 
     expect(response.headers["content-type"]).toContain("text/html");
     expect(response.text).toContain("BrainVault");
     expect(response.text).toContain('data-i18n="auth.username"');
-    expect(response.text).toContain('name="username" type="text" autocomplete="username"');
+    expect(response.text).toContain('name="username" type="text" autocomplete="username webauthn"');
     expect(response.text).toContain('id="auth-submit" type="submit" data-auth-mode="login"');
     expect(response.text).toContain("New to BrainVault?");
     expect(response.text).toContain('id="auth-switch-link" href="#signup"');
@@ -54,7 +71,7 @@ describe("BrainVault web shell and health endpoint", () => {
     expect(response.text).toContain('data-format="bold"');
     expect(response.text).toContain('data-format="color" data-color="#63a1f2"');
     expect(response.text).toContain('data-i18n-html="page.editorHelp"');
-    expect(response.text).toContain("Press <kbd>Enter</kbd> for a new block");
+    expect(response.text).toContain("<kbd>Enter</kbd> splits into a new block");
     expect(response.text).not.toContain('id="new-block-form"');
     expect(response.text).not.toContain('type="email"');
     expect(response.text).not.toContain('data-auth-mode="register" class="secondary"');

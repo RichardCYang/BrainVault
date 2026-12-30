@@ -76,7 +76,7 @@ describe("Account settings layer", () => {
     expect(styles).toContain(".account-settings-layer");
     expect(styles).toContain(".account-settings-dialog");
     expect(styles).toContain("body.account-settings-open");
-    expect(styles).toMatch(/\.account-settings-backdrop:hover,[\s\S]*background:\s*rgba\(29, 45, 57, 0\.36\);/);
+    expect(styles).toMatch(/\.account-settings-backdrop:hover,[^}]*background:\s*rgba\(40, 44, 47, 0\.36\);/);
     expect(styles).toContain("@media (max-width: 760px)");
     expect(styles).toContain(".login-history-table");
     expect(styles).toContain(".login-history-result.failure");
@@ -102,7 +102,7 @@ describe("Account settings layer", () => {
     expect(i18n).toContain('themeLight: "일반 테마"');
     expect(i18n).toContain('themeDark: "다크 테마"');
     expect(authRoutes).toContain('authRouter.patch("/profile"');
-    expect(authRoutes).toContain('authRouter.post("/password"');
+    expect(authRoutes).toMatch(/authRouter\.post\(\s*"\/password",\s*requireAuth,/);
     expect(authRoutes).toContain('authRouter.get("/sessions", requireAuth');
     expect(authRoutes).toContain('authRouter.delete("/sessions/:sessionId", requireAuth');
     expect(authRoutes).toContain('"/login-history"');
@@ -112,8 +112,8 @@ describe("Account settings layer", () => {
     expect(client).toContain('attempt.outcome === "LOCKED"');
     expect(i18n).toContain('loginHistoryLocked: "Locked"');
     expect(authRoutes).toContain("verifyPassword(currentPassword");
-    expect(dataRoutes).toContain('dataRouter.get("/export", dataExportRateLimit');
-    expect(dataRoutes).toContain('dataRouter.post("/import"');
+    expect(dataRoutes).toMatch(/dataRouter\.get\(\s*"\/export",\s*requireRecentAuthentication,\s*requireSameOriginCookieRequest,\s*dataExportRateLimit/);
+    expect(dataRoutes).toMatch(/dataRouter\.post\(\s*"\/import",\s*requireRecentAuthentication,\s*dataImportRateLimit/);
     expect(migration).toContain("avatar_data MEDIUMTEXT");
     expect(migration).toContain("preferred_language VARCHAR(10)");
     expect(loginHistoryMigration).toContain("CREATE TABLE IF NOT EXISTS user_login_attempts");

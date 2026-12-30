@@ -164,7 +164,10 @@ test("the read/write toggle is disabled while the selected page has an active mu
     client,
     /elements\.pageModeToggle\.disabled\s*=\s*!canEdit\s*\|\|\s*interactionLocked\s*\|\|\s*isPageModeMutationFenced\(\)/
   );
-  assert.match(client, /pendingAttachmentCreateTasks\.clear\(\);\s*pageModeMutationFences\.clear\(\);/s);
+  const reset = client.match(/^function resetAuthenticationSessionState\([\s\S]*?^}/m)?.[0] ?? "";
+  assert.match(reset, /pendingAttachmentCreateTasks\.clear\(\);/);
+  assert.match(reset, /pageModeMutationFences\.clear\(\);/);
+  assert.match(reset, /pageWriteOutcomeFences\.clear\(\);/);
 });
 
 test("read mode blocks destructive page-version history reset while keeping history viewing available", async () => {

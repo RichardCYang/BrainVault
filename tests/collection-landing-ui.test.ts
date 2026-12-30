@@ -19,7 +19,7 @@ describe("Collection landing navigation", () => {
     expect(index).toContain('id="collection-view-title"');
     expect(index).toContain('id="collection-view-list"');
     expect(client).toContain('button.dataset.collectionId = collection.id');
-    expect(client).toContain('showCollection(defaultCollectionKey, { skipFlush: true })');
+    expect(client).toContain('showCollection(defaultCollectionKey, { skipFlush: true, navigationGeneration })');
     expect(client).toContain('await flushPendingPageEdits()');
     expect(client).toContain('showCollection(data.page.id, { skipFlush: true })');
     expect(client).toContain('if (isCollectionPage(summary))');

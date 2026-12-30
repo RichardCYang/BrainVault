@@ -75,12 +75,15 @@ beforeEach(() => {
 
   database.query.mockResolvedValue([]);
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) {
       return params[0] === owner.id ? owner : params[0] === otherUser.id ? otherUser : undefined;
     }
     if (sql.includes("FROM pages WHERE id = ? FOR UPDATE")) {
       return database.page?.id === params[0] ? database.page : undefined;
     }
+    if (sql.includes("SELECT u.id FROM users u JOIN pages p")) return owner;
+    if (sql.includes("AS page_content")) return { content: 1024, history: 256, page_content: 1024, page_history: 256 };
     if (sql.includes("FROM page_version_reset_mutations")) {
       return database.resetReceipts.get(receiptKey(params[0], params[1]));
     }
@@ -106,6 +109,7 @@ beforeEach(() => {
       database.resetReceipts.set(key, {
         page_id: params[2],
         request_hash: params[3],
+        workspace_generation: params[4],
         revision: null,
         deleted_count: null
       });

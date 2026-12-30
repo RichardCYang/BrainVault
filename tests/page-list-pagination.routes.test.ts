@@ -53,6 +53,7 @@ beforeEach(() => {
   database.queryOne.mockReset();
   database.execute.mockReset();
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
     if (sql.includes("FROM pages WHERE id = ? AND owner_id = ?")) {
       return page(String(params[0]), "2026-07-18 00:00:00.000000");

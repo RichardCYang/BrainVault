@@ -47,9 +47,9 @@ describe("toggle block", () => {
     expect(appSource).toContain('event.target.closest(".rendered-toggle-summary")');
     expect(appSource).toContain("expandToggleDetailsForPdf()");
     expect(collaborationSource).toContain('  "TOGGLE",');
-    expect(dataTransferSource).toContain('"CALLOUT", "TOGGLE", "TABLE"');
+    expect(dataTransferSource).toMatch(/const blockTypes = \[[^\]]*"TOGGLE"/);
     expect(schema).toContain('  "TOGGLE",');
-    expect(migration).toContain("'CALLOUT', 'TOGGLE', 'TABLE'");
+    expect(migration).toMatch(/MODIFY COLUMN type ENUM\([^)]*'TOGGLE'/);
     expect(styles).toContain('.editor-block-row[data-block-type="TOGGLE"]');
     expect(styles).toContain(".rendered-toggle-summary");
     expect(i18n).toContain('titlePlaceholder: "토글 제목"');

@@ -17,6 +17,7 @@ vi.mock("../src/lib/db.js", () => ({
 
 import { createApp } from "../src/app.js";
 import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from "../src/lib/auth.js";
+import { dependencyMonitor, runtimeMonitor } from "../src/lib/dependency-monitor.js";
 
 let user: Record<string, unknown>;
 let token: string;
@@ -65,6 +66,41 @@ beforeEach(async () => {
 });
 
 describe("Account settings routes", () => {
+  it("only exposes an aggregate security notice to authenticated users", async () => {
+    const app = createApp();
+    const packages = vi.spyOn(dependencyMonitor, "getStatus");
+    const runtime = vi.spyOn(runtimeMonitor, "getStatus");
+    const clean = { fixable: 0, unpatched: 0, checkedAt: 123, failed: false };
+    const current = { updateVersion: null, checkedAt: 456, failed: false };
+    const read = async (needsAttention: boolean | null) => {
+      const response = await request(app).get("/api/auth/dependency-status")
+        .set("Authorization", `Bearer ${token}`).expect("Cache-Control", "private, no-store").expect(200);
+      expect(response.body).toStrictEqual({ needsAttention });
+    };
+    try {
+      await request(app).get("/api/auth/dependency-status").expect(401);
+      expect(packages).not.toHaveBeenCalled();
+      expect(runtime).not.toHaveBeenCalled();
+      packages.mockReturnValue(clean);
+      runtime.mockReturnValue({ ...current, checkedAt: null });
+      await read(null);
+      runtime.mockReturnValue(current);
+      await read(false);
+      packages.mockReturnValue({ ...clean, failed: true });
+      await read(null);
+      packages.mockReturnValue({ ...clean, fixable: 5 });
+      await read(true);
+      packages.mockReturnValue({ ...clean, unpatched: 2, failed: true });
+      await read(true);
+      packages.mockReturnValue(clean);
+      runtime.mockReturnValue({ ...current, updateVersion: "24.23.0" });
+      await read(true);
+    } finally {
+      packages.mockRestore();
+      runtime.mockRestore();
+    }
+  });
+
   it("does not contact the GeoIP provider just to display a disabled policy", async () => {
     user.country_login_mode = "OFF";
     const app = createApp();

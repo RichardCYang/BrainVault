@@ -2,7 +2,12 @@ openapi: 3.1.0
 info:
   title: BrainVault API
   version: 1.0.0
-  description: Block-based note app server API.
+  description: |
+    Block-based note app server API.
+    The global request limit can return HTTP 429 on any API operation.
+    The JSON response includes `error.code` set to `GLOBAL_RATE_LIMITED`
+    and a human-readable `error.message`. Use `Retry-After` to schedule retries.
+    Limits specific to an operation use their own error codes.
 servers:
   - url: http://localhost:4000
 security:
@@ -897,7 +902,7 @@ components:
           description: Maximum length is configured by AI_CHAT_ANSWER_MAX_LENGTH at runtime (default 50000; accepted configuration range 1 through 500000).
     BookmarkPreview:
       type: object
-      required: [url, title, description, imageUrl, faviconUrl, siteName]
+      required: [url, title, description, imageUrl, faviconUrl, siteName, verified, previewToken]
       properties:
         url:
           type: string
@@ -908,14 +913,21 @@ components:
           type: string
         imageUrl:
           type: string
-          format: uri
+          description: Public image URL or an empty string.
         faviconUrl:
           type: string
-          format: uri
+          description: Public favicon URL or an empty string.
         siteName:
           type: string
+        verified:
+          type: boolean
+          description: True for metadata fetched and signed by the server.
+        previewToken:
+          type: string
+          description: Server signature, empty for a fallback.
     DatabaseUrlPreview:
       type: object
+      additionalProperties: false
       required: [title, faviconUrl]
       properties:
         title:
@@ -930,7 +942,7 @@ components:
       properties:
         code:
           type: string
-          description: Recoverable preview-fetch error code. The preview contains basic URL and hostname data.
+          description: Recoverable fetch error. BOOKMARK_FETCH_FAILED covers blocked destinations and other failures, so it does not identify the reason.
     DatabaseOption:
       type: object
       required: [id, name, color]
@@ -1579,8 +1591,8 @@ paths:
           description: Current user
   /api/auth/dependency-status:
     get:
-      summary: Read the cached server dependency status
-      description: Returns cached package counts and Node.js security update status. This request never runs npm or contacts upstream servers.
+      summary: Read the combined server security notice
+      description: Uses cached package and Node.js checks. This request never runs npm or contacts upstream servers.
       responses:
         '200':
           description: Current status for authenticated users
@@ -1593,33 +1605,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [checkedAt, fixable, unpatched, failed, runtime]
+                additionalProperties: false
+                required: [needsAttention]
                 properties:
-                  checkedAt:
-                    type: [integer, 'null']
-                    description: Last successful check in Unix milliseconds, or null before the first result.
-                  fixable:
-                    type: integer
-                    minimum: 0
-                  unpatched:
-                    type: integer
-                    minimum: 0
-                  failed:
-                    type: boolean
-                    description: True if the latest attempt failed and the last successful result was retained.
-                  runtime:
-                    type: object
-                    required: [checkedAt, updateVersion, failed]
-                    properties:
-                      checkedAt:
-                        type: [integer, 'null']
-                        description: Unix milliseconds of the last successful runtime check, or null if none.
-                      updateVersion:
-                        type: [string, 'null']
-                        description: Recommended stable release on the current major line when an applicable security fix is available.
-                      failed:
-                        type: boolean
-                        description: True if the latest runtime check failed. The previous recommendation is retained.
+                  needsAttention:
+                    type: [boolean, 'null']
+                    description: True for any current or retained warning, false after both checks succeed without findings, null if a check is pending or failed with no known warning.
         '401':
           description: Authentication required
   /api/auth/login-history:
@@ -1995,11 +1986,12 @@ paths:
                   default: bookmark
       responses:
         '200':
-          description: Bookmark or database-URL preview metadata
+          description: In bookmark mode, count a successful fetch only when warning is absent, preview.verified is true and preview.previewToken is nonempty. A fallback also returns 200 with a warning, false and an empty token. Database URL mode returns only title and faviconUrl.
           content:
             application/json:
               schema:
                 type: object
+                required: [preview]
                 properties:
                   preview:
                     oneOf:

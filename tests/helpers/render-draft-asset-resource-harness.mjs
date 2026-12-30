@@ -48,6 +48,9 @@ export function makeDraftHarness(mode = 'current', records = []) {
     const blockDraftConflictOrigins = new Map(), blockDraftRenderSources = new Map();
     const pageDraftSourceId = 'source-a';
     const events = [], rendered = [], frames = [];
+    const syncPageTitleHeight = () => {}, syncDocumentTitle = () => {};
+    let blockListRebuildDepth = 0;
+    const farRowPageThreshold = 300, markRowFarUntilVisible = () => {};
     const element = () => ({ dataset: {}, value: '', textContent: '',
       classList: { toggle() {}, contains() { return false; }, add() {} }, setAttribute() {}, removeAttribute() {} });
     const elements = Object.fromEntries(['blockList','sidebarHomeShortcut','welcomeView','collectionView','pageViewHeader','pageView','pageTitle','pageKicker','pageIconButton','blockCount'].map(k => [k, element()]));

@@ -75,6 +75,8 @@ beforeEach(async () => {
     if (sql.includes("AS page_content")) return { content: 1024, history: 256, page_content: 1024, page_history: 256 };
     if (sql.includes("COUNT(*) AS share_count FROM page_shares")) return { share_count: shareCount };
     if (sql.includes("FROM page_collaboration_state")) return collaborationState;
+    if (sql.includes("COUNT(*) AS total FROM blocks WHERE page_id = ?")) return { total: database.blocks.size };
+    if (sql.includes("COUNT(*) AS total FROM pending_collaboration_blocks")) return { total: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
     if (sql.includes("FROM pages WHERE id = ?")) return page;
     if (sql.includes("SELECT sort_order FROM blocks")) return undefined;

@@ -24,7 +24,7 @@ Most API routes use the `HttpOnly`, `SameSite=Strict` `brainvault_session` cooki
 | `POST` | `/api/auth/mfa/login/passkey/options` | Create a passkey authentication challenge |
 | `POST` | `/api/auth/mfa/login/passkey/verify` | Verify a passkey and complete login |
 | `GET` | `/api/auth/me` | Read the current user |
-| `GET` | `/api/auth/dependency-status` | Read affected package counts, recommended Node.js security update, last successful check times and failure flags |
+| `GET` | `/api/auth/dependency-status` | Returns only `needsAttention` for package and Node.js checks. Any retained warning gives `true`, two successful clean checks give `false`, and other cases give `null`. |
 | `GET` | `/api/auth/login-history?months=3` | Read the current user’s successful and failed login attempts, newest first; accepts 1–12 months |
 | `PATCH` | `/api/auth/profile` | Update profile or preferences. Display name and profile image changes require a recent sign-in |
 | `POST` | `/api/auth/session/extend` | Extend a browser session after a recent sign-in |
@@ -61,6 +61,12 @@ Most API routes use the `HttpOnly`, `SameSite=Strict` `brainvault_session` cooki
 
 `GET /api/pages` uses stable keyset pagination and accepts up to 500 rows per request. The optional `compact=true` mode is intended for workspace-navigation scans: it preserves hierarchy, access, collaboration, tags, and cursor behavior while omitting repeated owner-profile data and per-page block/child counts. The default remains the full response for backward compatibility. The UI additionally sends `navigation=true`; this explicit opt-in skips tag enrichment because navigation never renders page tags, while tag filtering continues to apply. Omitting `navigation=true` preserves the existing compact response exactly.
 
+
+## Interpreting responses
+
+The global request limit returns HTTP 429 with a JSON error code of `GLOBAL_RATE_LIMITED` in `error.code`. Use the `Retry-After` header to schedule retries.
+
+In default bookmark mode, count a 200 response as a successful fetch only when `warning` is absent, `preview.verified` is true and `preview.previewToken` is nonempty. Blocked destinations and other fetch failures can both return an unsigned fallback with the same `BOOKMARK_FETCH_FAILED` warning. The warning alone cannot distinguish the cause. The `database-url` mode returns only the title and favicon.
 
 ## Collection-sharing API
 

@@ -29,7 +29,8 @@ describe("Data-loss prevention integration", () => {
   it("serializes autosaves, flushes navigation, and protects dirty unloads", () => {
     expect(client).toContain('import { createPageDraftStore } from "./draft-store.js"');
     expect(client).toContain("const pageDraftSourceId = createPageDraftSourceId()");
-    expect(client).toContain("createPageDraftStore(window.localStorage, { sourceId: pageDraftSourceId })");
+    expect(client).toContain("const recoveryStorage = indexedDbRecoveryStorage ?? createReadOnlyRecoveryStorage(window.localStorage)");
+    expect(client).toContain("createPageDraftStore(recoveryStorage, { sourceId: pageDraftSourceId })");
     expect(client).not.toContain("sessionStorage.setItem(pageDraftSourceSessionKey");
     expect(client).toContain('import { createLatestWriteQueue } from "./save-queue.js"');
     expect(client).toContain('import { createMutationId, submitWithFreshMutationIdOnReuse } from "./mutation-id.js"');
@@ -57,7 +58,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain('if (normalizedMode === pageModes.READ) {');
     expect(client).toContain('const materialization = await flushPendingPageEdits({ allowLocked: true });');
     expect(client).toContain('applyMaterializedHtmlCaches(materialization);');
-    expect(client).toContain('async function openPage(pageId, { skipFlush = false } = {})');
+    expect(client).toContain('async function openPage(pageId, { skipFlush = false, requestedPageMode = null, quiet = false } = {})');
     expect(client).toContain('return withPageEditLock(\n    async () => {');
     expect(client).toContain("async function downloadUserDataBackup(");
     expect(client).toContain('withWorkspacePersistenceTransition("data-export"');
@@ -75,7 +76,8 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("pageDraftStore.acknowledgeTitle");
     expect(client).toContain("pageDraftStore.acknowledgeBlock");
     expect(client).toContain("function applyPersistedPageDraft(page)");
-    expect(client).toContain("pageDraftStore.loadPageDrafts(scope.userId, scope.pageId)");
+    expect(client).toContain("pageDraftStore.inspectPageDrafts(scope.userId, scope.pageId)");
+    expect(client).toContain("if (scope) assertBrowserRecoveryInspectionSafe(inspection)");
     expect(client).toContain('if (!writable || pageTitleDraftConflict) return null;');
     expect(client).toContain('if (row.dataset.draftConflict === "true" && (!resolveConflict || !promoteBlockDraftConflict(row)))');
     expect(client).toContain("pageTitleDraftSourceId = pageDraftSourceId;");
@@ -92,7 +94,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("recoveredConflictOrigin: pageTitleConflictOrigin");
     expect(client).toContain("recoveredConflictOrigin: blockDraftConflictOrigins.get(blockId) ?? null");
     expect(client).toContain("expectedVersion: getPositiveVersion(row.dataset.draftExpectedVersion)");
-    expect(client).toContain("} else if (!activatePersistedPageDraft(recovery)) {");
+    expect(client).toMatch(/isCurrentWorkspaceNavigation\(navigationGeneration\)\s*&& !activatePersistedPageDraft\(recovery\)/);
   });
 
   it("blocks collaboration transitions while another tab still owns durable recovery data", () => {
@@ -189,10 +191,10 @@ describe("Data-loss prevention integration", () => {
     );
     expect(deleteBody).toContain("assertNoPendingLocalCollaborationRecoveryForPages(serverPageIds)");
     expect(deleteBody.indexOf("assertNoPendingLocalPageDraftsForPages(serverPageIds")).toBeLessThan(
-      deleteBody.indexOf('await submitPageDeleteTask(task, authenticationScope)')
+      deleteBody.indexOf('return submitPageDeleteTask(task, authenticationScope, {')
     );
     expect(deleteBody.indexOf("assertNoPendingLocalCollaborationRecoveryForPages(serverPageIds)")).toBeLessThan(
-      deleteBody.indexOf('await submitPageDeleteTask(task, authenticationScope)')
+      deleteBody.indexOf('return submitPageDeleteTask(task, authenticationScope, {')
     );
 
     const restoreStart = client.indexOf("async function restoreUserDataBackup(file,");
@@ -205,21 +207,21 @@ describe("Data-loss prevention integration", () => {
     );
     expect(restoreBody).toContain("assertNoPendingLocalCollaborationRecoveryForPages(ownedPageIds)");
     expect(restoreBody.indexOf("assertNoPendingLocalPageDraftsForPages(ownedPageIds")).toBeLessThan(
-      restoreBody.indexOf('await api("/api/data/import"')
+      restoreBody.indexOf('await submitWorkspaceRestore("/api/data/import"')
     );
     expect(restoreBody.indexOf("assertNoPendingLocalCollaborationRecoveryForPages(ownedPageIds)")).toBeLessThan(
-      restoreBody.indexOf('await api("/api/data/import"')
+      restoreBody.indexOf('await submitWorkspaceRestore("/api/data/import"')
     );
-    expect(client).toContain('fetchAllPageSummaries({ archived: "all" })');
-    expect(client).not.toContain('fetchAllPageSummaries({ archived: true })');
+    const ownedPages = client.match(/^async function fetchOwnedWorkspacePageIds\(\)[\s\S]*?^}/m)?.[0] ?? "";
+    expect(ownedPages).toContain('fetchAllPageSummaries({ archived: "all" })');
+    expect(ownedPages).not.toContain('fetchAllPageSummaries({ archived: true })');
 
-    const createCollectionStart = client.indexOf("async function createCollection()");
-    const createCollectionEnd = client.indexOf("async function createUntitledPage()", createCollectionStart);
-    expect(client.slice(createCollectionStart, createCollectionEnd).match(/assertWorkspacePersistenceUnlocked\(\);/g)).toHaveLength(2);
-
-    const createPageStart = createCollectionEnd;
-    const createPageEnd = client.indexOf("async function loadMe()", createPageStart);
-    expect(client.slice(createPageStart, createPageEnd).match(/assertWorkspacePersistenceUnlocked\(\);/g)).toHaveLength(2);
+    for (const name of ["createCollection", "createUntitledPage"]) {
+      const body = client.slice(client.indexOf(`async function ${name}()`)).split("\n}")[0];
+      expect(body).toContain("return createWorkspacePage(");
+    }
+    const create = client.slice(client.indexOf("async function createWorkspacePage(")).split("\n}")[0];
+    expect(create).toMatch(/await assertWorkspacePersistenceUnlocked\(\);[\s\S]*await flushPendingPageEdits\(\);[\s\S]*await assertWorkspacePersistenceUnlocked\(\);/);
 
     const archiveStart = client.indexOf('elements.archivePageButton.addEventListener("click"');
     const archiveEnd = client.indexOf('for (const eventName of ["focusin"', archiveStart);
@@ -251,7 +253,7 @@ describe("Data-loss prevention integration", () => {
     expect(blockDeleteBody).toContain('withPagePersistenceTransition(pageId, "block-delete"');
     expect(blockDeleteBody).toContain("assertNoPendingLocalBlockDrafts(");
     expect(blockDeleteBody.indexOf("assertNoPendingLocalBlockDrafts(")).toBeLessThan(
-      blockDeleteBody.indexOf('await api(`/api/blocks/${blockId}`')
+      blockDeleteBody.indexOf("await submitBlockDeleteTask(task, authenticationScope, {")
     );
   });
 
@@ -302,14 +304,15 @@ describe("Data-loss prevention integration", () => {
   });
 
   it("clears stale editor state and retry queues at every authentication boundary", () => {
-    expect(client).toContain("function resetAuthenticationSessionState({ render = true } = {})");
+    expect(client).toContain("function resetAuthenticationSessionState({ render = true, clearCommentDrafts = false } = {})");
     expect(client).toContain("discardPendingPageEdits();");
     expect(client).toContain("state.pages = [];");
     expect(client).toContain("state.allPages = [];");
     expect(client).toContain("state.selectedPage = null;");
     expect(client).toContain("state.pageEditLockDepth = 0;");
-    expect(client).toContain("resetAuthenticationSessionState({ render: false });\n  setToken(data.token);");
-    expect(client.match(/if \(response\.status === 401[^}]*resetAuthenticationSessionState\(\);/g)).toHaveLength(3);
+    expect(client).toContain("resetAuthenticationSessionState({ render: false });\n  setAuthenticated(true);");
+    expect(client.match(/response\.status === 401\s*&& isCurrentAuthenticatedSessionScope\(authenticationScope\)\s*\) \{\s*resetAuthenticationSessionState\(\);/g)).toHaveLength(3);
+    expect(client).toMatch(/const authenticationDenied = response\.status === 401[\s\S]*?authenticationDenied\s*&& !skipAuthReset\s*&& isCurrentAuthenticatedSessionScope\(authenticationScope\)[\s\S]*?resetAuthenticationSessionState\(\);/);
 
     const resetStart = client.indexOf("function resetAuthenticationSessionState");
     const resetEnd = client.indexOf("function setAccountMessage", resetStart);
@@ -347,7 +350,7 @@ describe("Data-loss prevention integration", () => {
     const slashStart = client.indexOf("async function applySlashCommand(row, type)");
     const slashEnd = client.indexOf("async function persistBlockOrder", slashStart);
     const slashBody = client.slice(slashStart, slashEnd);
-    const preserveBranch = slashBody.indexOf("if (slashInsertAfterTypes.has(type) && markdown.trim())");
+    const preserveBranch = slashBody.indexOf("if (slashInsertAfterTypes.has(type) && markdown.trim() && !canReuseMarkdown)");
     const saveExisting = slashBody.indexOf('await saveBlockRow(row, { quiet: true });', preserveBranch);
     const insertSibling = slashBody.indexOf('await insertBlockRelative(row, "after", {', preserveBranch);
 
@@ -356,7 +359,7 @@ describe("Data-loss prevention integration", () => {
     expect(saveExisting).toBeGreaterThan(preserveBranch);
     expect(insertSibling).toBeGreaterThan(saveExisting);
     expect(slashBody).toContain("metadata: createInitialBlockMetadata(type)");
-    expect(client).toContain('{ parentBlockId = null, sortOrder, allowLocked = false, type = "MARKDOWN", markdown = "", metadata }');
+    expect(client).toMatch(/async function createEmptyBlock\(\s*pageId,\s*\{\s*parentBlockId = null,\s*sortOrder,\s*allowLocked = false,\s*type = "MARKDOWN",\s*markdown = "",\s*metadata,/);
   });
 
   it("preserves metadata-backed blocks when their type is changed or an attachment is inserted", () => {
@@ -396,13 +399,14 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain('const sourceEditRevision = Number.parseInt(row.dataset.editRevision ?? "0", 10) || 0;');
     expect(client).toContain('row.setAttribute("aria-busy", "true");');
     expect(client).toContain('syncBlockReadOnlyState(row, true);');
-    expect(client).toContain('const collaborativeSourceSnapshotAtStart = collaborationSessionAtStart');
+    expect(client).toContain('const collaborativeSnapshotAtStart = collaborationSessionAtStart?.getSnapshot()');
+    expect(client).toMatch(/const collaborativeSourceSnapshotAtStart = collaborativeSnapshotAtStart\s*\?\.blocks\.find\(\(item\) => item.id === blockId\)/);
     expect(client).toContain('expectedSourceBlock: collaborativeSourceSnapshotAtStart');
     expect(client).toContain('if (replacementResult?.replaced)');
     expect(client).toContain('if (!shouldReplaceCurrentBlock)');
     expect(client).toContain('if (row.isConnected && row.dataset.deleting !== "true") syncBlockReadOnlyState(row);');
-    expect(client).toContain('const data = await api(`/api/pages/${pageId}/attachments`');
-    expect(client).toContain(`if (state.selectedPage?.id === pageId) {\n      state.pendingFocusBlockId = data.block.id;`);
+    expect(client).toContain('return api(`/api/pages/${task.pageId}/attachments`');
+    expect(client).toMatch(/!isCurrentWorkspaceNavigation\(navigationGeneration\)\s*\|\| state.selectedPage\?\.id !== pageId\s*\) return data;\s*state.pendingFocusBlockId = data.block.id;/);
   });
 
   it("keeps reorder responses scoped to the page that started the request", () => {
@@ -424,37 +428,26 @@ describe("Data-loss prevention integration", () => {
   });
 
   it("locks the whole editor before destructive block deletion flushes and commits", () => {
-    const emptyDeleteStart = client.indexOf("async function deleteEmptyBlock(row)");
-    const emptyDeleteEnd = client.indexOf("function focusPendingBlock", emptyDeleteStart);
+    const emptyDeleteStart = client.indexOf("async function deleteEmptyBlock(row,");
+    const emptyDeleteEnd = client.indexOf("async function deleteEmptyBlockWithHistory", emptyDeleteStart);
     const emptyDeleteBody = client.slice(emptyDeleteStart, emptyDeleteEnd);
 
     expect(emptyDeleteBody).toContain("return withPageEditLock(async () => {");
     expect(emptyDeleteBody).not.toContain("await flushPendingPageEdits();");
-    expect(emptyDeleteBody).toContain(
-      "await persistBlockOrder(parentBlockId, nextSiblingIds, {}, { allowLocked: true });"
-    );
-    expect(emptyDeleteBody).toContain(
-      "const starter = await createEmptyBlock(state.selectedPage.id, { allowLocked: true });"
-    );
-    expect(emptyDeleteBody).toContain("await openPage(state.selectedPage.id, { skipFlush: true });");
+    expect(emptyDeleteBody).toMatch(/withPageEditLock\(async [\s\S]*await deleteBlockWithVersionCheck\(blockId, \{\s*includeDescendants: false,\s*preserveChildren: true,/);
+    expect(emptyDeleteBody).toContain("await refreshSelectedPageAfterBlockDeletion(pageId, {");
 
     expect(client).toMatch(
-      /if \(button\.dataset\.action === "delete-block"\) \{[\s\S]*?await withPageEditLock\(async \(\) => \{[\s\S]*?await deleteBlockWithVersionCheck\(blockId\);[\s\S]*?await openPage\(pageId, \{ skipFlush: true \}\);/
+      /if \(button\.dataset\.action === "delete-block"\) \{[\s\S]*?await withPageEditLock\(async \(\) => \{[\s\S]*?await deleteBlockWithVersionCheck\(blockId, \{[\s\S]*?await refreshSelectedPageAfterBlockDeletion\(pageId, \{/
     );
-    expect(client).toContain(
-      "async function persistBlockOrder(parentBlockId, orderedIds, versionOverrides = {}, { allowLocked = false } = {})"
-    );
-    expect(client).toContain("async function createEmptyBlock(");
-    expect(client).toContain(
-      '{ parentBlockId = null, sortOrder, allowLocked = false, type = "MARKDOWN", markdown = "", metadata }'
-    );
+    expect(client).toMatch(/async function persistBlockOrder\(\s*parentBlockId,\s*orderedIds,\s*versionOverrides = \{\},\s*\{\s*allowLocked = false,/);
   });
 
   it("replays ambiguous block-order commits instead of rolling the UI back", () => {
     expect(client).toContain("let pendingBlockOrderTask = null;");
     expect(client).toContain("pageDraftStore.saveBlockOrder({");
     expect(client).toContain("pageDraftStore.acknowledgeBlockOrder({");
-    expect(client).toContain("body: { mutationId: task.mutationId, items: task.items }");
+    expect(client).toContain("body: { mutationId: task.mutationId, order: compactBlockOrder(task) }");
     expect(client).toContain("if (!isAmbiguousApiError(error)) throw error;");
     expect(client).toContain("if (pendingBlockOrderTask) return true;");
     expect(client).toMatch(/state\.pageEditLockDepth > 0 \|\|\s+blockOrderSaving/);
@@ -476,7 +469,7 @@ describe("Data-loss prevention integration", () => {
     );
     expect(dragBody).toContain("pendingBlockOrderTask = task;");
     expect(dragBody).toContain("await submitBlockOrderTaskWithReplay(task);");
-    expect(client).toContain("() => persistBlockOrderDraft(task)");
+    expect(client).toMatch(/persistBlockOrderDraft\(task\);\s*await requireBlockOrderRecoveryDurability\(\{ allowRecoveryFailure \}\);/);
     expect(dragBody).toContain("acknowledgeBlockOrderDraft(task);");
     expect(definitiveBranch).toBeGreaterThanOrEqual(0);
     expect(rollback).toBeGreaterThan(definitiveBranch);
@@ -493,7 +486,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("recoveredOrigin: { sourceId, mutationId: draft.mutationId }");
     expect(client).toContain("sourceId: task.recoveredOrigin.sourceId");
     expect(client).toContain("mutationId: task.recoveredOrigin.mutationId");
-    expect(client).toContain("if (isDefinitiveApiError(error) && pendingBlockOrderTask === task)");
+    expect(client).toMatch(/if \(isDefinitiveApiError\(error\)\) \{\s*acknowledgeBlockOrderDraft\(task\);\s*if \(pendingBlockOrderTask === task\) \{/);
     expect(client).toContain("retryPendingBlockOrder().catch((error) => setStatus(error.message, true));");
   });
 
@@ -524,7 +517,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("const hasNewerLocalContent =");
     expect(client).toContain("const committedBlock = rebaseCommittedBlockContent(data.block, latestLocalPayload);");
     expect(client).toContain("currentRow.dataset.draftExpectedVersion = String(data.block.version);");
-    expect(client).toContain("function getBlockRenderDraft(pageId, blockId)");
+    expect(client).toContain("function getBlockRenderDraft(pageId, blockId, draftRecordsBySource = null)");
     expect(client).toContain("syncVisibleBlocksToState({ dirtyOnly: true });");
     expect(client).toContain("elements.blockList.dataset.pageId = page.id;");
     expect(client).toContain("const draftPayload = normalizeRecoveredBlockPayload(renderedDraft?.payload, block);");
@@ -533,7 +526,7 @@ describe("Data-loss prevention integration", () => {
     expect(client).toContain("row.dataset.draftExpectedVersion = String(renderedDraft.expectedVersion);");
     expect(client).toContain('row.dataset.draftConflict = "true";');
     expect(client).toContain(
-      "renderBlock(block, isCollaborativePage(page) ? null : getBlockRenderDraft(page.id, block.id))"
+      "renderBlock(block, isCollaborativePage(page) ? null : getBlockRenderDraft(page.id, block.id, draftRecordsBySource))"
     );
     expect(client).toContain("const latestStoredTitle = task.userId");
     expect(client).toContain("const hasNewerLocalTitle =");
@@ -543,7 +536,7 @@ describe("Data-loss prevention integration", () => {
     const dragEnd = client.indexOf("function setRowType", dragStart);
     const dragBody = client.slice(dragStart, dragEnd);
     expect(dragBody).toContain("return withPageEditLock(async () => {");
-    expect(dragBody).toContain("const task = createBlockOrderTask(drag.parentBlockId, orderedIds, {}, { previousIds });");
+    expect(dragBody).toMatch(/createBlockOrderTask\(drag.parentBlockId, orderedIds, \{\}, \{\s*pageId,\s*previousIds,\s*authenticationScope,\s*navigationGeneration/);
     expect(dragBody).toContain("persistBlockOrderDraft(task);");
     expect(dragBody).toContain("await submitBlockOrderTaskWithReplay(task);");
 
@@ -590,14 +583,14 @@ describe("Data-loss prevention integration", () => {
 
   it("keeps rollback attachments outside the disposable restore directory and journals crash recovery", () => {
     expect(transfer).toContain('`.restore-previous-${safeUserId}-${journal.operationId}`');
-    expect(transfer).toContain('preservedAttachmentDir: movedOld ? oldAttachmentDir : null');
+    expect(transfer).toContain('preservedAttachmentDir: movedOldAttachments ? oldAttachmentDir : null');
     expect(transfer).not.toContain('path.join(operationRoot, "previous-attachments")');
     expect(transfer).toContain('DATA_RESTORE_OUTCOME_UNKNOWN');
     expect(transfer).toContain('DATA_RESTORE_RECOVERY_FAILED');
     expect(transfer).toContain('DATA_RESTORE_CONFLICT');
     expect(transfer).toContain('createWorkspaceRestoreSnapshot');
-    expect(transfer).toContain('const { snapshot, attachmentFiles } = await withUserAttachmentLock');
-    expect(transfer).toContain("Record the live attachment generation only after the user row is locked");
+    expect(transfer).toContain('const { snapshot, attachmentFiles, retainedAttachmentFiles, pageCoverFiles, customIconFiles } = await withUserAttachmentLock');
+    expect(transfer).toMatch(/await lockRestoreUsers\(client, admission\);[\s\S]*restoreJournal = restoresCustomIcons[\s\S]*hadPreviousAttachments: await pathExists\(targetAttachmentDir\)/);
     expect(transfer).toContain("if (!restoreJournal || !journalWritten) throw error");
     expect(transfer).toContain("else if (!(await pathExists(paths.stagedAttachmentDir)))");
     expect(transfer).toContain('restoreJournalPrefix');
@@ -608,7 +601,8 @@ describe("Data-loss prevention integration", () => {
     expect(transfer).toContain('await syncPath(dataTransferTempDir)');
     expect(transfer).toContain('if (enforceConfiguredSizeLimits && manifestBuffer.length > maxManifestBytes)');
     expect(transfer).toContain('enforceConfiguredSizeLimits ? maxManifestBytes : null');
-    expect(transfer).toContain('const totalUncompressedSize = attachmentFiles.reduce(');
-    expect(transfer).toContain('const maxTransferBytes = BigInt(env.DATA_TRANSFER_MAX_SIZE_MB) * 1024n * 1024n');
+    expect(transfer).toContain('const totalUncompressedSize = [...attachmentFiles, ...retainedAttachmentFiles, ...pageCoverFiles, ...customIconFiles].reduce(');
+    expect(transfer).toContain('const maxTransferBytes = options.maxArchiveBytes ?? backupTransferBudgetBytes()');
+    expect(transfer).toContain('if (enforceConfiguredSizeLimits && totalUncompressedSize > maxTransferBytes)');
   });
 });

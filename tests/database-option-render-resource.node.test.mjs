@@ -9,14 +9,25 @@ for (const side of ['client','server']) counted[side]={before:await loadModule(s
 
 for (const side of ['client','server']) test(`${side}: all normalization, option validation and view filtering/sorting stay byte-identical`,()=>{
   const a=sourceFor(side,'baseline').replace(/\r\n/g,'\n');
-  // Reviewed: the themed confirm dialog import does not touch normalization or view logic.
-  const b=sourceFor(side).replace(/\r\n/g,'\n').replace('import { showConfirmDialog } from "./app-dialog.js";\n','');
-  const end=side==='client'?'function getOption(':'function escapeHtml(';
-  assert.equal(b.slice(0,b.indexOf(end)),a.slice(0,a.indexOf(end)));
-  if(side==='client') {
-    const start='function rowMatchesFilter(',end='function applyDatabaseSearch(';
-    assert.equal(b.slice(b.indexOf(start),b.indexOf(end)),a.slice(a.indexOf(start),a.indexOf(end)));
+  const b=sourceFor(side).replace(/\r\n/g,'\n');
+  function section(source, start, end) {
+    const from=source.indexOf(start), to=source.indexOf(end,from);
+    assert.ok(from>=0 && to>from, start+' ... '+end);
+    return source.slice(from,to);
   }
+  if(side==='server') {
+    assert.equal(section(b,'','function escapeHtml('),section(a,'','function escapeHtml('));
+    return;
+  }
+  // Client toolbar code and the later property-type conversion dialog are
+  // independent of input normalization, option validation and view ordering.
+  for(const [start,end] of [
+    ['export const databaseLimits','const databaseToolbarPanels'],
+    ['function readSourcePropertyValue(','function getOption('],
+    ['function rowMatchesFilter(','function applyDatabaseSearch(']
+  ]) assert.equal(section(b,start,end),section(a,start,end));
+  assert.equal(section(b,'function createId(','function hasDatabaseCellContent('),
+    section(a,'function createId(','function readSourcePropertyValue('));
 });
 
 test('200 x 20 x 30 search: reproduce 1,767,000 comparisons; fixed indexes exactly 570 options',()=>{

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "linkedom";
 import { getGanttData } from "../src/lib/gantt.js";
 import { renderBlockHtml } from "../src/lib/markdown.js";
 
@@ -95,10 +96,11 @@ describe("Gantt chart block", () => {
     expect(html).toContain("Launch plan");
     expect(html).toContain("Build");
     expect(html).toContain("Mina");
-    expect(html).toContain('style="grid-column: 3 / span 6"');
-    expect(html).toContain('style="width: 55%"');
+    const { document } = parseHTML(html);
+    expect(document.querySelector(".rendered-gantt-bar")?.getAttribute("style")).toMatch(/^grid-column:\s*3 \/ span 6;?$/);
+    expect(document.querySelector(".rendered-gantt-progress")?.getAttribute("style")).toMatch(/^width:\s*55%;?$/);
     expect(html).not.toContain("<script");
-    expect(html).not.toContain("onerror");
+    expect(document.querySelector("img, [onerror]")).toBeNull();
   });
 
   it("matches the existing database and board visual language and includes Korean copy", () => {

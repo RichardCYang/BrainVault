@@ -25,6 +25,7 @@ import { signAuthToken } from "../src/lib/auth.js";
 
 const user = {
   id: "usr_page_delete",
+  attachment_generation: 1,
   username: "page-delete",
   name: "Page Delete",
   password_hash: "unused",
@@ -92,11 +93,12 @@ beforeEach(() => {
   database.execute.mockReset();
 
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
     if (sql.includes("FROM page_delete_mutations")) {
       return database.pageDeleteReceipts.get(`${String(params[0])}\0${String(params[1])}`);
     }
-    if (sql.includes("FROM pages WHERE id = ? AND owner_id = ?")) {
+    if (sql.includes("FROM pages WHERE id = ?")) {
       return database.pages.get(String(params[0]));
     }
     return undefined;
@@ -116,6 +118,8 @@ beforeEach(() => {
         .map((page) => ({
           id: page.id,
           parent_page_id: page.parent_page_id,
+          is_archived: page.is_archived,
+          is_collection: page.is_collection,
           edit_version: page.edit_version,
           content_version: page.content_version
         }));
@@ -138,12 +142,14 @@ beforeEach(() => {
       }
     }
     if (sql.includes("INSERT INTO page_delete_mutations")) {
-      const [actorId, mutationId, pageId, requestHash, pageIds, attachmentIds] = params;
+      const [actorId, mutationId, pageId, requestHash, pageIds, attachmentIds, generation, ownerId] = params;
       database.pageDeleteReceipts.set(`${String(actorId)}\0${String(mutationId)}`, {
         page_id: pageId,
         request_hash: requestHash,
         page_ids: pageIds,
-        attachment_ids: attachmentIds
+        attachment_ids: attachmentIds,
+        attachment_generation: generation,
+        workspace_owner_id: ownerId
       });
     }
     return { affectedRows: 1 };
@@ -151,12 +157,19 @@ beforeEach(() => {
 });
 
 describe("Permanent page deletion", () => {
+  // These owner requests exercise the deletion transaction and its receipt.
+  // The owner explicitly opts out of the separate workspace ZIP operation.
+  function deleteAsOwner() {
+    return request(createApp())
+      .delete("/api/pages/pag_collection?permanent=true")
+      .set("Authorization", `Bearer ${token}`)
+      .set("X-Delete-Skip-Safety-Snapshot", "1");
+  }
+
   it("deletes a collection subtree from deepest page to root after validating every block version", async () => {
     const snapshot = await getDeletionSnapshot();
 
-    await request(createApp())
-      .delete("/api/pages/pag_collection?permanent=true")
-      .set("Authorization", `Bearer ${token}`)
+    await deleteAsOwner()
       .send({ expectedSnapshot: snapshot, mutationId: "mut_page_delete_success" })
       .expect(204);
 
@@ -225,9 +238,7 @@ describe("Permanent page deletion", () => {
     const snapshot = await getDeletionSnapshot();
     const mutationId = "mut_page_delete_replay";
 
-    await request(createApp())
-      .delete("/api/pages/pag_collection?permanent=true")
-      .set("Authorization", `Bearer ${token}`)
+    await deleteAsOwner()
       .send({ expectedSnapshot: snapshot, mutationId })
       .expect(204);
 
@@ -235,9 +246,7 @@ describe("Permanent page deletion", () => {
       String(sql).includes("DELETE FROM pages WHERE id = ? AND owner_id = ?")
     ).length;
 
-    await request(createApp())
-      .delete("/api/pages/pag_collection?permanent=true")
-      .set("Authorization", `Bearer ${token}`)
+    await deleteAsOwner()
       .send({ expectedSnapshot: snapshot, mutationId })
       .expect(204);
 
@@ -252,9 +261,7 @@ describe("Permanent page deletion", () => {
     const snapshot = await getDeletionSnapshot();
     const mutationId = "mut_page_delete_stale_after_restore";
 
-    await request(createApp())
-      .delete("/api/pages/pag_collection?permanent=true")
-      .set("Authorization", `Bearer ${token}`)
+    await deleteAsOwner()
       .send({ expectedSnapshot: snapshot, mutationId })
       .expect(204);
 

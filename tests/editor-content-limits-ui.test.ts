@@ -43,6 +43,6 @@ describe("Editor content limits", () => {
     expect(collaboration).toContain(
       "title: requirePageTitleWithinLimit(session.document.title ?? this.page.title)"
     );
-    expect(app).toContain("const nextTitle = requirePageTitleWithinLimit(snapshot.title);");
+    expect(app).toMatch(/const nextTitle = requirePageTitleWithinLimit\(snapshot\.title\)\s*\.replace\(/);
   });
 });

@@ -76,8 +76,12 @@ beforeEach(() => {
   database.execute.mockReset();
 
   database.queryOne.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes("FROM user_auth_sessions")) return { id: params[0], needs_touch: 0 };
     if (sql.includes("FROM users WHERE id = ?")) return user;
-    if (sql.includes("FROM pages WHERE id = ? AND owner_id = ?")) {
+    if (sql.includes("AS direct_share_user_id") && database.pages.has(String(params[2]))) {
+      return { owner_id: user.id, attachment_generation: 1, collection_id: null };
+    }
+    if (sql.includes("FROM pages WHERE id = ?")) {
       return database.pages.get(String(params[0]));
     }
     if (sql.includes("INNER JOIN pages p") && sql.includes("WHERE b.id = ?")) {

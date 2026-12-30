@@ -40,11 +40,12 @@ describe("Page and collection deletion menus", () => {
     expect(client).toContain('t("errors.PAGE_DELETE_SCOPE_CHANGED")');
     expect(client).toContain('function findPendingPageDeleteTask(authenticationScope, pageId)');
     expect(client).toContain('function getPageDeleteTask(authenticationScope, pageId, expectedSnapshot, pageIds)');
-    expect(client).toContain('function submitPageDeleteTask(task, authenticationScope)');
+    expect(client).toContain('function submitPageDeleteTask(task, authenticationScope, { requestGuard = null } = {})');
     expect(client).toContain('body: { expectedSnapshot: task.expectedSnapshot, mutationId: task.mutationId }');
     expect(client).toContain('isAmbiguousApiError(error)');
-    expect(client).toContain('const expectedVersions = getBlockVersionSnapshot(blockId, options);');
-    expect(client).toContain('body: { expectedVersions }');
+    expect(client).toMatch(/const expectedVersions = getBlockVersionSnapshot\(blockId, \{\s*includeDescendants: deleteScope !== "root-only"/);
+    expect(client).toMatch(/getBlockDeleteTask\(authenticationScope, pageId, blockId, \{\s*expectedVersions,/);
+    expect(client).toContain('body: { ...task.payload, mutationId: task.mutationId }');
     expect(styles).toContain("touch-action: manipulation;");
     expect(styles).toContain("@media (hover: none), (pointer: coarse)");
   });

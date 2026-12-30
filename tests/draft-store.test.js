@@ -464,7 +464,15 @@ describe("page draft store", () => {
   });
 
   it("removes deleted blocks and pages from every tab source", () => {
-    const storage = new MemoryStorage();
+    // A foreign tab's record can only be deleted by conditional storage.
+    class ConditionalStorage extends MemoryStorage {
+      async compareAndRemove(key, matches) {
+        if (!matches(this.getItem(key))) return false;
+        this.removeItem(key);
+        return true;
+      }
+    }
+    const storage = new ConditionalStorage();
     const tabA = createPageDraftStore(storage, { sourceId: "tab-a" });
     const tabB = createPageDraftStore(storage, { sourceId: "tab-b" });
     tabA.saveBlock(blockDraft);

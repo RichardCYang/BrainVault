@@ -140,7 +140,10 @@ const reviewedPortableDdlMigrations = [
   // Adds the page-open mode preference; export, validation, diff, and import carry it.
   "085_user_default_page_mode.sql",
   // Tag identity is remapped inside the destination workspace on import.
-  "096_workspace_tags.sql"
+  "096_workspace_tags.sql",
+  // Binary collation keeps distinct tag names separate. Backup rows preserve
+  // the original spelling and restore page links through the remapped IDs.
+  "101_canonical_references_and_tags.sql"
 ];
 
 const createTablePattern = /CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+`?([A-Za-z0-9_]+)`?/gi;

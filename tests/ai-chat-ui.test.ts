@@ -296,7 +296,7 @@ describe("AI conversation block", () => {
     expect(html).toContain("forgedQuestion");
   });
 
-  it("renders sanitized Markdown and LaTeX placeholders for every turn", () => {
+  it("keeps questions plain and renders sanitized Markdown and LaTeX in answers", () => {
     const html = renderBlockHtml("AI_CHAT", "", false, {
       aiChat: {
         title: "Rendered chat",
@@ -306,7 +306,7 @@ describe("AI conversation block", () => {
           {
             answeredAt: "2026-08-10T09:10",
             question: "<script>alert(1)</script>**Question** with $x^2$",
-            answer: "**Safe** answer"
+            answer: "**Safe** answer with $x^2$"
           },
           {
             answeredAt: "2026-08-10T09:12",
@@ -323,6 +323,7 @@ describe("AI conversation block", () => {
     expect(html.match(/class="rendered-ai-chat-turn"/g)).toHaveLength(2);
     expect(html).toContain("Claude Test");
     expect(html).toContain("<strong>Q1</strong>");
+    expect(html).toContain("**Question** with $x^2$");
     expect(html).toContain("<strong>Safe</strong>");
     expect(html).toContain('class="math-expression math-expression--inline"');
     expect(html).toContain('class="math-expression math-expression--display"');
@@ -366,7 +367,7 @@ describe("AI conversation block", () => {
       }
     });
 
-    expect(html).toContain("a**&quot;quoted&quot;**b");
+    expect(html).toContain("a**“quoted”**b");
     expect(html).toContain("<code>**literal**</code>");
   });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "linkedom";
 import {
   accordionLimits,
   createDefaultAccordionData,
@@ -87,7 +88,9 @@ describe("Accordion block rendering", () => {
     expect(html).toContain('data-icon-value="icon:star"');
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img");
-    expect(html).not.toContain("onerror=");
+    const { document } = parseHTML(html);
+    expect(document.querySelector("[onerror]")).toBeNull();
+    expect(document.querySelector(".rendered-accordion-item-title")?.textContent).toBe(metadata.accordion.items[0].title);
     expect(html).not.toContain("alert(2)");
     expect(html).toContain("<strong>bold</strong>");
     expect(html).toContain("<ul>");
