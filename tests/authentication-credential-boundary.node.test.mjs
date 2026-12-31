@@ -74,8 +74,8 @@ test("public static assets do not consume the shared per-IP API rate-limit budge
   const source = await read("src/app.ts");
 
   assert.match(source, /collectPublicAssetPaths\(publicDir\)/);
-  assert.match(source, /skip: \(req\) => isPublicAssetRateLimitExempt\(req, publicAssetPaths\)/);
-  assert.match(source, /req\.path\.startsWith\("\/vendor\/yjs\/"\)/);
+  assert.match(source, /skip: \(req\) => .*exemptPaths\.has\(req\.path\)/);
+  assert.doesNotMatch(source, /req\.path\.startsWith\("\/vendor\//);
   assert.doesNotMatch(source, /req\.path\.startsWith\("\/upload\/"\)/);
 });
 

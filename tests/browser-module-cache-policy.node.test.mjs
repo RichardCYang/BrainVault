@@ -42,6 +42,6 @@ test("stable collaboration-module URLs revalidate instead of remaining fresh", a
   assert.match(appSource, /res\.sendFile\(filePath, \{ cacheControl: false \}/);
   assert.match(
     appSource,
-    /express\.static\(path\.join\(browserModuleRoot, "lib0"\), \{[\s\S]*?cacheControl: false,/
+    /const lib0Dir = path\.join\(browserModuleRoot, "lib0"\);[\s\S]*?express\.static\(lib0Dir, \{\s*cacheControl: false,/
   );
 });

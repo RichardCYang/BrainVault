@@ -43,9 +43,11 @@ HTTPサーバーは既定で`127.0.0.1`にbindします。外部bindには明示
 
 ## ランタイムセキュリティ基準
 
-依存関係のインストールは2026年7月29日のセキュリティ更新より古いNode.jsリリースでブロックされます。対応最低バージョンは22.x系のNode.js 22.23.2、24.x系のNode.js 24.18.1、またはNode.js 26.5.1以降です。package engine範囲はlockfileにも反映され、`.npmrc`で`engine-strict=true`が有効なため、古いランタイムでは`npm install`と`npm ci`が警告だけでなく失敗します。
+[2026年12月9日のセキュリティリリース](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases)に基づき、インストールとサーバー起動にはNode.js 22.x系で22.24.0以上、24.x系で24.24.0以上、または26.15.0以上が必要です。`package.json`とロックファイルに同じ範囲を指定し、`.npmrc`の`engine-strict=true`でインストール時に検査します。サーバーも起動時にバージョンを検査します。
 
-これらのバージョンには、2026年7月のセキュリティリリースで告知されたHTTP/2メモリ枯渇とuse-after-free、permission-model境界欠陥、HTTPS identity/session-reuse問題、DNSとzlibのdenial-of-service条件、request-header desynchronization、同梱Undici/llhttp更新に対するNode.js修正が含まれます。本番イメージとCI runnerは最低範囲だけに依存せず、現在のpatch済みリリースを固定してください。
+本番イメージとCIでは最新の修正版を固定し、配備前に`npm run verify:security`を実行してください。[公式配布一覧](https://nodejs.org/dist/index.json)で3系列のセキュリティリリースを確認し、実行中のNode.jsに該当するセキュリティ情報と照合します。更新後はサーバーを再起動してください。
+
+ログイン、登録、MFA、パスキーなどの小さな認証リクエストは非圧縮のJSONで送信してください。64 KiBを超えると413、圧縮したJSONには415を返します。プロフィールとナビゲーション設定の大きなリクエストには別の認証とサイズ制限が適用されます。
 
 `MARIADB_ADMIN_URL`を使用する場合、bootstrapは`DB_USER_HOSTS`にある正確なhostについてのみアプリケーションアカウントを作成し、`ALTER USER`でパスワードを更新し、BrainVaultに必要なschema権限だけを付与し、legacyの`brainvault@'%'`形式wildcardアカウントを削除します。既存デプロイでは新しいデータベースパスワードと正確なアカウントhostを選んだ後、管理者接続で`npm run db:init`を再実行してください。
 

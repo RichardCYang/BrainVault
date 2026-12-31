@@ -61,6 +61,10 @@ DB, 업로드, 임시 파일, 스냅샷과 백업을 저장하는 볼륨을 암�
 
 `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `HMAC_ROOT_KEY`를 개별 난수로 생성하여 재시작 후에도 유지하세요. 기존 설치는 `npm run secrets:generate` 출력 중 `HMAC_ROOT_KEY`만 추가하세요. 생략하면 `JWT_SECRET`에서 용도별 키를 파생합니다. 첫 업그레이드와 HMAC 루트 교체 시 이전 미리보기 서명 및 진행 중인 인증과 쓰기 권한이 무효화되므로 편집 내용을 저장한 뒤 배포하세요. 삭제 미리보기는 다시 조회하세요.
 
+CI와 서비스의 Node.js를 [지원 범위](../docs/security/2026-07-30/security.ko.md)로 갱신하고, 배포 전에 `npm ci`, `npm run verify:security`, 빌드와 테스트를 완료하세요. 배포 검사에는 npm 레지스트리, `nodejs.org`, `raw.githubusercontent.com`, `api.osv.dev`로의 HTTPS 연결이 필요합니다. 배포 후 서비스를 재시작하세요.
+
+`CORS_ORIGIN`은 API와 협업 WebSocket에 모두 적용됩니다. 별도 프런트엔드가 없다면 공개 출처만 신뢰하세요. 외부 조회를 제한하는 환경에서는 `BOOKMARK_FETCH_ALLOWED_HOSTS`에 허용할 호스트만 지정하세요. 하위 도메인도 허용되며 빈 값은 호스트를 제한하지 않습니다. GeoIP 제공자와 외부 통신 정책도 확인하세요.
+
 모든 환경 변수는 [설정 가이드](../docs/configuration/2026-07-28/configuration.ko.md)를 참고하세요.
 
 ## 방식 A. Posh-ACME로 직접 HTTPS 제공
@@ -141,6 +145,8 @@ TRUST_PROXY_HOPS=0
 | `HTTPS_REDIRECT` | `true`: 일반 HTTP 요청을 `PUBLIC_ORIGIN`으로 308 리디렉션합니다. `false`: `426 HTTPS_REQUIRED`를 반환합니다. |
 | `HTTPS_HEALTHCHECK_BYPASS` | `true`: 로컬 점검을 위해 `/health`를 내부 HTTP로 계속 사용할 수 있습니다. |
 | `HOST` | 프록시가 접근할 수 있는 인터페이스에만 바인딩하세요. 4000번 포트를 외부에 공개하지 마세요. |
+
+NGINX 예시는 클라이언트가 직접 접속하는 구성을 전제로 `X-Forwarded-For`를 `$remote_addr`로 덮어씁니다. 앞단에 다른 프록시가 있으면 신뢰하는 주소에서만 실제 IP를 복원하도록 먼저 설정하세요. 내부망 사용자를 받고 실제 IP를 보장할 때만 `TRUST_PROXY_ALLOW_PRIVATE_CLIENTS=true`를 사용하세요. 국가 로그인 정책의 로컬 네트워크 예외에도 이 IP가 사용됩니다.
 
 ### 2. 프록시 설정
 

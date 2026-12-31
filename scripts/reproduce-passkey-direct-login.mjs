@@ -410,9 +410,8 @@ const staticContract = {
     && /if \(!hasStrictDirectPasskeyShape\(req\.body\)\) throw loginFailure\(\)/.test(routeSource),
   boundedClientExtensions: /maxClientExtensionResultsBytes = 8 \* 1024/.test(routeSource)
     && /maxClientExtensionNodes = 256/.test(routeSource),
-  boundedAnonymousRequestBody: /app\.use\("\/api\/auth\/passkey", express\.json\(\{ limit: "64kb" \}\)\)/
-    .test(appSource)
-    && /app\.use\("\/api\/auth\/mfa\/login\/passkey", express\.json\(\{ limit: "64kb" \}\)\)/.test(appSource),
+  boundedAnonymousRequestBody: appSource.includes('const smallAuthJsonParser = express.json({ limit: "64kb", inflate: false })')
+    && /app\.use\("\/api\/auth", [\s\S]*?smallAuthJsonParser\(req, res, next\)/.test(appSource),
   consumeBeforeFullValidation: routeSource.indexOf("consumePasskeyLoginChallenge(challengeToken, binding, sourceIp)")
     < routeSource.indexOf("verifySchema.safeParse(req.body)"),
   userHandleBinding: /equalBytes\(userHandle, passkey\.webauthn_user_id\)/.test(routeSource),

@@ -91,7 +91,7 @@ WebSocket 티켓은 인증된 사용자 ID, 페이지 ID, document epoch가 들�
 
 ## 검증
 
-Node.js 22.x 계열에서는 22.23.2 이상, Node.js 24.x 계열에서는 24.18.1 이상, 또는 Node.js 26.5.1 이상에서 협업 전용 결정적 검사를 실행하세요.
+Node.js 22.x 계열에서는 22.24.0 이상, Node.js 24.x 계열에서는 24.24.0 이상, 또는 Node.js 26.15.0 이상에서 협업 전용 결정적 검사를 실행하세요.
 
 ```bash
 npm run reproduce:materialization-loss

@@ -2,7 +2,7 @@ import { reserveMediaDownload } from "./middleware/workspace-read-limits.js";
 import express, { type NextFunction, type Request, type Response } from "express";
 import path from "node:path";
 import { type ServerResponse } from "node:http";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import helmet from "helmet";
 import cors from "cors";
@@ -65,6 +65,7 @@ function collectPublicAssetPaths(rootDir: string) {
   const assetPaths = new Set<string>();
   const visit = (directory: string, urlPrefix: string) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue;
       const urlPath = path.posix.join(urlPrefix, entry.name);
       const filePath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -88,12 +89,17 @@ function collectOptionalAssetPaths(rootDir: string) {
   }
 }
 
-function isPublicAssetRateLimitExempt(req: Request, publicAssetPaths: ReadonlySet<string>) {
-  if (req.method !== "GET" && req.method !== "HEAD") return false;
-  if (req.path === "/") return true;
-  if (req.path.startsWith("/vendor/yjs/")) return true;
-  if (req.path.startsWith("/vendor/katex/0.18.2/")) return true;
-  return publicAssetPaths.has(req.path);
+function addLib0ModulePaths(paths: Set<string>, lib0Dir: string) {
+  for (const file of collectOptionalAssetPaths(lib0Dir)) {
+    if (!file.endsWith(".js")) continue;
+    paths.add("/vendor/yjs/lib0" + file);
+    // express.static tries extensions only for a missing, extensionless path.
+    // Some modules (e.g. diff.js) also have a directory with the same stem.
+    const stem = file.slice(0, -3);
+    if (!path.posix.extname(stem) && !existsSync(path.join(lib0Dir, stem))) {
+      paths.add("/vendor/yjs/lib0" + stem);
+    }
+  }
 }
 
 export function createApp() {
@@ -102,6 +108,20 @@ export function createApp() {
   const docsDir = path.resolve(process.cwd(), "docs");
   const browserModuleRoot = path.resolve(process.cwd(), "node_modules");
   const publicAssetPaths = collectPublicAssetPaths(publicDir);
+  const katexDistDir = path.join(browserModuleRoot, "katex", "dist");
+  const katexAssetPaths = collectOptionalAssetPaths(katexDistDir);
+  const katexMount = "/vendor/katex/0.18.2";
+  const yjsModule = path.join(browserModuleRoot, "yjs", "dist", "yjs.mjs");
+  const isomorphicModule = path.join(browserModuleRoot, "isomorphic.js", "browser.mjs");
+  const lib0Dir = path.join(browserModuleRoot, "lib0");
+
+  // Keep vendor URLs out of the compression middleware's public/ file set.
+  const exemptPaths = new Set(publicAssetPaths);
+  if (publicAssetPaths.has("/index.html")) exemptPaths.add("/");
+  if (statSync(yjsModule, { throwIfNoEntry: false })?.isFile()) exemptPaths.add("/vendor/yjs/yjs.mjs");
+  if (statSync(isomorphicModule, { throwIfNoEntry: false })?.isFile()) exemptPaths.add("/vendor/yjs/isomorphic/browser.mjs");
+  for (const file of katexAssetPaths) exemptPaths.add(katexMount + file);
+  addLib0ModulePaths(exemptPaths, lib0Dir);
 
   app.disable("x-powered-by");
   app.set("trust proxy", trustProxySetting);
@@ -194,17 +214,12 @@ export function createApp() {
       message: { error: { code: "GLOBAL_RATE_LIMITED", message: "Too many requests. Try again later." } },
       // Public application assets are bounded by the static file set and do not
       // consume the shared per-IP API budget. Authenticated/private routes still do.
-      skip: (req) => isPublicAssetRateLimitExempt(req, publicAssetPaths)
+      skip: (req) => (req.method === "GET" || req.method === "HEAD") && exemptPaths.has(req.path)
     })
   );
-  // Anonymous WebAuthn assertion endpoints have deliberately small, bounded JSON
-  // contracts. Parse them with a tighter limit before the broader application
-  // parser so chunked requests cannot bypass the bound.
-  app.use("/api/auth/passkey", express.json({ limit: "64kb" }));
-  app.use("/api/auth/mfa/login/passkey", express.json({ limit: "64kb" }));
-  app.use(["/api/auth/login", "/api/auth/register", "/api/auth/mfa/login"], express.json({ limit: "64kb" }));
-  // Profile avatars and navigation order have larger, authenticated payloads.
-  const smallAuthJsonParser = express.json({ limit: "64kb" });
+  // Login, registration and WebAuthn only need small, uncompressed JSON.
+  // Larger profile and navigation requests go through the credential check below.
+  const smallAuthJsonParser = express.json({ limit: "64kb", inflate: false });
   app.use("/api/auth", (req, res, next) => {
     if (/^\/(?:profile|navigation-preferences|navigation-order)(?:\/|$)/i.test(req.path)) return next();
     smallAuthJsonParser(req, res, next);
@@ -262,24 +277,23 @@ export function createApp() {
   }
 
   app.get("/vendor/yjs/yjs.mjs", createStaticCompressionMiddleware({
-    rootDir: path.join(browserModuleRoot, "yjs", "dist"),
+    rootDir: path.dirname(yjsModule),
     assetPaths: new Set(),
     aliases: { "/vendor/yjs/yjs.mjs": "/yjs.mjs" },
     setHeaders: setBrowserModuleHeaders
   }), (_req, res, next) => {
-    sendBrowserModule(res, next, path.join(browserModuleRoot, "yjs", "dist", "yjs.mjs"));
+    sendBrowserModule(res, next, yjsModule);
   });
   // npm's lockfile pins and verifies the patched KaTeX release, including all
   // font files referenced by its stylesheet, without runtime CDN requests.
-  const katexDistDir = path.join(browserModuleRoot, "katex", "dist");
-  app.use("/vendor/katex/0.18.2", createStaticCompressionMiddleware({
+  app.use(katexMount, createStaticCompressionMiddleware({
     rootDir: katexDistDir,
-    assetPaths: collectOptionalAssetPaths(katexDistDir)
+    assetPaths: katexAssetPaths
   }), express.static(katexDistDir, {
     dotfiles: "deny", index: false, redirect: false
   }));
   app.get("/vendor/yjs/isomorphic/browser.mjs", (_req, res, next) => {
-    sendBrowserModule(res, next, path.join(browserModuleRoot, "isomorphic.js", "browser.mjs"));
+    sendBrowserModule(res, next, isomorphicModule);
   });
   app.use(
     "/vendor/yjs/lib0",
@@ -291,7 +305,7 @@ export function createApp() {
       }
       next();
     },
-    express.static(path.join(browserModuleRoot, "lib0"), {
+    express.static(lib0Dir, {
       cacheControl: false,
       dotfiles: "deny",
       extensions: ["js"],

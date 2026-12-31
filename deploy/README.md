@@ -61,6 +61,10 @@ Encrypt volumes holding the database, uploads, temporary files, snapshots and ba
 
 Keep independent, persistent `JWT_SECRET`, `MFA_ENCRYPTION_KEY` and `HMAC_ROOT_KEY` values. For existing installations, add only the `HMAC_ROOT_KEY` assignment from `npm run secrets:generate`. When omitted, purpose keys derive from `JWT_SECRET`. Save pending edits before upgrading or rotating the HMAC root. Both invalidate old preview signatures, pending ceremonies and collection write grants. Fetch deletion previews again.
 
+Use a [supported Node.js release](../docs/security/2026-07-30/security.md) in CI and on the service host. Complete `npm ci`, `npm run verify:security`, the build and tests before deployment. Release checks need outbound HTTPS to the npm registry, `nodejs.org`, `raw.githubusercontent.com` and `api.osv.dev`. Restart the service after deployment.
+
+`CORS_ORIGIN` covers the API and collaboration WebSockets. Trust only the public origin unless a separate frontend needs access. For restricted egress, set `BOOKMARK_FETCH_ALLOWED_HOSTS` to approved hosts. This includes their subdomains. An empty list imposes no hostname restriction. Review the GeoIP provider and outbound network policy too.
+
 See the [configuration guide](../docs/configuration/2026-07-28/configuration.md) for every variable.
 
 ## Option A: Direct HTTPS with Posh-ACME
@@ -141,6 +145,8 @@ TRUST_PROXY_HOPS=0
 | `HTTPS_REDIRECT` | `true`: plain HTTP requests get a 308 redirect to `PUBLIC_ORIGIN`. `false`: they get `426 HTTPS_REQUIRED`. |
 | `HTTPS_HEALTHCHECK_BYPASS` | `true`: `/health` stays reachable over private HTTP for local checks. |
 | `HOST` | Bind only to an interface the proxy can reach. Never expose port 4000 publicly. |
+
+The NGINX example assumes direct client connections and replaces `X-Forwarded-For` with `$remote_addr`. If another proxy sits in front, first configure real IP handling for trusted peers only. Enable `TRUST_PROXY_ALLOW_PRIVATE_CLIENTS=true` only for intentional LAN access with verified client addresses. The country policy uses the same address for local network exemptions.
 
 ### 2. Configure the proxy
 

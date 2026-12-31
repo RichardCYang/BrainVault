@@ -1,6 +1,7 @@
 import { gt, satisfies, valid, validRange } from "semver";
 import { z } from "zod";
 import { readLimitedJson } from "./limited-json.js";
+import { nodeSecurityFloors } from "./runtime-security.js";
 
 const advisoryUrl = "https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json";
 const releaseUrl = "https://nodejs.org/dist/index.json";
@@ -10,7 +11,9 @@ const advisoryIndex = z.record(z.string(), z.object({
   patched: versionRange,
   affectedEnvironments: z.array(z.string()).optional()
 }));
-const releaseIndex = z.array(z.object({ version: z.string() })).min(1);
+const release = z.object({ version: z.string() });
+const releaseIndex = z.array(release).min(1);
+const securityReleases = z.array(release.extend({ security: z.boolean() })).min(1);
 
 async function fetchIndex(url: string, signal: AbortSignal) {
   const response = await fetch(url, {
@@ -23,6 +26,30 @@ async function fetchIndex(url: string, signal: AbortSignal) {
     throw new Error(`Node.js update source returned HTTP ${response.status}`);
   }
   return readLimitedJson(response, 2 * 1024 * 1024);
+}
+
+// Release builds check every advertised minimum, including lines other than
+// the one running CI. The server's offline startup guard stays independent.
+export async function assertCurrentNodeSecurityFloors(signal: AbortSignal) {
+  const releases = securityReleases.parse(await fetchIndex(releaseUrl, signal));
+  const latest = new Map<string, string>();
+  for (const { version, security } of releases) {
+    if (!security || !/^v\d+\.\d+\.\d+$/.test(version) || !valid(version)) continue;
+    const stable = version.slice(1);
+    const major = stable.split(".")[0];
+    const previous = latest.get(major);
+    if (!previous || gt(stable, previous)) latest.set(major, stable);
+  }
+  for (const floor of nodeSecurityFloors) {
+    const major = floor.split(".")[0];
+    const required = latest.get(major);
+    if (!required || !releases.some(({ version }) => version === `v${floor}`)) {
+      throw new Error(`Incomplete Node.js release index for ${floor}`);
+    }
+    if (gt(required, floor)) {
+      throw new Error(`Raise the Node.js ${major}.x security minimum from ${floor} to at least ${required}`);
+    }
+  }
 }
 
 // Match locally. Neither feed needs the server's Node version or platform.

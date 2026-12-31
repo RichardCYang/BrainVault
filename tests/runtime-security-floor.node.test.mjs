@@ -14,23 +14,28 @@ const read = async (relativePath) => (
 ).replace(/\r\n/g, "\n");
 
 test("the runtime guard implements every declared Node.js security boundary", () => {
-  assert.equal(nodeRuntimeSecurityFloor, "^22.23.2 || ^24.18.1 || >=26.5.1");
+  assert.equal(nodeRuntimeSecurityFloor, "^22.24.0 || ^24.24.0 || >=26.15.0");
 
-  for (const version of ["22.23.2", "22.99.99", "24.18.1", "24.99.99", "26.5.1", "27.0.0"]) {
+  for (const version of ["22.24.0", "22.99.99", "24.24.0", "24.99.99", "26.15.0", "27.0.0"]) {
     assert.equal(isNodeRuntimeSupported(version), true, `${version} should be accepted`);
   }
 
-  for (const version of ["20.99.99", "22.23.1", "23.99.99", "24.18.0", "25.99.99", "26.5.0"]) {
+  for (const version of [
+    "20.99.99", "22.23.2", "22.23.5", "22.23.99", "23.99.99",
+    "24.18.1", "24.22.1", "24.23.99", "25.99.99", "26.5.1", "26.13.1", "26.14.99"
+  ]) {
     assert.equal(isNodeRuntimeSupported(version), false, `${version} should be rejected`);
   }
 });
 
 test("malformed and prerelease runtime versions fail closed", () => {
-  for (const version of ["", "v22.23.2", "22", "22.23", "22.23.2-rc.1", "22.23.2 ", "999999999999999999999.0.0"]) {
+  for (const version of [
+    "", "v22.24.0", "22", "22.24", "22.24.0-rc.1", "22.24.0 ", "22.24.0+build", "022.24.0", "999999999999999999999.0.0"
+  ]) {
     assert.equal(isNodeRuntimeSupported(version), false, `${JSON.stringify(version)} should be rejected`);
   }
 
-  assert.doesNotThrow(() => assertSupportedNodeRuntime("22.23.2"));
+  assert.doesNotThrow(() => assertSupportedNodeRuntime("22.24.0"));
   assert.throws(
     () => assertSupportedNodeRuntime("22.16.0"),
     (error) => error instanceof Error

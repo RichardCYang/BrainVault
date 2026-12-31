@@ -31,11 +31,11 @@ assert.equal(isPasswordWithinBcryptLimit("A".repeat(72)), true);
 assert.equal(isPasswordWithinBcryptLimit("A".repeat(73)), false);
 assert.equal(getPasswordUtf8ByteLength("🔐".repeat(19)), 76);
 assert.equal(isPasswordWithinBcryptLimit("🔐".repeat(19)), false);
-assert.equal(nodeRuntimeSecurityFloor, "^22.23.2 || ^24.18.1 || >=26.5.1");
-for (const version of ["22.23.2", "24.18.1", "26.5.1", "27.0.0"]) {
+assert.equal(nodeRuntimeSecurityFloor, "^22.24.0 || ^24.24.0 || >=26.15.0");
+for (const version of ["22.24.0", "24.24.0", "26.15.0", "27.0.0"]) {
   assert.equal(isNodeRuntimeSupported(version), true, `${version} must satisfy the runtime security floor`);
 }
-for (const version of ["22.23.1", "23.0.0", "24.18.0", "25.0.0", "26.5.0", "22.23.2-rc.1"]) {
+for (const version of ["22.23.99", "23.0.0", "24.23.99", "25.0.0", "26.14.99", "22.24.0-rc.1"]) {
   assert.equal(isNodeRuntimeSupported(version), false, `${version} must fail the runtime security floor`);
 }
 assert.throws(() => assertSupportedNodeRuntime("22.16.0"), /Refusing to start/);
@@ -423,7 +423,6 @@ assert.ok(!mermaidBrowserSource.includes("cdn.jsdelivr.net/npm/mermaid"), "Merma
 assert.ok(!appSource.includes("cdn.jsdelivr.net/npm/mermaid"), "CSP must not trust a Mermaid CDN script source");
 assert.ok(mermaidVendorSource.includes("verifyPackageIntegrity(tarball)"), "The vendoring step must verify package integrity before extraction");
 contains("src/lib/runtime-security.ts", [
-  'export const nodeRuntimeSecurityFloor = "^22.23.2 || ^24.18.1 || >=26.5.1"',
   "process.versions.node",
   "Refusing to start"
 ]);

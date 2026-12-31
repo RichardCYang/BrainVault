@@ -125,4 +125,4 @@ async function main() {
   console.log(`Vendored Mermaid ${MERMAID_VERSION} from an integrity-verified npm package.`);
 }
 
-await main();
+if (import.meta.main) await main();

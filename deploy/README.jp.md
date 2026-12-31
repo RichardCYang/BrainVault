@@ -61,6 +61,10 @@ CORS_ORIGIN="https://notes.example.com"
 
 `JWT_SECRET`、`MFA_ENCRYPTION_KEY`、`HMAC_ROOT_KEY` に個別の乱数を使い、再起動後も保持します。既存環境には `npm run secrets:generate` の出力から `HMAC_ROOT_KEY` だけを追加します。未設定時は `JWT_SECRET` から用途別の鍵を導出します。初回更新やHMACルート鍵の変更でプレビュー署名、進行中の認証、コレクション書き込み許可が無効になります。変更を保存してから配備し、削除プレビューを再取得してください。
 
+CIと本番サービスで[対応するNode.js](../docs/security/2026-07-30/security.ja.md)を使用し、配備前に`npm ci`、`npm run verify:security`、ビルドとテストを完了してください。検査にはnpmレジストリ、`nodejs.org`、`raw.githubusercontent.com`、`api.osv.dev`へのHTTPS接続が必要です。配備後はサービスを再起動してください。
+
+`CORS_ORIGIN`はAPIと共同編集のWebSocketの両方に適用されます。別のフロントエンドが不要なら公開元だけを信頼してください。外部通信を制限する場合は`BOOKMARK_FETCH_ALLOWED_HOSTS`に許可するホストを指定してください。サブドメインも含まれ、空欄ではホスト名を制限しません。GeoIPの照会先と外部通信ポリシーも確認してください。
+
 すべての環境変数は[設定ガイド](../docs/configuration/2026-07-28/configuration.ja.md)を参照してください。
 
 ## 方式A. Posh-ACMEで直接HTTPSを提供
@@ -141,6 +145,8 @@ TRUST_PROXY_HOPS=0
 | `HTTPS_REDIRECT` | `true`：通常のHTTPリクエストを`PUBLIC_ORIGIN`へ308でリダイレクトします。`false`：`426 HTTPS_REQUIRED`を返します。 |
 | `HTTPS_HEALTHCHECK_BYPASS` | `true`：ローカル確認用に`/health`を内部HTTPで使えるようにします。 |
 | `HOST` | プロキシから到達できるインターフェースだけにバインドしてください。4000番ポートを外部に公開しないでください。 |
+
+NGINXの例はクライアントから直接接続を受け、`X-Forwarded-For`を`$remote_addr`で上書きします。前段に別のプロキシがある場合は、信頼した接続元からのみ実際のIPを取得するよう設定してください。`TRUST_PROXY_ALLOW_PRIVATE_CLIENTS=true`はLANからの利用を意図し、実際のIPを保証できる場合に限ります。国別ログインポリシーのローカルネットワーク例外にも同じIPが使われます。
 
 ### 2. プロキシを設定
 

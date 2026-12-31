@@ -75,14 +75,8 @@ test("discoverable-passkey login keeps the WebAuthn ceremony server-authoritativ
   assert.match(migration, /used_at DATETIME\(3\) NULL/);
   assert.doesNotMatch(migration, /user_id\s+VARCHAR/);
 
-  assert.match(
-    app,
-    /app\.use\("\/api\/auth\/passkey", express\.json\(\{ limit: "64kb" \}\)\)/
-  );
-  assert.match(
-    app,
-    /app\.use\("\/api\/auth\/mfa\/login\/passkey", express\.json\(\{ limit: "64kb" \}\)\)/
-  );
+  assert.match(app, /const smallAuthJsonParser = express\.json\(\{ limit: "64kb", inflate: false \}\)/);
+  assert.match(app, /app\.use\("\/api\/auth", [\s\S]*?smallAuthJsonParser\(req, res, next\)/);
 });
 
 test("new passkeys are discoverable and legacy WebAuthn boundaries are canonical", async () => {

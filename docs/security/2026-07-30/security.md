@@ -43,9 +43,11 @@ The HTTP server binds to `127.0.0.1` by default. External binding requires an ex
 
 ## Runtime security baseline
 
-Dependency installation is blocked on Node.js releases older than the July 29, 2026 security updates. Supported floors are Node.js 22.23.2 within the 22.x line, Node.js 24.18.1 within the 24.x line, or Node.js 26.5.1 and newer. The package engine range is mirrored in the lockfile, and `.npmrc` enables `engine-strict=true` so `npm install` and `npm ci` fail instead of merely warning on an older runtime.
+Dependency installation is blocked on Node.js releases older than the December 9, 2026 security updates. Supported floors are Node.js 22.24.0 within the 22.x line, Node.js 24.24.0 within the 24.x line, or Node.js 26.15.0 and newer. The package engine range is mirrored in the lockfile, and `.npmrc` enables `engine-strict=true` so `npm install` and `npm ci` fail instead of merely warning on an older runtime.
 
-These versions include the Node.js fixes for the HTTP/2 memory-exhaustion and use-after-free issues, permission-model boundary defects, HTTPS identity/session-reuse issues, DNS and zlib denial-of-service conditions, request-header desynchronization, and the bundled Undici/llhttp updates announced in the July 2026 security release. Production images and CI runners should pin a current patched release rather than relying only on the minimum range.
+The server checks the [same minimum versions](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) at startup. Pin a current patched release in CI and production images. Run `npm run verify:security` before deployment to check all three lines against the [official distribution index](https://nodejs.org/dist/index.json) and the running version against Node.js advisories. Restart the server after updating Node.js.
+
+Send uncompressed JSON for small authentication requests such as login, registration, MFA and passkeys. Bodies over 64 KiB return 413 and compressed JSON returns 415. Larger profile and navigation requests have separate authentication and size checks.
 
 When `MARIADB_ADMIN_URL` is used, bootstrap creates application accounts only for the exact hosts in `DB_USER_HOSTS`, refreshes their passwords with `ALTER USER`, grants only the schema privileges needed by BrainVault, and removes the legacy `brainvault@'%'`-style wildcard account. Existing deployments should rerun `npm run db:init` with an administrator connection after choosing a new database password and exact account hosts.
 

@@ -60,7 +60,9 @@ The development command starts BrainVault on `http://localhost:4000` by default 
 
 `npm run dev` and `npm start` validate registry URLs in the local lockfile. Startup works offline and never installs or updates packages.
 
-Run `npm ci` and `npm run audit:dependencies` in CI before release. Review dependency and lockfile changes, rebuild and deploy the tested artifact. After the listener opens, a read-only `npm audit` checks all severities, including development dependencies.
+Run `npm ci` and `npm run verify:security` in CI before release. Verification starts with npm audit and `npm run audit:release`. The latter checks the three Node.js minimums and the running version, then sends the name and version of the separately bundled Mermaid package to [OSV](https://google.github.io/osv.dev/post-v1-querybatch/). A required Node.js security update, a Mermaid advisory or a failed lookup stops verification.
+
+After the listener opens, a read-only `npm audit` checks all severities, including development dependencies. Only the release check queries OSV for Mermaid.
 
 The running server checks every six hours. **Account settings → Security** shows a combined warning for package and Node.js findings. Operators can review package names and recommended Node.js versions in the server logs. The open settings dialog refreshes once a minute. Failed checks keep the previous warning and retry after 15 minutes.
 

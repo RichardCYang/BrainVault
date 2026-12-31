@@ -91,7 +91,7 @@ WebSocketチケットは、認証済みユーザーID、ページID、document e
 
 ## 検証
 
-Node.js 22.x系では22.23.2以降、Node.js 24.x系では24.18.1以降、またはNode.js 26.5.1以降で、共同編集専用の決定的チェックを実行します。
+Node.js 22.x系では22.24.0以降、Node.js 24.x系では24.24.0以降、またはNode.js 26.15.0以降で、共同編集専用の決定的チェックを実行します。
 
 ```bash
 npm run reproduce:materialization-loss

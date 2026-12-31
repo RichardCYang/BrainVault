@@ -28,11 +28,11 @@ test("the patched lockfile excludes vulnerable ip-address releases", () => {
 });
 
 
-test("dependency installation rejects Node releases below the July 2026 security floor", () => {
+test("dependency installation rejects Node releases below the December 2026 security floor", () => {
   const packageJson = JSON.parse(read("package.json"));
   const packageLock = JSON.parse(read("package-lock.json"));
   const npmrc = read(".npmrc");
-  const expectedRange = "^22.23.2 || ^24.18.1 || >=26.5.1";
+  const expectedRange = "^22.24.0 || ^24.24.0 || >=26.15.0";
 
   assert.equal(packageJson.engines?.node, expectedRange);
   assert.equal(packageLock.packages?.[""]?.engines?.node, expectedRange);

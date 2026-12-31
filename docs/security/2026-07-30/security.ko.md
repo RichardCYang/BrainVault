@@ -43,9 +43,11 @@ HTTP 서버는 기본적으로 `127.0.0.1`에 bind합니다. 외부 bind에는 �
 
 ## 런타임 보안 기준선
 
-의존성 설치는 2026년 7월 29일 보안 업데이트보다 오래된 Node.js 릴리스에서 차단됩니다. 지원되는 최소 버전은 22.x 계열의 Node.js 22.23.2, 24.x 계열의 Node.js 24.18.1, 또는 Node.js 26.5.1 이상입니다. package engine 범위는 lockfile에도 반영되며 `.npmrc`에서 `engine-strict=true`가 활성화되어 있으므로 오래된 런타임에서는 `npm install`과 `npm ci`가 단순 경고가 아니라 실패합니다.
+설치와 서버 시작에 필요한 최소 버전은 [2026년 12월 9일 보안 릴리스](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) 기준으로 Node.js 22.x에서는 22.24.0, 24.x에서는 24.24.0, 26 이상에서는 26.15.0입니다. `package.json`과 잠금 파일의 범위가 같아야 합니다. `.npmrc`의 `engine-strict=true`가 설치 시 적용되고 서버도 시작 시 버전을 검사합니다.
 
-이 버전에는 2026년 7월 보안 릴리스에서 발표된 HTTP/2 메모리 고갈 및 use-after-free 문제, permission model 경계 결함, HTTPS identity/session-reuse 문제, DNS 및 zlib 서비스 거부 조건, 요청 헤더 desynchronization, 번들 Undici/llhttp 업데이트에 대한 Node.js 수정이 포함됩니다. 운영 이미지와 CI runner는 최소 범위에만 의존하지 말고 현재 패치된 릴리스를 고정해야 합니다.
+CI와 배포 이미지에는 최신 패치 버전을 고정하고 배포 전에 `npm run verify:security`를 실행하세요. 이 명령은 [공식 배포 목록](https://nodejs.org/dist/index.json)에서 세 계열의 보안 릴리스를 확인하고 현재 실행 중인 Node.js의 보안 공지를 대조합니다. 런타임을 갱신한 뒤에는 서버를 재시작하세요.
+
+로그인, 회원가입, MFA와 패스키 등 작은 인증 요청은 압축하지 않은 JSON으로 보내세요. 최대 64 KiB이며 초과하면 413, 압축된 JSON은 415를 반환합니다. 프로필과 탐색 설정의 큰 요청에는 별도 인증 및 용량 검사가 적용됩니다.
 
 `MARIADB_ADMIN_URL`을 사용할 때 bootstrap은 `DB_USER_HOSTS`에 지정된 정확한 host에 대해서만 애플리케이션 계정을 생성하고, `ALTER USER`로 비밀번호를 갱신하며, BrainVault에 필요한 schema 권한만 부여하고 기존 `brainvault@'%'` 형태의 wildcard 계정을 제거합니다. 기존 배포는 새 데이터베이스 비밀번호와 정확한 계정 host를 선택한 뒤 관리자 연결로 `npm run db:init`을 다시 실행해야 합니다.
 

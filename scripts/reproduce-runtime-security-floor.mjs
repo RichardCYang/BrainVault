@@ -63,7 +63,7 @@ const startupOperationIndexes = {
 const guardRunsBeforeStartupOperations = guardCallIndex >= 0
   && Object.values(startupOperationIndexes).every((index) => index > guardCallIndex);
 
-const knownPreFloorRuntime = "22.16.0";
+const knownPreFloorRuntime = "24.22.1";
 const rejectedPreFloorRuntime = captureGuard(knownPreFloorRuntime);
 const result = {
   baselineReproduction: {
@@ -76,9 +76,9 @@ const result = {
     knownPreFloorRuntime,
     knownPreFloorRuntimeSupported: isNodeRuntimeSupported(knownPreFloorRuntime),
     rejectedPreFloorRuntime,
-    acceptsNode22Floor: captureGuard("22.23.2").accepted,
-    acceptsNode24Floor: captureGuard("24.18.1").accepted,
-    acceptsNode26Floor: captureGuard("26.5.1").accepted
+    acceptsNode22Floor: captureGuard("22.24.0").accepted,
+    acceptsNode24Floor: captureGuard("24.24.0").accepted,
+    acceptsNode26Floor: captureGuard("26.15.0").accepted
   },
   startupWiring: {
     guardCallIndex,
