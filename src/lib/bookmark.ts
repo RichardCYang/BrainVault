@@ -24,6 +24,7 @@ import {
 } from "./network-address.js";
 export { isPrivateAddress, isPrivateOrLocalHostname, prioritizeResolvedAddresses, type ResolvedAddress } from "./network-address.js";
 import { env } from "../config/env.js";
+import { hmacKeys } from "./hmac-keys.js";
 import { ApiError } from "./http.js";
 import {
   enforceAbsoluteRequestDeadline as enforceRequestDeadline,
@@ -179,7 +180,7 @@ function bookmarkPreviewTokenPayload(fields: BookmarkPreviewTokenFields) {
 }
 
 function createBookmarkPreviewToken(fields: BookmarkPreviewTokenFields) {
-  return createHmac("sha256", env.JWT_SECRET)
+  return createHmac("sha256", hmacKeys.bookmark)
     .update("brainvault-bookmark-preview-v1\0")
     .update(bookmarkPreviewTokenPayload(fields))
     .digest("base64url");

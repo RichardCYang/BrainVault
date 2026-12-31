@@ -19,6 +19,7 @@ const endpoint = "/api/encrypted-collections";
 const text = (key, variables) => t(`encryptedCollections.${key}`, variables);
 
 export function bindEncryptedCollections({ api, captureScope, isCurrentScope, getPasskey, closeSidebar, copyNotes }) {
+  if (globalThis.CryptoKey && globalThis.indexedDB) void deviceCollectionKeys.prune().catch(() => {});
   const find = (suffix) => document.getElementById(`encrypted-collections-${suffix}`);
   const dialog = find("dialog");
   const trigger = find("open");
@@ -96,6 +97,7 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
 
   function clearSecrets() {
     form.reset();
+    remember.checked = false;
     opened = key = model = note = pendingWrite = null;
     selected = creationId = formMode = null;
     verifyCreateOutcome = false;
@@ -248,9 +250,10 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     (mode === "create" || mode === "copy" ? newTitle : mode === "restore" ? file : method.value === "prf" ? submit : password).focus();
     if (mode === "unlock" && security.totpEnabled && globalThis.indexedDB) {
       const formScope = scope;
-      void deviceCollectionKeys.has(deviceKeyTarget(collection.id)).then((stored) => {
-        if (!stored || !available() || formScope !== scope || formMode !== mode || selected !== collection) return;
-        if (!method.querySelector('option[value="totp-device"]')) method.add(new Option(text("totpDeviceMethod"), "totp-device"));
+      void deviceCollectionKeys.expiresAt(deviceKeyTarget(collection.id)).then((expiresAt) => {
+        if (!expiresAt || !available() || formScope !== scope || formMode !== mode || selected !== collection) return;
+        const date = formatDateTime(expiresAt, { dateStyle: "short", timeStyle: "short" });
+        if (!method.querySelector('option[value="totp-device"]')) method.add(new Option(text("totpDeviceMethod", { date }), "totp-device"));
       }).catch(() => {});
     }
   }
@@ -308,9 +311,9 @@ export function bindEncryptedCollections({ api, captureScope, isCurrentScope, ge
     const target = deviceKeyTarget(id);
     try {
       if (rememberDevice) await deviceCollectionKeys.remember(target, collectionKey);
-      const stored = await deviceCollectionKeys.has(target);
+      const expiresAt = await deviceCollectionKeys.expiresAt(target);
       check();
-      forget.classList.toggle("hidden", !stored);
+      forget.classList.toggle("hidden", !expiresAt);
     } catch {
       check();
       if (rememberDevice) showStatus(text("rememberFailed"), true);

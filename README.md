@@ -99,7 +99,7 @@ Use **Encrypted collections** in the sidebar to create private text notes. The b
 
 - **Collection passphrase** unlocks the collection on any supported browser. Use a registered second factor when enabled.
 - **Passkey unlock** can be enabled at creation with a browser and passkey that support WebAuthn PRF. Subsequent unlocks can use that passkey alone.
-- **TOTP unlock** starts with the collection passphrase. Choose **Remember this browser** to keep the decryption key in that browser profile, then unlock there with a fresh authenticator code. Remove the saved key from the editor at any time.
+- **TOTP unlock** starts with the collection passphrase. Choose **Remember this browser for 24 hours** to unlock with a fresh code until the displayed expiry. Use does not extend that time. Keep your passphrase or registered unlock passkey for later. You can remove the saved key in the editor.
 
 Remember keys only in a private browser profile. Making an encrypted copy of active Markdown pages leaves the originals and their history in plaintext. Existing ZIP files and snapshots created automatically before deletion can also retain plaintext.
 

@@ -6071,7 +6071,8 @@ function showMfaLogin(data) {
   };
   if (!methods.totp && !methods.passkey) throw new Error(t("errors.unknown"));
 
-  state.mfaLogin = { token: data.mfaToken, methods };
+  state.mfaLogin = { token: data.mfaToken, methods, passwordChangeRecommended: data.passwordChangeRecommended === true };
+  elements.password.value = "";
   elements.authHeader.classList.add("hidden");
   elements.authForm.classList.add("hidden");
   elements.mfaLoginPanel.classList.remove("hidden");
@@ -6089,6 +6090,7 @@ function showMfaLogin(data) {
 }
 
 async function completeAuthenticatedLogin(data) {
+  const recommendChange = data.passwordChangeRecommended === true || state.mfaLogin?.passwordChangeRecommended === true;
   resetAuthenticationSessionState({ render: false });
   setAuthenticated(true);
   state.sessionBinding = data.sessionBinding;
@@ -6122,7 +6124,27 @@ async function completeAuthenticatedLogin(data) {
       await restoreWorkspaceLocationFromHash({ fallbackToHome: true });
       if (!isCurrentAuthenticatedSessionOperation(operation)) return { outcome: "superseded" };
       renderShell();
-      setStatus(t("status.loggedInAs", { username: state.user.username }));
+      if (recommendChange) {
+        setStatus(t("auth.passwordChangeRecommended"), false, {
+          dismissAfter: 0,
+          action: {
+            label: t("account.changePassword"),
+            onSelect: () => {
+              if (!isCurrentAuthenticatedSessionOperation(operation)) return;
+              setSecurityPanel("settings", { load: false });
+              if (state.accountSettingsOpen) setAccountPanel("security");
+              else openAccountSettings("security");
+              window.requestAnimationFrame(() => {
+                if (state.accountSettingsOpen && isCurrentAuthenticatedSessionOperation(operation)) {
+                  elements.accountCurrentPassword.focus();
+                }
+              });
+            }
+          }
+        });
+      } else {
+        setStatus(t("status.loggedInAs", { username: state.user.username }));
+      }
       return { outcome: "ready" };
     } catch (error) {
       if (!isCurrentAuthenticatedSessionOperation(operation)) return { outcome: "superseded" };

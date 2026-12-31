@@ -19,7 +19,7 @@ npm install
 
 `db:configure` uses only Node.js built-ins, so it can run before `npm install`. It asks for the database username and password, hides the password in an interactive terminal, and updates `DATABASE_URL` in `.env`. It preserves the current protocol, host, port, and database name. When `.env` does not exist, it creates one from `.env.example` before applying the credentials.
 
-To create a local environment file with random database, JWT, and MFA secrets instead, run:
+To create a local environment file with random database, JWT, HMAC, and MFA secrets instead, run:
 
 ```bash
 npm run env:init
@@ -58,9 +58,9 @@ Do not reuse a real account password. The seed command prints the username but n
 
 ## Database bootstrap
 
-In the simplest setup, the account in `DATABASE_URL` needs permission to create the target database and run DDL statements.
+In development, a single setup account can create the database and run DDL. Production web processes reject both automatic bootstrap and an admin URL. Supply the following URL only to separate setup and migration jobs.
 
-When that account does not exist yet, add an administrator connection:
+For a new application account, set `MARIADB_ADMIN_URL` in the maintenance environment.
 
 ```env
 MARIADB_ADMIN_URL="mariadb://root:your-root-password@127.0.0.1:3306"
@@ -71,7 +71,7 @@ The bootstrap process can then:
 1. Create the database when it is missing.
 2. Create or update the application user on each exact host in `DB_USER_HOSTS`.
 3. Remove the legacy wildcard-host account for the same username.
-4. Grant only the application and migration privileges required on the target database.
+4. Grant the runtime account `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the target database.
 5. Reconcile the baseline schema.
 6. Apply migrations that have not run yet.
 
@@ -95,7 +95,7 @@ For a complete first-time schema setup, run:
 npm run setup
 ```
 
-The setup command creates `.env` with separate cryptographically random database, JWT, and MFA secrets, initializes the database, and applies migrations. When the application database account does not already exist, configure `MARIADB_ADMIN_URL` first so bootstrap can create the exact-host account. It does not create a shared demo account.
+The setup command creates `.env` with separate cryptographically random database, JWT, HMAC, and MFA secrets, initializes the database, and applies migrations. When the application database account does not already exist, configure `MARIADB_ADMIN_URL` first so bootstrap can create the exact-host account. It does not create a shared demo account.
 
 ## Production build
 

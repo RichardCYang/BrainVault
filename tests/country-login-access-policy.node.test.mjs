@@ -14,8 +14,9 @@ test("country login policy is enforced at every authentication/session boundary"
     read("src/lib/collaboration-server.ts")
   ]);
 
-  const policyCheck = authRoutes.indexOf("await enforceCountryLoginPolicy(account.id, snapshotMode, sourceIp);");
+  const policyCheck = authRoutes.indexOf("enforceCountryLoginPolicy(account.id, snapshotMode, sourceIp, db, 250)");
   assert.ok(policyCheck >= 0 && policyCheck < authRoutes.indexOf("await evaluatePasswordLogin("));
+  assert.match(authRoutes, /await Promise\.all\(\[\s*countryCheck,\s*verifyPassword[\s\S]+if \(!countryAllowed\)[\s\S]+await evaluatePasswordLogin\(/);
   assert.match(mfaRoutes, /await enforceCountryLoginPolicy\(pendingSession\.user_id, undefined, pendingSession\.source_ip\);/);
   assert.match(mfaRoutes, /await enforceCountryLoginPolicy\(session\.user_id, undefined, session\.source_ip\);/);
   assert.match(passkeyRoutes, /await enforceCountryLoginPolicy\(passkey\.user_id, undefined, sourceIp\);/);

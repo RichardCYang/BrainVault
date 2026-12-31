@@ -172,12 +172,12 @@ test("F-05 & F-06: encrypted collection write grants enforce 2h max lifetime, DE
   const { writeGrant, assertWriteGrant } = new Function(
     "createHmac",
     "timingSafeEqual",
-    "env",
+    "hmacKeys",
     "Buffer",
     "ApiError",
     "Date",
     `${helperCode}\nreturn { writeGrant, assertWriteGrant };`
-  )(createHmac, timingSafeEqual, { JWT_SECRET: "test-secret-for-grant-hmac" }, Buffer, ApiError, FakeDate);
+  )(createHmac, timingSafeEqual, { collectionGrant: "test-secret-for-grant-hmac" }, Buffer, ApiError, FakeDate);
 
   const scope = { sessionId: "ses_1", authVersion: 1, workspaceGeneration: 1 };
   const initial = writeGrant("usr_1", "col_1", scope, nowMs, nowMs).toString("base64url");

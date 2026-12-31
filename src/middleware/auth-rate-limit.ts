@@ -218,7 +218,7 @@ const collaborationShareHandler = (_req: Request, res: Response) => {
 };
 
 export const collaborationShareIpRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("collaborationShareIp"),
   windowMs: env.COLLABORATION_SHARE_WINDOW_MS,
   limit: env.COLLABORATION_SHARE_IP_MAX,
   standardHeaders: "draft-8",
@@ -228,7 +228,7 @@ export const collaborationShareIpRateLimit = rateLimit({
 });
 
 export const collaborationShareAccountRateLimit = rateLimit({
-  store: new BoundedRateLimitStore(),
+  store: checkpointedRateLimitStore("collaborationShareAccount"),
   windowMs: env.COLLABORATION_SHARE_WINDOW_MS,
   limit: env.COLLABORATION_SHARE_ACCOUNT_MAX,
   standardHeaders: "draft-8",

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { env } from "../config/env.js";
+import { hmacKeys } from "./hmac-keys.js";
 import type { DbClient } from "./db.js";
 import { BoundedRateLimitStore } from "./bounded-rate-limit-store.js";
 
@@ -10,7 +10,7 @@ const stores = new Map<string, BoundedRateLimitStore>();
 export function checkpointedRateLimitStore(scope: string) {
   if (stores.has(scope)) throw new Error(`Duplicate rate limit scope: ${scope}`);
   const counters = new BoundedRateLimitStore();
-  const digest = (key: string) => createHmac("sha256", env.JWT_SECRET)
+  const digest = (key: string) => createHmac("sha256", hmacKeys.rateLimit)
     .update(`brainvault:rate-limit:\0${scope}\0${key}`).digest("hex");
   stores.set(scope, counters);
   return {

@@ -87,7 +87,7 @@ test("BV-39 NAT64 filtering fails closed when prefix discovery is unknown", () =
 });
 
 test("BV-40 verified preview semantics require a server-issued HMAC", () => {
-  assert.match(bookmarkSource, /createHmac\("sha256", env\.JWT_SECRET\)/);
+  assert.match(bookmarkSource, /createHmac\("sha256", hmacKeys\.bookmark\)/);
   assert.match(bookmarkSource, /const verified = item\.verified === true && hasValidBookmarkPreviewToken/);
   assert.match(bookmarkSource, /return signBookmarkPreview\(\{/);
   assert.match(bookmarkSource, /previewToken: verified \? previewToken : ""/);

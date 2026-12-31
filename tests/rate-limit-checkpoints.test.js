@@ -9,6 +9,7 @@ afterEach(() => {
 it("restarts with remaining windows, keeps keys private and separates limiter scopes", async () => {
   vi.useFakeTimers();
   vi.stubEnv("JWT_SECRET", "rate-limit-test-secret".repeat(3));
+  vi.stubEnv("HMAC_ROOT_KEY", "independent-test-key".repeat(3));
   const saved = new Map();
   const db = {
     queryOne: async (_, [scope]) => saved.has(scope) ? { counters: saved.get(scope) } : undefined,
@@ -34,6 +35,7 @@ it("restarts with remaining windows, keeps keys private and separates limiter sc
   expect(JSON.parse(saved.get("login"))[0][0]).not.toEqual(JSON.parse(saved.get("upload"))[0][0]);
   await original.upload.resetKey(key);
   await original.stop(false);
+  vi.stubEnv("JWT_SECRET", "rotated-jwt-test-secret".repeat(3));
   const restarted = await boot();
   expect(await restarted.auth.get(key)).toEqual({ totalHits: 2, resetTime: first.resetTime });
   expect(await restarted.upload.get(key)).toBeUndefined();
@@ -43,6 +45,28 @@ it("restarts with remaining windows, keeps keys private and separates limiter sc
   await restarted.auth.increment(key);
   await restarted.stop(true);
   expect(saved.get("login")).toBe("[]");
+});
+
+it("registers sharing, previews, exports and both automatic snapshot budgets before startup", async () => {
+  vi.resetModules();
+  vi.doMock("../src/lib/db.js", () => ({ db: {}, transaction: vi.fn(), TransactionCommitOutcomeUnknownError: class extends Error {} }));
+  try {
+    await import("../src/middleware/auth-rate-limit.js");
+    await import("../src/middleware/bookmark-rate-limit.js");
+    await import("../src/middleware/data-rate-limit.js");
+    await import("../src/lib/workspace-snapshots.js");
+    const { startRateLimitCheckpoints } = await import("../src/lib/rate-limit-checkpoints.js");
+    const queryOne = vi.fn();
+    const stop = await startRateLimitCheckpoints({ queryOne });
+    await stop(true);
+    expect(queryOne.mock.calls.map(([, [scope]]) => scope)).toEqual(expect.arrayContaining([
+      "collaborationShareIp", "collaborationShareAccount", "bookmarkPreview", "dataExport",
+      "automaticSnapshotOwner", "automaticSnapshotDelegate"
+    ]));
+  } finally {
+    vi.doUnmock("../src/lib/db.js");
+    vi.resetModules();
+  }
 });
 
 it("retries failed writes and saves changes made during a checkpoint", async () => {

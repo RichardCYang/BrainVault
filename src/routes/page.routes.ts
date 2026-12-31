@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
-import { env } from "../config/env.js";
+import { hmacKeys } from "../lib/hmac-keys.js";
 import { assertHierarchyDepth, maxPageHierarchyDepth } from "../utils/hierarchy.js";
 import { db, transaction, type DbClient, type DbValue } from "../lib/db.js";
 import { dataTransferResourceLimits } from "../lib/data-transfer-limits.js";
@@ -828,7 +828,7 @@ function assertPageDeletionSnapshot(
 ) {
   if (
     createPageDeletionSnapshot(
-      env.JWT_SECRET,
+      hmacKeys.pageDeletion,
       pages,
       blocks,
       shares,
@@ -2179,7 +2179,7 @@ pageRouter.get(
         const versionHistoryRows = await getPageDeletionVersionHistory(client, subtreeRows);
         return {
           snapshot: createPageDeletionSnapshot(
-            env.JWT_SECRET,
+            hmacKeys.pageDeletion,
             subtreeRows,
             blockRows,
             shareRows,

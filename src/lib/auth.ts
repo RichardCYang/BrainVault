@@ -10,6 +10,7 @@ import {
 
 const authAudience = "brainvault-api";
 const authIssuer = "brainvault";
+const passwordHashCost = 12;
 
 export type AuthTokenPayload = {
   sub: string;
@@ -37,7 +38,11 @@ export function hashPassword(password: string) {
   if (libraryWouldTruncate) {
     throw new RangeError("Password exceeds the bcrypt input limit");
   }
-  return bcrypt.hash(password, 12);
+  return bcrypt.hash(password, passwordHashCost);
+}
+
+export function needsPasswordRehash(passwordHash: string) {
+  return bcrypt.getRounds(passwordHash) < passwordHashCost;
 }
 
 export function verifyPassword(password: string, passwordHash: string) {

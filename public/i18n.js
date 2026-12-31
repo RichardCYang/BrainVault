@@ -25,8 +25,8 @@ export const translationCatalogs = {
       collectionName: "Collection name", backupFile: "Encrypted backup file", method: "Verification method",
       passphrase: "Collection passphrase", confirmPassphrase: "Confirm passphrase", unlock: "Unlock collection",
       passwordMethod: "Collection passphrase", totpMethod: "Authenticator code and passphrase",
-      totpDeviceMethod: "Authenticator code on this browser", rememberDevice: "Remember this browser for TOTP unlock",
-      rememberHelp: "Use only on a trusted private device. This site can use the key without the passphrase even after locking. On shared devices, choose “Forget this browser” to remove any saved key.",
+      totpDeviceMethod: "Authenticator code on this browser (until {date})", rememberDevice: "Remember this browser for 24 hours",
+      rememberHelp: "Use only on a private device. Even after locking, this site can use the saved key without the passphrase. Keep your passphrase for when the key expires. Choose “Forget this browser” to remove it sooner.",
       forgetDevice: "Forget this browser", deviceForgotten: "The saved key was removed from this browser.",
       rememberFailed: "The browser could not remember this key. Use the collection passphrase the next time you unlock.",
       deviceKeyMissing: "This browser no longer has the collection key. Unlock with the collection passphrase.",
@@ -1176,8 +1176,8 @@ export const translationCatalogs = {
       collectionName: "コレクション名", backupFile: "暗号化バックアップファイル", method: "認証方法",
       passphrase: "コレクションのパスフレーズ", confirmPassphrase: "パスフレーズの確認", unlock: "コレクションのロックを解除",
       passwordMethod: "コレクションのパスフレーズ", totpMethod: "認証コードとパスフレーズ",
-      totpDeviceMethod: "このブラウザーで認証コードを使う", rememberDevice: "このブラウザーにTOTP解除用の鍵を保存",
-      rememberHelp: "信頼できる個人端末でのみ使用してください。ロック後もこのサイトはパスフレーズなしで保存済みの鍵を使用できます。共有端末では「このブラウザーから鍵を削除」を選んでください。",
+      totpDeviceMethod: "このブラウザーで認証コードを使う（{date}まで）", rememberDevice: "このブラウザーに鍵を24時間保存",
+      rememberHelp: "個人端末でのみ使用してください。ロック後もこのサイトはパスフレーズなしで鍵を使用できます。有効期限後に必要なパスフレーズを保管してください。「このブラウザーから鍵を削除」でいつでも削除できます。",
       forgetDevice: "このブラウザーから鍵を削除", deviceForgotten: "このブラウザーに保存された鍵を削除しました。",
       rememberFailed: "ブラウザーに鍵を保存できませんでした。次回はコレクションのパスフレーズを使用してください。",
       deviceKeyMissing: "このブラウザーにコレクションの鍵がありません。パスフレーズで解除してください。",
@@ -1660,8 +1660,8 @@ export const translationCatalogs = {
       collectionName: "컬렉션 이름", backupFile: "암호화 백업 파일", method: "인증 방법",
       passphrase: "컬렉션 암호", confirmPassphrase: "컬렉션 암호 확인", unlock: "컬렉션 잠금 해제",
       passwordMethod: "컬렉션 암호", totpMethod: "인증 앱 코드와 컬렉션 암호",
-      totpDeviceMethod: "이 브라우저에서 인증 앱 코드로 잠금 해제", rememberDevice: "TOTP 잠금 해제를 위해 이 브라우저 기억하기",
-      rememberHelp: "신뢰하는 개인 기기에서만 사용하세요. 잠근 뒤에도 이 사이트에서 실행되는 코드가 암호 없이 저장된 키를 사용할 수 있습니다. 공용 기기에 키를 저장했다면 ‘이 브라우저의 키 지우기’를 선택하세요.",
+      totpDeviceMethod: "이 브라우저에서 인증 앱 코드로 잠금 해제 ({date}까지)", rememberDevice: "이 브라우저에 키를 24시간 저장",
+      rememberHelp: "개인 기기에서만 사용하세요. 잠근 뒤에도 이 사이트는 암호 없이 저장된 키를 사용할 수 있습니다. 만료 후 필요한 컬렉션 암호를 보관하세요. ‘이 브라우저의 키 지우기’로 언제든 삭제할 수 있습니다.",
       forgetDevice: "이 브라우저의 키 지우기", deviceForgotten: "이 브라우저에 저장된 키를 지웠습니다.",
       rememberFailed: "브라우저에 키를 저장하지 못했습니다. 다음 잠금 해제 때 컬렉션 암호를 사용하세요.",
       deviceKeyMissing: "이 브라우저에 컬렉션 키가 없습니다. 컬렉션 암호로 잠금을 해제하세요.",
@@ -5946,6 +5946,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "Only the workspace owner can revoke a direct page grant."
     },
     "auth": {
+      "passwordChangeRecommended": "Your password falls short of the current requirements. Choose a longer, less common passphrase.",
       "registrationPending": "Registration request received. New accounts require operator approval before sign-in."
     },
     "recovery": {
@@ -5982,6 +5983,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "ページへの直接の権限を取り消せるのはワークスペースの所有者だけです。"
     },
     "auth": {
+      "passwordChangeRecommended": "現在のパスワードは新しい基準を満たしていません。より長く推測されにくいものに変更してください。",
       "registrationPending": "登録申請を受け付けました。新しいアカウントはサインイン前に管理者の承認が必要です。"
     },
     "recovery": {
@@ -6018,6 +6020,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "페이지에 직접 부여된 권한은 워크스페이스 소유자만 취소할 수 있습니다."
     },
     "auth": {
+      "passwordChangeRecommended": "현재 비밀번호가 새 기준을 충족하지 않습니다. 더 길고 추측하기 어려운 비밀번호로 변경하세요.",
       "registrationPending": "가입 요청을 접수했습니다. 새 계정은 관리자의 승인 후에 로그인할 수 있습니다."
     },
     "recovery": {
@@ -6054,6 +6057,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "Seul le propriétaire de l’espace de travail peut révoquer un accès direct à la page."
     },
     "auth": {
+      "passwordChangeRecommended": "Votre mot de passe ne respecte plus les critères actuels. Choisissez une phrase plus longue et moins courante.",
       "registrationPending": "Demande d’inscription reçue. Les nouveaux comptes doivent être approuvés par l’opérateur avant la connexion."
     },
     "recovery": {
@@ -6090,6 +6094,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "Nur der Besitzer des Arbeitsbereichs kann eine direkte Seitenfreigabe widerrufen."
     },
     "auth": {
+      "passwordChangeRecommended": "Dein Passwort erfüllt die aktuellen Anforderungen nicht. Wähle eine längere, weniger gebräuchliche Passphrase.",
       "registrationPending": "Registrierungsanfrage erhalten. Neue Konten müssen vor der Anmeldung vom Betreiber freigegeben werden."
     },
     "recovery": {
@@ -6126,6 +6131,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "Solo el propietario del espacio de trabajo puede revocar un permiso directo de la página."
     },
     "auth": {
+      "passwordChangeRecommended": "Tu contraseña no cumple los requisitos actuales. Elige una frase más larga y menos común.",
       "registrationPending": "Solicitud de registro recibida. Las cuentas nuevas requieren la aprobación del operador antes de iniciar sesión."
     },
     "recovery": {
@@ -6162,6 +6168,7 @@ const uxRefreshTranslationAdditions = {
       "revokeOwnerOnly": "Somente o proprietário do espaço de trabalho pode revogar uma permissão direta da página."
     },
     "auth": {
+      "passwordChangeRecommended": "Sua senha não atende aos requisitos atuais. Escolha uma frase mais longa e menos comum.",
       "registrationPending": "Solicitação de cadastro recebida. Novas contas precisam da aprovação do operador antes de entrar."
     },
     "recovery": {

@@ -14,9 +14,10 @@ BrainVault는 환경 변수에서 런타임 설정을 읽습니다. 로컬 개�
 | `DATABASE_URL` | 필수. `env:init`이 비밀번호 생성 | 앱이 사용하는 MariaDB 연결. 비어 있지 않고 기본값이 아닌 비밀번호가 필요하며, 원격 운영 호스트에서는 `?ssl=true`가 필요합니다. |
 | `MARIADB_ADMIN_URL` | 설정되지 않음 | 데이터베이스 및 정확한 호스트 사용자 생성을 위한 선택적 관리자 연결. 원격 운영 호스트에서는 `?ssl=true`가 필요합니다. |
 | `DB_USER_HOSTS` | `localhost,127.0.0.1,::1` | 쉼표로 구분한 정확한 MariaDB 계정 호스트. `%` 및 `_` 와일드카드는 거부됩니다. |
-| `AUTO_BOOTSTRAP_DATABASE` | `true` | 수신 대기 전에 데이터베이스 부트스트랩을 실행합니다. |
+| `AUTO_BOOTSTRAP_DATABASE` | 운영 `false`, 그 외 `true` | 운영 웹 서버는 `true`로 시작할 수 없습니다. |
 | `DATABASE_CONNECTION_LIMIT` | `10` | 최대 데이터베이스 풀 크기. 단일 인스턴스 안전 lease가 별도의 MariaDB 연결 하나를 추가로 사용합니다. |
 | `JWT_SECRET` | 운영 환경 외에서는 임의의 임시 값 | 접근 토큰 서명에 사용하는 비밀값. `env:init`은 영구 임의 값을 기록하며 운영 환경에서는 명시적이고 플레이스홀더가 아닌 값이 필요합니다. |
+| `HMAC_ROOT_KEY` | `env:init`에서 생성 | 32자 이상의 독립적인 난수입니다. 기존 설치에서 생략하면 `JWT_SECRET`에서 용도별 키를 파생합니다. |
 | `JWT_EXPIRES_IN` | `12h` | 세션 토큰 수명. 5분 이상 24시간 이하여야 합니다. |
 | `AUTH_ALLOW_BEARER_TOKENS` | `false` | 명시적으로 활성화한 경우에만 호환용 `Authorization: Bearer` 세션을 허용합니다. 브라우저 클라이언트는 `HttpOnly` 쿠키를 사용합니다. |
 | `MFA_ENCRYPTION_KEY` | 운영 환경 외에서는 임의의 임시 값 | TOTP 비밀값 암호화에 사용하는 독립 키 자료. `env:init`은 영구 임의 값을 기록합니다. |
@@ -83,7 +84,7 @@ BrainVault는 환경 변수에서 런타임 설정을 읽습니다. 로컬 개�
 
 첨부파일 업로드와 가져오기 admission gate는 프로세스 로컬 상태를 사용합니다. 따라서 BrainVault는 시작 시 데이터베이스 범위의 애플리케이션 인스턴스 lease를 획득하고, 같은 MariaDB 데이터베이스에 두 번째 활성 애플리케이션 프로세스가 실행되는 것을 거부합니다. 이 gate, 요청 rate 카운터, 협업 coordination이 공유/분산 백엔드로 이동하기 전까지 수평 확장은 지원되지 않습니다.
 
-애플리케이션 재시작에도 유지되는 추가 공개 진입점 제한은 [배포 요청 제한](../../../deploy/README.ko.md#공개-진입점-요청-제한)을 참고하세요. 이 설정이 수평 확장을 지원하게 만들지는 않습니다. 재시작 시에도 영구 `JWT_SECRET`을 유지해야 합니다. 삭제 미리보기 토큰도 이 키를 사용하므로 키를 교체하면 영구 삭제 전에 미리보기를 다시 조회해야 합니다.
+애플리케이션 재시작에도 유지되는 추가 공개 진입점 제한은 [배포 요청 제한](../../../deploy/README.ko.md#공개-진입점-요청-제한)을 참고하세요. `JWT_SECRET`을 교체할 때 `HMAC_ROOT_KEY`를 유지하면 제한 카운터와 삭제 미리보기 서명 키는 바뀌지 않습니다.
 
 ## 기존 CORS 설정 마이그레이션
 
@@ -99,7 +100,7 @@ BrainVault는 환경 변수에서 런타임 설정을 읽습니다. 로컬 개�
 
 원격 데이터베이스 호스트에는 연결 URL에 `?ssl=true`를 추가하세요. URL 파서는 이를 MariaDB Connector/Node.js `ssl` 옵션으로 전달합니다. 운영 환경에서는 TLS가 없는 비루프백 `DATABASE_URL` 및 `MARIADB_ADMIN_URL`을 거부하며, 지원하지 않는 URL query parameter는 조용히 무시하지 않고 fail-closed로 처리합니다.
 
-애플리케이션 계정이 아직 없거나 데이터베이스/사용자를 직접 만들 수 없으면 `MARIADB_ADMIN_URL`을 사용하세요. 부트스트랩은 각 정확한 `DB_USER_HOSTS` 항목에 애플리케이션 계정을 생성/업데이트하고, 대상 스키마에 `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `INDEX`, `DROP`, `REFERENCES`만 부여하며, 와일드카드 호스트 `%`의 같은 사용자 이름을 제거합니다. 스키마 관리를 애플리케이션 외부로 옮기려면 다음과 같이 설정하세요.
+운영에서는 `MARIADB_ADMIN_URL`을 별도의 `npm run db:init`과 `npm run db:migrate` 작업에만 제공합니다. 초기화는 정확한 `DB_USER_HOSTS` 계정에 `SELECT`, `INSERT`, `UPDATE`, `DELETE` 권한을 부여하고 `%` 호스트의 동일 사용자 계정을 제거합니다. 기존 DDL 권한은 따로 회수하세요. 웹 서버의 환경 변수와 `.env`에서 관리자 URL을 제거하고 자동 초기화를 끄세요.
 
 ```env
 AUTO_BOOTSTRAP_DATABASE=false
@@ -116,7 +117,9 @@ NODE_ENV=production
 HOST="127.0.0.1"
 DATABASE_URL="mariadb://brainvault:use-a-unique-database-password@127.0.0.1:3306/brainvault"
 DB_USER_HOSTS="localhost,127.0.0.1"
+AUTO_BOOTSTRAP_DATABASE=false
 JWT_SECRET="replace-with-a-unique-secret-of-at-least-32-characters"
+# env:init 또는 secrets:generate로 생성한 HMAC_ROOT_KEY를 유지하세요.
 MFA_ENCRYPTION_KEY="replace-with-a-different-secret-of-at-least-32-characters"
 WEBAUTHN_RP_ID="notes.example.com"
 WEBAUTHN_ORIGIN="https://notes.example.com"

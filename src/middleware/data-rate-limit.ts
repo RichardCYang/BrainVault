@@ -17,6 +17,7 @@ function dataKey(scope: "export" | "import", req: Request) {
 }
 
 export const dataExportRateLimit = rateLimit({
+  store: checkpointedRateLimitStore("dataExport"),
   windowMs: env.DATA_EXPORT_WINDOW_MS,
   limit: env.DATA_EXPORT_MAX,
   standardHeaders: "draft-8",

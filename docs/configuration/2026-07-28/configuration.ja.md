@@ -14,9 +14,10 @@ BrainVaultは環境変数からランタイム設定を読み取ります。ロ�
 | `DATABASE_URL` | 必須。`env:init`がパスワードを生成 | アプリが使用するMariaDB接続。空でなく既定値でもないパスワードが必要で、リモート本番ホストでは`?ssl=true`が必要です。 |
 | `MARIADB_ADMIN_URL` | 未設定 | データベースおよび正確なホストのユーザー作成用の任意管理者接続。リモート本番ホストでは`?ssl=true`が必要です。 |
 | `DB_USER_HOSTS` | `localhost,127.0.0.1,::1` | カンマ区切りの正確なMariaDBアカウントホスト。`%`および`_`ワイルドカードは拒否されます。 |
-| `AUTO_BOOTSTRAP_DATABASE` | `true` | 待ち受け開始前にデータベースブートストラップを実行します。 |
+| `AUTO_BOOTSTRAP_DATABASE` | 本番 `false`、その他 `true` | 本番Webサーバーでは `true` を拒否します。 |
 | `DATABASE_CONNECTION_LIMIT` | `10` | データベースプールの最大サイズ。単一インスタンス安全leaseが専用MariaDB接続を1つ追加で使用します。 |
 | `JWT_SECRET` | 本番以外ではランダムな一時値 | アクセストークン署名用シークレット。`env:init`は永続的なランダム値を書き込み、本番では明示的かつプレースホルダーでない値が必要です。 |
+| `HMAC_ROOT_KEY` | `env:init` が生成 | 32文字以上の独立した乱数です。未設定時は `JWT_SECRET` から用途別の鍵を導出します。 |
 | `JWT_EXPIRES_IN` | `12h` | セッショントークンの有効期間。5分以上24時間以下である必要があります。 |
 | `AUTH_ALLOW_BEARER_TOKENS` | `false` | 明示的に有効化した場合のみ互換用`Authorization: Bearer`セッションを許可します。ブラウザークライアントは`HttpOnly` Cookieを使用します。 |
 | `MFA_ENCRYPTION_KEY` | 本番以外ではランダムな一時値 | TOTPシークレット暗号化用の独立したキーマテリアル。`env:init`は永続的なランダム値を書き込みます。 |
@@ -83,7 +84,7 @@ BrainVaultは環境変数からランタイム設定を読み取ります。ロ�
 
 添付ファイルアップロードとインポートのadmission gateはプロセスローカル状態を使用します。そのためBrainVaultは起動時にデータベーススコープのアプリケーションインスタンスleaseを取得し、同じMariaDBデータベースに対して2つ目のアクティブアプリケーションプロセスを実行することを拒否します。これらのgate、要求rateカウンター、共同編集coordinationが共有／分散バックエンドへ移行されるまでは水平スケーリングはサポートされません。
 
-アプリケーション再起動をまたいで保持される追加の入口制限は、[デプロイ時のリクエスト制限](../../../deploy/README.jp.md#公開入口のリクエスト制限)を参照してください。この設定で水平スケーリングが可能になるわけではありません。再起動後も永続的な`JWT_SECRET`を維持してください。削除プレビュートークンもこのキーを使用するため、キー変更後は完全削除前にプレビューを再取得する必要があります。
+アプリケーション再起動をまたいで保持される追加の入口制限は、[デプロイ時のリクエスト制限](../../../deploy/README.jp.md#公開入口のリクエスト制限)を参照してください。JWT変更時も `HMAC_ROOT_KEY` を維持するとカウンターと削除プレビューの署名鍵は変わりません。
 
 ## CORS設定の移行
 
@@ -99,7 +100,7 @@ BrainVaultは環境変数からランタイム設定を読み取ります。ロ�
 
 リモートデータベースホストでは接続URLに`?ssl=true`を追加してください。URLパーサーはこれをMariaDB Connector/Node.jsの`ssl`オプションとして渡します。本番ではTLSのない非ループバック`DATABASE_URL`および`MARIADB_ADMIN_URL`を拒否し、未対応URL query parameterは黙って無視せずfail-closedで失敗します。
 
-アプリケーションアカウントがまだ存在しない、またはデータベース／ユーザーを自身で作成できない場合は`MARIADB_ADMIN_URL`を使用します。ブートストラップは各正確な`DB_USER_HOSTS`項目にアプリケーションアカウントを作成／更新し、対象スキーマに`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`CREATE`、`ALTER`、`INDEX`、`DROP`、`REFERENCES`だけを付与し、ワイルドカードホスト`%`の同じユーザー名を削除します。スキーマ管理をアプリケーション外へ移すには次を設定します。
+本番では `MARIADB_ADMIN_URL` を別の `npm run db:init` と `npm run db:migrate` にのみ渡します。初期化では `DB_USER_HOSTS` の各アカウントに `SELECT`、`INSERT`、`UPDATE`、`DELETE` を付与し、ホスト `%` の同名アカウントを削除します。既存のDDL権限は別途取り消してください。Webサーバーの環境変数と `.env` から管理者URLを削除し、自動初期化を無効にしてください。
 
 ```env
 AUTO_BOOTSTRAP_DATABASE=false
@@ -116,7 +117,9 @@ NODE_ENV=production
 HOST="127.0.0.1"
 DATABASE_URL="mariadb://brainvault:use-a-unique-database-password@127.0.0.1:3306/brainvault"
 DB_USER_HOSTS="localhost,127.0.0.1"
+AUTO_BOOTSTRAP_DATABASE=false
 JWT_SECRET="replace-with-a-unique-secret-of-at-least-32-characters"
+# env:init または secrets:generate で生成した HMAC_ROOT_KEY を保持してください。
 MFA_ENCRYPTION_KEY="replace-with-a-different-secret-of-at-least-32-characters"
 WEBAUTHN_RP_ID="notes.example.com"
 WEBAUTHN_ORIGIN="https://notes.example.com"

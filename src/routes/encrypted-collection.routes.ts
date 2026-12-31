@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual, webcrypto } from "node:crypto";
 import { json, Router, type Request, type Response } from "express";
 import { z } from "zod";
-import { env } from "../config/env.js";
+import { hmacKeys } from "../lib/hmac-keys.js";
 import { assertCurrentAuthSessionBoundary, type AuthSessionBoundaryScope } from "../lib/auth-sessions.js";
 import { db, transaction, type DbClient } from "../lib/db.js";
 import { ApiError } from "../lib/http.js";
@@ -141,7 +141,7 @@ function writeGrantMac(
   unlockedAtMs: bigint,
   issuedAtMs: bigint
 ) {
-  return createHmac("sha256", env.JWT_SECRET)
+  return createHmac("sha256", hmacKeys.collectionGrant)
     .update(JSON.stringify([
       "brainvault:encrypted-collection:write:v4",
       scope.purpose,

@@ -8,6 +8,7 @@ import { dependencyMonitor, runtimeMonitor } from "../lib/dependency-monitor.js"
 import {
   getAuthTokenLifetimeMs,
   hashPassword,
+  needsPasswordRehash,
   normalizeAuthVersion,
   signAuthToken,
   verifyPassword
@@ -308,22 +309,26 @@ authRouter.post(
       const snapshotHash = account?.password_hash;
       const snapshotVersion = normalizeAuthVersion(account?.auth_version);
       const snapshotApproved = Boolean(account) && Number(account?.registration_approved ?? 1) === 1;
-      // Country-policy changes rotate auth_version. Resolve outside the user
-      // lock, then fence this decision with the credential snapshot below.
+      // Bound the GeoIP wait inside the padding budget and overlap it with
+      // the single bcrypt comparison. Neither operation holds a row lock.
       const snapshotMode = account?.country_login_mode;
-      if (account && snapshotApproved && snapshotMode !== "OFF") {
-        try {
-          await enforceCountryLoginPolicy(account.id, snapshotMode, sourceIp);
-        } catch (error) {
-          if (!isPreAuthLoginPolicyDenial(error)) throw error;
-          await verifyPassword(password, await dummyPasswordHash);
-          await padLoginResponse(startedAt);
-          throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
-        }
+      const countryCheck = account && snapshotApproved && snapshotMode !== "OFF"
+        ? enforceCountryLoginPolicy(account.id, snapshotMode, sourceIp, db, 250).then(
+          () => true,
+          (error: unknown) => {
+            if (!isPreAuthLoginPolicyDenial(error)) throw error;
+            return false;
+          }
+        )
+        : true;
+      const [countryAllowed, passwordMatches] = await Promise.all([
+        countryCheck,
+        verifyPassword(password, snapshotApproved ? snapshotHash! : await dummyPasswordHash)
+      ]);
+      if (!countryAllowed) {
+        await padLoginResponse(startedAt);
+        throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
       }
-      const passwordMatches = await verifyPassword(
-        password, snapshotApproved ? snapshotHash! : await dummyPasswordHash
-      );
       const result = await transaction(async (client) => {
         const lockedUser = await client.queryOne<UserRow>(
           "SELECT * FROM users WHERE username = ? FOR UPDATE",
@@ -353,6 +358,22 @@ authRouter.post(
         throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
       }
 
+      const passwordChangeRecommended = !newPasswordSchema.safeParse(password).success;
+      if (needsPasswordRehash(user.password_hash)) {
+        // Upgrade the verified credential without holding a lock during bcrypt
+        // or overwriting a concurrent password reset. Never lower a higher cost.
+        const upgradedHash = await hashPassword(password);
+        const upgrade = await db.execute(
+          `UPDATE users SET password_hash = ?
+           WHERE id = ? AND auth_version = ? AND BINARY password_hash = ?`,
+          [upgradedHash, user.id, snapshotVersion, snapshotHash!]
+        );
+        if (Number(upgrade.affectedRows) !== 1) {
+          await padLoginResponse(startedAt);
+          throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid ID or password");
+        }
+      }
+
       const methods = await getMfaMethods(user.id).catch(async (error) => {
         await padLoginResponse(startedAt);
         throw error;
@@ -375,6 +396,7 @@ authRouter.post(
         res.setHeader("Cache-Control", "private, no-store");
         res.json({
           mfaRequired: true,
+          passwordChangeRecommended,
           mfaToken,
           methods,
           expiresInSeconds: 300
@@ -388,7 +410,7 @@ authRouter.post(
       clearMfaCeremonyBinding(res);
       setAuthSessionCookie(res, token);
       res.setHeader("Cache-Control", "private, no-store");
-      res.json({ user: toPublicUser(user) });
+      res.json({ user: toPublicUser(user), passwordChangeRecommended });
     } catch (error) {
       next(error);
     }

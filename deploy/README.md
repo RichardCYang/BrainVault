@@ -55,7 +55,11 @@ WEBAUTHN_ORIGIN="https://notes.example.com"
 CORS_ORIGIN="https://notes.example.com"
 ```
 
-Also keep `JWT_SECRET` the same across restarts. It also signs deletion previews: changing it invalidates outstanding previews, which must be fetched again before deleting. Previews created before this signing was added fail with `409 PAGE_EDIT_CONFLICT`.
+The production web service requires `AUTO_BOOTSTRAP_DATABASE=false` and rejects `MARIADB_ADMIN_URL`. Supply the admin connection only to separate `npm run db:init` and `npm run db:migrate` jobs. Give runtime accounts only `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the target schema and revoke any existing DDL grants.
+
+Encrypt volumes holding the database, uploads, temporary files, snapshots and backups. Store recovery keys separately. Ordinary notes and ZIPs can contain plaintext. On Windows restrict inherited project, `.env` and data ACLs to administrators and the relevant service accounts. Limit service write access to necessary data paths.
+
+Keep independent, persistent `JWT_SECRET`, `MFA_ENCRYPTION_KEY` and `HMAC_ROOT_KEY` values. For existing installations, add only the `HMAC_ROOT_KEY` assignment from `npm run secrets:generate`. When omitted, purpose keys derive from `JWT_SECRET`. Save pending edits before upgrading or rotating the HMAC root. Both invalidate old preview signatures, pending ceremonies and collection write grants. Fetch deletion previews again.
 
 See the [configuration guide](../docs/configuration/2026-07-28/configuration.md) for every variable.
 
@@ -209,7 +213,8 @@ Finally, open the same shared page in two browser windows to confirm that live c
 
 ### Public ingress request limits
 
-- **Run one instance only.** Authentication, MFA, upload and import counters use bounded in-memory stores. Apply migrations 099 and 100 before starting this release. With a stable JWT secret, the server reloads unexpired counters from MariaDB. It saves changed counters every five seconds and on orderly shutdown. A crash or database write failure can lose updates since the last successful save. Other in-memory counters and concurrency slots start fresh. Before listening, BrainVault takes a lease on its MariaDB database and refuses to start a second active process for the same database. Horizontal scaling is not supported. A proxy limiter does not change this, because upload/import admission and collaboration coordination would also need shared backends.
+- **Run one instance only.** Apply migrations 099 and 100. The database lease prevents a second process from serving the same database. MariaDB checkpoints cover authentication, MFA, uploads, imports, share changes (IP and account), bookmark previews, exports and automatic snapshots (owner and delegate). Changes are saved every five seconds and at orderly shutdown. A crash can lose changes since the last successful write. Keep proxy limits active during the first upgrade and HMAC root rotations because old counter keys no longer match.
+- Global requests, collaboration reconnects, navigation ordering, workspace reads, media downloads and concurrency slots reset at restart. Monitor service restarts and `[rate-limit]` write failures.
 - **Login lockouts are separate.** They are stored in the database and are not affected by these counters.
 - **Proxy limits survive app restarts.** The NGINX example limits requests per IP for `/api/`, with stricter limits for `/api/auth/` and `/api/mfa/`, and returns HTTP 429. Static assets and `/health` are excluded. Its shared-memory zones cover all workers on one NGINX ingress.
 - **Tune the rates.** Allow for autosave, collaboration reconnects, and many users behind one shared NAT. See the [NGINX `limit_req` documentation](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).

@@ -22,8 +22,8 @@ const createDatabasePassword = () => randomBytes(32).toString("base64url");
 let contents = fs.readFileSync(examplePath, "utf8");
 const placeholderPattern = new RegExp(generatedPlaceholder, "g");
 const placeholderCount = contents.match(placeholderPattern)?.length ?? 0;
-if (placeholderCount !== 2) {
-  throw new Error(".env.example must contain exactly two generated-secret placeholders");
+if (placeholderCount !== 3) {
+  throw new Error(".env.example must contain exactly three generated-secret placeholders");
 }
 
 const databasePasswordCount = contents.split(generatedDatabasePasswordPlaceholder).length - 1;
@@ -32,8 +32,7 @@ if (databasePasswordCount !== 1) {
 }
 
 contents = contents
-  .replace(generatedPlaceholder, createSecret())
-  .replace(generatedPlaceholder, createSecret())
+  .replace(placeholderPattern, createSecret)
   .replace(generatedDatabasePasswordPlaceholder, createDatabasePassword());
 if (process.platform === "win32") {
   console.warn("Windows: restrict the project directory and .env ACLs to administrators and the service account.");
@@ -45,5 +44,5 @@ try {
   // Some platforms do not support POSIX permission bits.
 }
 
-console.log("Created .env with unique database, JWT, and MFA secrets.");
+console.log("Created .env with unique database, JWT, HMAC, and MFA secrets.");
 console.log("Review database account hosts, browser origins, and production settings before deployment.");

@@ -42,9 +42,10 @@ const envSchema = z.object({
   DB_USER_HOSTS: z.string().trim().min(1).default("localhost,127.0.0.1,::1"),
   COUNTRY_POLICY_ALLOW_LOCAL_NETWORK: enabledByDefault,
   LOGIN_HISTORY_GEOIP_ENABLED: disabledByDefault,
-  AUTO_BOOTSTRAP_DATABASE: enabledByDefault,
+  AUTO_BOOTSTRAP_DATABASE: booleanValue.optional(),
   DATABASE_CONNECTION_LIMIT: z.coerce.number().int().min(1).max(50).default(10),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters long").optional(),
+  HMAC_ROOT_KEY: z.string().trim().min(32, "HMAC_ROOT_KEY must be at least 32 characters long").optional(),
   JWT_EXPIRES_IN: jwtExpirySchema.default("12h"),
   AUTH_ALLOW_BEARER_TOKENS: booleanValue.optional(),
   MFA_ENCRYPTION_KEY: z.string().min(32, "MFA_ENCRYPTION_KEY must be at least 32 characters long").optional(),
@@ -148,6 +149,13 @@ export function assertExplicitRuntimeEnvironment() {
   const configured = process.env.NODE_ENV?.trim();
   if (!configured) {
     throw new Error("NODE_ENV must be explicitly configured as development, test, or production before starting BrainVault");
+  }
+  // This guard belongs to the web entry point. One-shot migration tools
+  // also import this module and still need their administrative connection.
+  if (env.NODE_ENV === "production" && (env.AUTO_BOOTSTRAP_DATABASE || env.MARIADB_ADMIN_URL)) {
+    throw new Error(
+      "Production web service requires AUTO_BOOTSTRAP_DATABASE=false and no MARIADB_ADMIN_URL. Run db:init and db:migrate separately."
+    );
   }
 }
 
@@ -321,6 +329,12 @@ assertSecretIsNotKnown("MFA_ENCRYPTION_KEY", mfaEncryptionKey);
 if (jwtSecret === mfaEncryptionKey) {
   throw new Error("JWT_SECRET and MFA_ENCRYPTION_KEY must be different values");
 }
+if (parsedEnv.HMAC_ROOT_KEY) {
+  assertSecretIsNotKnown("HMAC_ROOT_KEY", parsedEnv.HMAC_ROOT_KEY);
+  if ([jwtSecret.trim(), mfaEncryptionKey.trim()].includes(parsedEnv.HMAC_ROOT_KEY)) {
+    throw new Error("HMAC_ROOT_KEY must differ from JWT_SECRET and MFA_ENCRYPTION_KEY");
+  }
+}
 
 export const webAuthnOrigins = parseExactHttpOrigins("WEBAUTHN_ORIGIN", parsedEnv.WEBAUTHN_ORIGIN);
 
@@ -376,6 +390,7 @@ if (parsedEnv.HTTPS_MODE === "posh-acme" && !parsedEnv.POSH_ACME_CERT_PATH) {
 
 export const env = {
   ...parsedEnv,
+  AUTO_BOOTSTRAP_DATABASE: parsedEnv.AUTO_BOOTSTRAP_DATABASE ?? parsedEnv.NODE_ENV !== "production",
   SERVE_INTERNAL_DOCS: parsedEnv.NODE_ENV !== "production" && parsedEnv.SERVE_INTERNAL_DOCS,
   JWT_SECRET: jwtSecret,
   MFA_ENCRYPTION_KEY: mfaEncryptionKey,

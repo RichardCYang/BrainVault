@@ -129,7 +129,7 @@ function startCountryResolutionRefresh(normalizedIp: string) {
   return inFlight;
 }
 
-export async function resolveCountryLoginLocation(ipAddress: string): Promise<CountryResolution> {
+export async function resolveCountryLoginLocation(ipAddress: string, lookupTimeoutMs?: number): Promise<CountryResolution> {
   const normalizedIp = normalizeCountryLookupIp(ipAddress);
   if (!normalizedIp || !isPublicCountryLookupIp(normalizedIp)) {
     return { ipAddress: normalizedIp ?? ipAddress, countryCode: null, resolved: false };
@@ -159,7 +159,23 @@ export async function resolveCountryLoginLocation(ipAddress: string): Promise<Co
     };
   }
 
-  return startCountryResolutionRefresh(normalizedIp);
+  const refresh = startCountryResolutionRefresh(normalizedIp);
+  if (lookupTimeoutMs === undefined) return refresh;
+
+  // A password login may give up before the provider does. Keep the shared
+  // lookup alive for other callers and the next attempt. Only the real
+  // provider result may populate the cache.
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<CountryResolution>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ ipAddress: normalizedIp, countryCode: null, resolved: false });
+    }, lookupTimeoutMs);
+  });
+  try {
+    return await Promise.race([refresh, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function getCountryLoginPolicy(
@@ -219,7 +235,8 @@ export async function checkCountryLoginAccess(
   userId: string,
   modeHint: unknown,
   ipAddress: string,
-  client: DbClient = db
+  client: DbClient = db,
+  lookupTimeoutMs?: number
 ) {
   const policy = await getCountryLoginPolicy(userId, modeHint, client);
   if (policy.mode === "OFF") {
@@ -231,7 +248,7 @@ export async function checkCountryLoginAccess(
     };
   }
 
-  const resolution = await resolveCountryLoginLocation(ipAddress);
+  const resolution = await resolveCountryLoginLocation(ipAddress, lookupTimeoutMs);
   // Private/loopback addresses have no meaningful public-country mapping. Allow
   // only the explicit local ranges used by a host/LAN, while keeping CGNAT,
   // link-local, documentation, reserved, malformed, and unknown addresses on
@@ -290,11 +307,12 @@ export async function enforceCountryLoginPolicy(
   userId: string,
   modeHint: unknown,
   ipAddress: string,
-  client: DbClient = db
+  client: DbClient = db,
+  lookupTimeoutMs?: number
 ) {
   let result: Awaited<ReturnType<typeof checkCountryLoginAccess>>;
   try {
-    result = await checkCountryLoginAccess(userId, modeHint, ipAddress, client);
+    result = await checkCountryLoginAccess(userId, modeHint, ipAddress, client, lookupTimeoutMs);
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== "COUNTRY_POLICY_INVALID") throw error;
     await recordCountryLoginBlock(userId, ipAddress || "unknown", null, "POLICY_INVALID", client);

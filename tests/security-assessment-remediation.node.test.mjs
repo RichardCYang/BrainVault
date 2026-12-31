@@ -277,6 +277,7 @@ function authHarness() {
     evaluatePasswordLogin:async(_c,_id,match)=>match?'ALLOWED':'DENIED',recordLoginAttempt:async()=>{},
     requireSameOriginBrowserRequest:noop,requireJsonRequestBody:noop,registrationRateLimit:noop,registrationGlobalRateLimit:noop,
     loginIpRateLimit:noop,loginAccountRateLimit:noop,validate:noop,registerSchema:{},loginSchema:{},
+    newPasswordSchema:{safeParse:()=>({success:true})},needsPasswordRehash:()=>false,
     padRegistrationResponse:async()=>{},padLoginResponse:async()=>{},getClientIpAddress:()=> '8.8.8.8',enforceCountryLoginPolicy:async()=>{},isPreAuthLoginPolicyDenial:()=>false,
     getMfaMethods:async()=>({totp:false,passkey:false}),normalizeAuthVersion:()=>1,
     clearMfaCeremonyBinding:noop,setAuthSessionCookie:noop,createAuthSession:async()=> 'token',toPublicUser:u=>({id:u.id})

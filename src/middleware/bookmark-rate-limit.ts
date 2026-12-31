@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { env } from "../config/env.js";
+import { checkpointedRateLimitStore } from "../lib/rate-limit-checkpoints.js";
 
 function bookmarkPreviewKey(req: Request) {
   const userId = typeof req.user?.id === "string" ? req.user.id : "";
@@ -21,6 +22,7 @@ const handler = (_req: Request, res: Response) => {
 };
 
 export const bookmarkPreviewRateLimit = rateLimit({
+  store: checkpointedRateLimitStore("bookmarkPreview"),
   windowMs: env.BOOKMARK_PREVIEW_WINDOW_MS,
   limit: env.BOOKMARK_PREVIEW_MAX,
   standardHeaders: "draft-8",

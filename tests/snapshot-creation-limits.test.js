@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { hmacKeys } from "../src/lib/hmac-keys.js";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -196,7 +197,9 @@ describe("snapshot report authorization and automatic capacity", () => {
     try {
       await expect(createWorkspaceSnapshot(userId, scope, "PRE_DELETE", { userId: "usr_delegate", authorize: async () => {} }))
         .rejects.toMatchObject({ statusCode: 429, code: "DATA_EXPORT_RATE_LIMITED" });
-      expect(increment).toHaveBeenCalledWith("usr_delegate");
+      const key = createHmac("sha256", hmacKeys.rateLimit)
+        .update("brainvault:rate-limit:\0automaticSnapshotDelegate\0usr_delegate").digest("hex");
+      expect(increment).toHaveBeenCalledWith(key, undefined);
       expect(mocks.prepare).not.toHaveBeenCalled();
     } finally { increment.mockRestore(); }
   });

@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, type KeyObject } from "node:crypto";
 
 export type PageDeletionSnapshotPage = {
   id: string;
@@ -102,7 +102,7 @@ export function hasPageDeletionMembershipOutsideCollectionScope(
 }
 
 export function createPageDeletionSnapshot(
-  secret: string,
+  secret: string | KeyObject,
   pages: readonly PageDeletionSnapshotPage[],
   blocks: readonly PageDeletionSnapshotBlock[],
   shares: readonly PageDeletionSnapshotShare[],
@@ -119,7 +119,7 @@ export function createPageDeletionSnapshot(
   if (!workspace?.ownerId || !Number.isSafeInteger(workspace.generation) || workspace.generation < 1) {
     throw new Error("Invalid page deletion workspace generation");
   }
-  if (typeof secret !== "string" || secret.length < 32) {
+  if (typeof secret === "string" ? secret.length < 32 : (secret?.symmetricKeySize ?? 0) < 32) {
     throw new Error("Invalid page deletion snapshot secret");
   }
   // Delegated admins can preview deletion but cannot read owner-only history.

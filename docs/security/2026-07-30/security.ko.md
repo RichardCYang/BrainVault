@@ -35,7 +35,9 @@
 
 ## 비밀값 생성 및 시작 시 보호 장치
 
-`npm run env:init`은 MariaDB 애플리케이션 비밀번호, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`에 대해 서로 독립적인 암호학적 난수 값을 생성하며 예제 파일의 사용 가능한 공개 비밀값을 복사하지 않습니다. `npm run secrets:generate`는 JWT 및 MFA 설정용으로 각각 별도의 32바이트(256비트) base64url 값을 출력합니다. 기존 `.env`에서 누락되었거나 생성된 placeholder 할당을 채우려면 `-- --write`를 추가하세요. 실제 기존 값은 `--force`도 함께 지정하지 않는 한 보호됩니다. MFA 키를 강제로 교체하면 기존 등록 TOTP 비밀값을 읽을 수 없게 되므로 관리되는 migration으로 취급하세요. `DATABASE_URL`에는 비어 있지 않은 비밀번호가 있어야 하며 알려진 공개/기본값은 거부됩니다. 운영 환경에서는 두 암호학적 변수를 모두 명시해야 합니다. 알려진 placeholder, 기존 개발용 값, 두 용도에 동일한 암호학적 값을 재사용하는 구성은 시작 시 거부됩니다. 운영 환경이 아닌 곳에서 암호학적 비밀값이 설정되지 않았으면 BrainVault는 저장소에 공유된 상수 대신 프로세스별 임시 값을 사용합니다.
+`npm run env:init`은 DB 비밀번호와 `JWT_SECRET`, `HMAC_ROOT_KEY`, `MFA_ENCRYPTION_KEY`를 각각 독립적인 난수로 생성합니다. 운영에서는 JWT와 MFA 키를 명시해야 합니다. `npm run secrets:generate`는 각 32바이트의 값을 출력합니다. 모든 항목이 비어 있거나 생성용 값인 경우에만 `--write`를 사용하세요. `--force`는 등록된 TOTP 비밀을 복호화하는 키까지 모두 바꾸므로 키 한 개를 교체하는 데 사용하지 마세요.
+
+인증 쿠키 바인딩, 북마크 미리보기, 삭제 미리보기, 암호화 컬렉션 쓰기 권한, 요청 제한에는 HKDF-SHA256과 `brainvault:hmac:v1`의 용도별 구분자로 32바이트 키를 각각 파생합니다. `HMAC_ROOT_KEY`가 없으면 `JWT_SECRET`이 파생 기준이 됩니다. JWT 키를 교체하기 전에 독립 루트 키를 설정하고 [배포 지침](../../../deploy/README.ko.md)을 확인하세요.
 
 HTTP 서버는 기본적으로 `127.0.0.1`에 bind합니다. 외부 bind에는 명시적 `HOST` 설정이 필요합니다.
 

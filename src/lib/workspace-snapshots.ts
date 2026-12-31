@@ -22,7 +22,7 @@ import { ApiError } from "./http.js";
 import { createId } from "./id.js";
 import { diffWorkspaceManifests } from "./workspace-snapshot-diff.js";
 import { automaticSnapshotRecentHardMaxCount, selectAutomaticSnapshotsToPrune } from "./automatic-snapshot-retention.js";
-import { BoundedRateLimitStore } from "./bounded-rate-limit-store.js";
+import { checkpointedRateLimitStore } from "./rate-limit-checkpoints.js";
 
 const snapshotIdPattern = /^snapshot_[a-f0-9]{32}$/;
 const snapshotStorageRoot = path.join(attachmentUploadRoot, ".workspace-snapshots");
@@ -38,8 +38,8 @@ const activeSnapshotOwners = {
   ownerSafety: new Set<string>()
 };
 const automaticSnapshotRateStores = {
-  owner: new BoundedRateLimitStore(),
-  delegate: new BoundedRateLimitStore()
+  owner: checkpointedRateLimitStore("automaticSnapshotOwner"),
+  delegate: checkpointedRateLimitStore("automaticSnapshotDelegate")
 };
 for (const store of Object.values(automaticSnapshotRateStores)) store.init({ windowMs: env.DATA_EXPORT_WINDOW_MS });
 

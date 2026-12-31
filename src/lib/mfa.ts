@@ -7,6 +7,7 @@ import {
   timingSafeEqual
 } from "node:crypto";
 import { env, webAuthnOrigins } from "../config/env.js";
+import { hmacKeys } from "./hmac-keys.js";
 
 const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const totpDigits = 6;
@@ -160,7 +161,7 @@ export function createOpaqueToken() {
 }
 
 export function signCeremonyBinding(name: string, token: string) {
-  const signature = createHmac("sha256", env.JWT_SECRET)
+  const signature = createHmac("sha256", hmacKeys.ceremony)
     .update(`brainvault:ceremony:v1\0${name}\0${token}`).digest("base64url");
   return `${token}.${signature}`;
 }

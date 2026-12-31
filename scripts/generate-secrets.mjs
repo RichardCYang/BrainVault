@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const SECRET_BYTES = 32;
-const SECRET_NAMES = ["JWT_SECRET", "MFA_ENCRYPTION_KEY"];
+const SECRET_NAMES = ["JWT_SECRET", "HMAC_ROOT_KEY", "MFA_ENCRYPTION_KEY"];
 const REPLACEABLE_VALUES = new Set(["", "GENERATED_BY_NPM_RUN_ENV_INIT"]);
 
 function printHelp() {
@@ -40,15 +40,7 @@ function unquoteEnvValue(value) {
 }
 
 function generateSecrets() {
-  const jwtSecret = createSecret();
-  let mfaEncryptionKey = createSecret();
-  while (mfaEncryptionKey === jwtSecret) {
-    mfaEncryptionKey = createSecret();
-  }
-  return {
-    JWT_SECRET: jwtSecret,
-    MFA_ENCRYPTION_KEY: mfaEncryptionKey
-  };
+  return Object.fromEntries(SECRET_NAMES.map((name) => [name, createSecret()]));
 }
 
 function formatAssignments(secrets) {
@@ -127,7 +119,7 @@ function main() {
   if (args.has("--write")) {
     const envPath = path.join(process.cwd(), ".env");
     writeSecretsToEnv(envPath, secrets, args.has("--force"));
-    console.log(`Updated ${envPath} with independent 32-byte JWT and MFA secrets.`);
+    console.log(`Updated ${envPath} with independent 32-byte JWT, HMAC, and MFA secrets.`);
     return;
   }
 

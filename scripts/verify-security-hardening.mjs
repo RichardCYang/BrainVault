@@ -271,9 +271,9 @@ contains("src/server.ts", ["discardDatabaseAdminUrl();"]);
 contains("scripts/env-init.ts", [
   'randomBytes(48).toString("base64url")',
   'randomBytes(32).toString("base64url")',
-  "exactly two generated-secret placeholders",
+  "exactly three generated-secret placeholders",
   "exactly one generated database-password placeholder",
-  "Created .env with unique database, JWT, and MFA secrets"
+  "Created .env with unique database, JWT, HMAC, and MFA secrets"
 ]);
 contains("package.json", ['"secrets:generate": "node scripts/generate-secrets.mjs"']);
 const packageJson = JSON.parse(read("package.json"));
@@ -295,7 +295,7 @@ contains(".npmrc", ["engine-strict=true"]);
 contains("scripts/generate-secrets.mjs", [
   'const SECRET_BYTES = 32',
   'randomBytes(SECRET_BYTES).toString("base64url")',
-  'const SECRET_NAMES = ["JWT_SECRET", "MFA_ENCRYPTION_KEY"]',
+  'const SECRET_NAMES = ["JWT_SECRET", "HMAC_ROOT_KEY", "MFA_ENCRYPTION_KEY"]',
   "Refusing to overwrite existing secrets without --force",
   "Rotating MFA_ENCRYPTION_KEY can invalidate enrolled TOTP authenticators"
 ]);

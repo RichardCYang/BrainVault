@@ -35,7 +35,9 @@ Changing `MFA_ENCRYPTION_KEY` after users enroll TOTP invalidates their encrypte
 
 ## Secret generation and startup guards
 
-`npm run env:init` generates independent cryptographically random values for the MariaDB application password, `JWT_SECRET`, and `MFA_ENCRYPTION_KEY`; it never copies usable public secrets from the example file. `npm run secrets:generate` prints separate 32-byte (256-bit) base64url values for the JWT and MFA settings. Add `-- --write` to fill missing or generated-placeholder assignments in an existing `.env`; existing real values are protected unless `--force` is also supplied. Treat forced MFA-key replacement as a managed migration because existing enrolled TOTP secrets become unreadable. `DATABASE_URL` must contain a non-empty password and known public/default values are rejected. Production requires both cryptographic variables explicitly. Known placeholders, legacy development values, and reuse of one cryptographic value for both purposes are rejected at startup. When no cryptographic secret is configured outside production, BrainVault uses per-process ephemeral values rather than a shared repository constant.
+`npm run env:init` generates a random database password and independent `JWT_SECRET`, `HMAC_ROOT_KEY` and `MFA_ENCRYPTION_KEY` values. Production requires explicit JWT and MFA secrets. `npm run secrets:generate` prints separate 32-byte values. Use `--write` for missing or placeholder assignments only. `--force` replaces all keys, including the key needed to decrypt enrolled TOTP secrets. Never use it to rotate just one key.
+
+HKDF-SHA256 derives a 32-byte key per purpose under `brainvault:hmac:v1` for ceremony cookies, bookmark previews, deletion previews, encrypted collection grants and rate-limit counters. Set `HMAC_ROOT_KEY` before rotating the JWT secret. Without it the JWT secret is the derivation root. See the [deployment guide](../../../deploy/README.md) for upgrade effects.
 
 The HTTP server binds to `127.0.0.1` by default. External binding requires an explicit `HOST` setting.
 

@@ -118,7 +118,8 @@ function loginHarness({ existing = true, approved = true, matches = true, rotate
       return valid ? "ALLOWED" : "DENIED";
     },
     recordLoginAttempt: noop, padLoginResponse: async () => { state.padded++; },
-    enforceCountryLoginPolicy: noop, isPreAuthLoginPolicyDenial: () => false,
+    enforceCountryLoginPolicy: async () => {}, isPreAuthLoginPolicyDenial: () => false,
+    newPasswordSchema: { safeParse: () => ({ success: true }) }, needsPasswordRehash: () => false,
     getMfaMethods: async () => ({ totp: false, passkey: false }),
     createAuthSession: async () => { state.signed++; return "session-token"; },
     clearMfaCeremonyBinding: noop, setAuthSessionCookie: noop, toPublicUser: (user) => ({ id: user.id })

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -58,7 +58,11 @@ async function main() {
   const examplePath = path.join(projectRoot, ".env.example");
   const existingEnv = readFileIfPresent(envPath);
   const exampleEnv = readFileIfPresent(examplePath);
-  const baseContents = existingEnv ?? exampleEnv ?? "";
+  // The quick-start runs this command before env:init, which preserves any
+  // existing .env. Fill each template secret only on first creation.
+  const baseContents = existingEnv ?? (exampleEnv ?? "").replaceAll(
+    "GENERATED_BY_NPM_RUN_ENV_INIT", () => randomBytes(48).toString("base64url")
+  );
   const rawDatabaseUrl = readDatabaseUrl(existingEnv) ?? readDatabaseUrl(exampleEnv) ?? DEFAULT_DATABASE_URL;
   const databaseUrl = new URL(rawDatabaseUrl);
 

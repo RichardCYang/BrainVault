@@ -35,7 +35,9 @@
 
 ## シークレット生成と起動ガード
 
-`npm run env:init`はMariaDBアプリケーションパスワード、`JWT_SECRET`、`MFA_ENCRYPTION_KEY`について互いに独立した暗号学的ランダム値を生成し、exampleファイルから使用可能な公開シークレットをコピーしません。`npm run secrets:generate`はJWT設定とMFA設定向けに別々の32バイト（256ビット）base64url値を出力します。既存`.env`の欠落または生成placeholder代入を埋めるには`-- --write`を追加します。実際の既存値は`--force`も指定しない限り保護されます。MFAキーの強制置換は、既存登録済みTOTPシークレットが読めなくなるため管理されたmigrationとして扱ってください。`DATABASE_URL`には空でないパスワードが必要で、既知の公開／既定値は拒否されます。本番では両方の暗号学的変数を明示する必要があります。既知のplaceholder、legacy開発値、両用途で同じ暗号学的値を再利用する設定は起動時に拒否されます。本番以外で暗号学的シークレットが設定されていない場合、BrainVaultは共有リポジトリ定数ではなくプロセスごとの一時値を使用します。
+`npm run env:init` はDBパスワード、`JWT_SECRET`、`HMAC_ROOT_KEY`、`MFA_ENCRYPTION_KEY` を独立した乱数で生成します。本番ではJWTとMFAの鍵を明示してください。`npm run secrets:generate` はそれぞれ32バイトの値を出力します。全項目が未設定かプレースホルダーの場合のみ `--write` を使います。`--force` は登録済みTOTPの復号鍵も変更するため、単一鍵の更新には使わないでください。
+
+認証Cookieの紐付け、ブックマークと削除のプレビュー、暗号化コレクションの書き込み許可、リクエスト制限に、HKDF-SHA256 と `brainvault:hmac:v1` の用途別識別子で各32バイトの鍵を導出します。`HMAC_ROOT_KEY` が未設定なら `JWT_SECRET` が導出元です。JWT鍵の変更前に独立したルート鍵を設定し、[配備手順](../../../deploy/README.jp.md)を確認してください。
 
 HTTPサーバーは既定で`127.0.0.1`にbindします。外部bindには明示的な`HOST`設定が必要です。
 

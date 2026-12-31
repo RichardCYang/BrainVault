@@ -1,4 +1,5 @@
 import request from "supertest";
+import bcrypt from "bcryptjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const database = vi.hoisted(() => ({
@@ -14,7 +15,7 @@ vi.mock("../src/lib/db.js", () => ({
 
 import { createApp } from "../src/app.js";
 import { env } from "../src/config/env.js";
-import { getAuthTokenExpiresAt, hashPassword, verifyAuthToken } from "../src/lib/auth.js";
+import { getAuthTokenExpiresAt, hashPassword, needsPasswordRehash, verifyAuthToken } from "../src/lib/auth.js";
 
 let user: Record<string, unknown>;
 
@@ -53,6 +54,40 @@ function login(totp: boolean, passkeyCount: number, failedAttempts = 0, password
 }
 
 describe("MFA login gate", () => {
+  it.each([false, true])("recommends a change and upgrades a verified legacy credential (MFA %s)", async (mfa) => {
+    const oldHash = await bcrypt.hash("short", 4);
+    user.password_hash = oldHash;
+    const response = await login(mfa, 0, 0, "short").expect(200);
+    expect(response.body.passwordChangeRecommended).toBe(true);
+    expect(Boolean(response.body.mfaRequired)).toBe(mfa);
+    if (mfa) expect(response.body.user).toBeUndefined();
+    const update = database.execute.mock.calls.find(([sql]) => sql.includes("SET password_hash"));
+    expect(update?.[0]).toContain("WHERE id = ? AND auth_version = ? AND BINARY password_hash = ?");
+    expect(update?.[1].slice(1)).toEqual([user.id, user.auth_version, oldHash]);
+    const upgraded = update![1][0];
+    expect(bcrypt.getRounds(upgraded)).toBe(12);
+    expect(await bcrypt.compare("short", upgraded)).toBe(true);
+    expect(needsPasswordRehash(upgraded.replace("$12$", "$13$"))).toBe(false);
+  });
+
+  it("never upgrades a rejected credential or returns a policy hint on failure", async () => {
+    user.password_hash = await bcrypt.hash("short", 4);
+    const response = await login(false, 0, 0, "different").expect(401);
+    expect(response.body.passwordChangeRecommended).toBeUndefined();
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("SET password_hash"))).toBe(false);
+  });
+
+  it("does not start a session if the credential changed during the bcrypt upgrade", async () => {
+    user.password_hash = await bcrypt.hash("short", 4);
+    database.execute.mockImplementation(async (sql: string) => ({
+      affectedRows: sql.includes("SET password_hash") ? 0 : 1
+    }));
+    const response = await login(false, 0, 0, "short").expect(401);
+    expect(response.body.error.code).toBe("INVALID_CREDENTIALS");
+    expect(response.headers["set-cookie"]).toBeUndefined();
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("INTO user_auth_sessions"))).toBe(false);
+  });
+
   it("uses the validated proxy address for the MFA session and rejects scoped headers", async () => {
     const { HTTPS_MODE, TRUST_PROXY_ADDRESSES } = env;
     try {
@@ -133,6 +168,8 @@ describe("MFA login gate", () => {
 
   it("issues a cookie-only session when no MFA method is configured", async () => {
     const response = await login(false, 0).expect(200);
+    expect(response.body.passwordChangeRecommended).toBe(false);
+    expect(database.execute.mock.calls.some(([sql]) => sql.includes("SET password_hash"))).toBe(false);
     expect(response.body.mfaRequired).toBeUndefined();
     expect(response.body.token).toBeUndefined();
     expect(response.body.user.username).toBe("mfa-user");
